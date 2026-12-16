@@ -1,0 +1,194 @@
+// Checks for the checkout contract (lib/checkout.ts, lib/requestGuards.ts): admin's answers, as
+// recorded, for every status the design defines, and what the browser may send.
+//
+// Usage: npx tsx scripts/verifyCheckoutContract.ts
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  adminStartBody,
+  parseShippingAnswer,
+  parseStartAnswer,
+  parseStatusAnswer,
+  shippingRequestSchema,
+  shippingWire,
+  startRequestSchema,
+  startWire,
+  statusWire,
+} from '../lib/checkout'
+import { isSameOrigin, readJsonBody } from '../lib/requestGuards'
+
+let checks = 0
+let failures = 0
+function check(name: string, ok: boolean, detail?: string) {
+  checks++
+  if (!ok) {
+    failures++
+    console.log(`  FAIL ${name}${detail ? `: ${detail}` : ''}`)
+  }
+}
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+const TOKEN = 'abcdefghijklmnopqrstuvwxyz012345' // 32 url-safe characters
+const ID = '123e4567-e89b-42d3-a456-426614174000'
+const SECRET = 'cs_test_FAKEFAKEFAKE_secret_FAKE'
+
+// --- recorded answers (shapes as admin's start call answers them) ---
+const line = { variantId: 'v1', title: 'The Harper', variantTitle: 'Blue', quantity: 2, unitCents: 50000, lineCents: 100000, imageSrc: 'https://admin.example/photo/1' }
+const start = {
+  checkoutId: ID, statusToken: TOKEN, clientSecret: SECRET, publishableKey: 'pk_test_FAKE',
+  expiresAt: '2026-12-16T18:00:00.000Z', delivery: 'ship', lines: [line], subtotalCents: 100000,
+  changes: [], shipping: { mode: 'calculated' }, shipTo: null, options: [], selectedId: null, extra: 'dropped',
+}
+const offer = { id: 'shr_1', kind: 'carrier', label: 'Standard shipping (test)', amountCents: 1500 }
+
+// start: 200
+{
+  const r = parseStartAnswer(200, start)
+  check('start 200 parses', r.kind === 'ok')
+  if (r.kind === 'ok') {
+    check('start: expiresAt as epoch ms', r.data.expiresAt === Date.parse('2026-12-16T18:00:00.000Z'))
+    check('start: unknown keys dropped', !('extra' in r.data))
+    check('start: lines carry lineCents', r.data.lines[0].lineCents === 100000)
+    check('start: shipTo null stays null', r.data.shipTo === null)
+  }
+  const noTotal = parseStartAnswer(200, { ...start, lines: [{ ...line, lineCents: undefined }] })
+  check('start: a missing lineCents is quantity times unit', noTotal.kind === 'ok' && noTotal.data.lines[0].lineCents === 100000)
+  const reload = parseStartAnswer(200, { ...start, shipTo: { name: 'Stripe proof: Test Customer', address: { line1: '1 Test St', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } }, options: [offer], selectedId: 'shr_1' })
+  check('start: a reload carries shipTo, options, selectedId', reload.kind === 'ok' && reload.data.shipTo?.address.city === 'Austin' && reload.data.options.length === 1 && reload.data.selectedId === 'shr_1')
+  const unknownOffers = parseStartAnswer(200, { ...start, shipTo: { name: 'x', address: { line1: 'a', city: 'b', state: 'TX', postal_code: '78701' } }, options: [], selectedId: null })
+  check('start: shipTo with no options is allowed', unknownOffers.kind === 'ok' && unknownOffers.data.shipTo !== null && unknownOffers.data.options.length === 0)
+  const withChanges = parseStartAnswer(200, { ...start, changes: [{ variantId: 'v9', reason: 'gone' }, { variantId: 'v1', reason: 'price' }, { variantId: 'v1', reason: 'quantity' }] })
+  check('start: changes (gone, price, quantity)', withChanges.kind === 'ok' && withChanges.data.changes.length === 3)
+  const pickup = parseStartAnswer(200, { ...start, delivery: 'pickup', shipping: { mode: 'pickup' } })
+  check('start: pickup', pickup.kind === 'ok' && pickup.data.delivery === 'pickup' && pickup.data.shipping.mode === 'pickup')
+  check('start: all four shipping modes', ['calculated', 'fixed', 'free', 'pickup'].every((mode) => parseStartAnswer(200, { ...start, shipping: { mode } }).kind === 'ok'))
+  check('start: epoch seconds expiry', (() => { const r = parseStartAnswer(200, { ...start, expiresAt: 1_800_000_000 }); return r.kind === 'ok' && r.data.expiresAt === 1_800_000_000_000 })())
+}
+// start: refusals
+check('start 409 closed with token', same(parseStartAnswer(409, { problem: 'closed', statusToken: TOKEN }), { kind: 'closed', statusToken: TOKEN }))
+check('start 409 closed without token', same(parseStartAnswer(409, { problem: 'closed' }), { kind: 'closed', statusToken: null }))
+check('start 409 closed with a malformed token has none', same(parseStartAnswer(409, { problem: 'closed', statusToken: 'short' }), { kind: 'closed', statusToken: null }))
+check('start 422 empty', same(parseStartAnswer(422, { problem: 'empty' }), { kind: 'empty' }))
+check('start 422 invalid', same(parseStartAnswer(422, { problem: 'invalid' }), { kind: 'invalid' }))
+check('start 429 retry', parseStartAnswer(429, { problem: 'retry' }).kind === 'retry')
+check('start 503 retry', parseStartAnswer(503, { problem: 'retry' }).kind === 'retry')
+check('start 500 and 401 are retry', parseStartAnswer(500, null).kind === 'retry' && parseStartAnswer(401, { problem: 'x' }).kind === 'retry')
+check('start: 200 that does not parse is retry', parseStartAnswer(200, { ...start, clientSecret: undefined }).kind === 'retry' && parseStartAnswer(200, 'nope').kind === 'retry' && parseStartAnswer(200, null).kind === 'retry')
+check('start: bad expiry is retry', parseStartAnswer(200, { ...start, expiresAt: 'soon' }).kind === 'retry')
+check('start: never throws', (() => { try { parseStartAnswer(200, { lines: 7 }); parseStartAnswer(409, undefined); return true } catch { return false } })())
+
+// shipping
+{
+  const totals = { subtotalCents: 100000, shippingCents: 1500, taxCents: 0, totalCents: 101500 }
+  const ok = parseShippingAnswer(200, { options: [offer], selectedId: 'shr_1', totals })
+  check('shipping 200 one offer', ok.kind === 'offers' && ok.options.length === 1 && ok.selectedId === 'shr_1' && ok.totals.totalCents === 101500)
+  const many = parseShippingAnswer(200, {
+    options: [
+      { id: 'shr_a', kind: 'local_delivery', label: 'Local delivery', amountCents: 0, minDays: 1, maxDays: 2 },
+      { id: 'shr_b', kind: 'carrier', label: 'UPS Ground', amountCents: 6200, minDays: 3, maxDays: 5 },
+      { id: 'shr_c', kind: 'freight', label: 'Freight', amountCents: 14800 },
+    ],
+    selectedId: 'shr_a', totals,
+  })
+  check('shipping 200 several offers keep their order', many.kind === 'offers' && many.options.map((o) => o.id).join() === 'shr_a,shr_b,shr_c')
+  check('shipping 200 selectedId null', (() => { const r = parseShippingAnswer(200, { options: [offer], selectedId: null, totals }); return r.kind === 'offers' && r.selectedId === null })())
+  check('shipping 200 no_rates without a new secret', same(parseShippingAnswer(200, { options: [], problem: 'no_rates' }), { kind: 'no_rates', clientSecret: null }))
+  check('shipping 200 no_rates with a new secret', same(parseShippingAnswer(200, { options: [], problem: 'no_rates', clientSecret: SECRET }), { kind: 'no_rates', clientSecret: SECRET }))
+  check('shipping 200 empty options without a problem is retry', parseShippingAnswer(200, { options: [], selectedId: null, totals }).kind === 'retry')
+  check('shipping 422 address with fields', same(parseShippingAnswer(422, { problem: 'address', fields: ['state', 'postal_code'] }), { kind: 'address', fields: ['state', 'postal_code'] }))
+  check('shipping 422 address, whole block', same(parseShippingAnswer(422, { problem: 'address', fields: ['address'] }), { kind: 'address', fields: ['address'] }))
+  check('shipping 422 address with no fields marks the block', same(parseShippingAnswer(422, { problem: 'address' }), { kind: 'address', fields: ['address'] }))
+  check('shipping 409 expired', parseShippingAnswer(409, { problem: 'expired' }).kind === 'expired')
+  check('shipping 409 closed', parseShippingAnswer(409, { problem: 'closed' }).kind === 'closed')
+  check('shipping 409 pickup', parseShippingAnswer(409, { problem: 'pickup' }).kind === 'pickup')
+  check('shipping 429 and 503 retry', parseShippingAnswer(429, { problem: 'retry' }).kind === 'retry' && parseShippingAnswer(503, { problem: 'retry' }).kind === 'retry')
+  check('shipping 409 of an unknown kind is retry', parseShippingAnswer(409, { problem: 'weird' }).kind === 'retry')
+  check('shipping: 200 that does not parse is retry', parseShippingAnswer(200, { options: [{ id: 1 }], totals }).kind === 'retry')
+}
+
+// status
+{
+  const order = {
+    state: 'paid', number: 1042, lines: [line], subtotalCents: 100000, discountCents: 0, shippingCents: 1500, taxCents: 0, totalCents: 101500,
+    delivery: 'shipping', shipTo: { city: 'Austin', state: 'TX' }, shipments: [], email: 'must-not-travel@example.test',
+  }
+  check('status open', same(parseStatusAnswer(200, { state: 'open' }), { kind: 'open' }))
+  check('status confirming', same(parseStatusAnswer(200, { state: 'confirming' }), { kind: 'confirming' }))
+  check('status expired', same(parseStatusAnswer(200, { state: 'expired' }), { kind: 'expired' }))
+  check('status 404', same(parseStatusAnswer(404, null), { kind: 'not_found' }))
+  const paid = parseStatusAnswer(200, order)
+  check('status paid', paid.kind === 'order' && paid.order.number === 1042 && paid.order.shipTo?.city === 'Austin' && paid.order.lines[0].lineCents === 100000)
+  check('status paid: no email, name or street travels', paid.kind === 'order' && !('email' in paid.order) && !JSON.stringify(statusWire(paid)).includes('must-not-travel'))
+  const shipped = parseStatusAnswer(200, { ...order, state: 'shipped', shipments: [{ carrier: 'UPS', trackingNumber: '1Z999', trackingUrl: 'https://track.example/1Z999', status: 'in_transit' }] })
+  check('status shipped with a shipment', shipped.kind === 'order' && shipped.order.shipments[0].carrier === 'UPS' && shipped.order.shipments[0].trackingUrl === 'https://track.example/1Z999')
+  for (const state of ['delivered', 'refunded', 'cancelled']) check(`status ${state}`, parseStatusAnswer(200, { ...order, state }).kind === 'order')
+  check('status pickup order has no shipTo', (() => { const r = parseStatusAnswer(200, { ...order, delivery: 'pickup', shipTo: null }); return r.kind === 'order' && r.order.shipTo === null })())
+  check('status local delivery', parseStatusAnswer(200, { ...order, delivery: 'local_delivery' }).kind === 'order')
+  check('status: an unknown state is retry', parseStatusAnswer(200, { ...order, state: 'mystery' }).kind === 'retry')
+  check('status 500 and 503 are retry', parseStatusAnswer(500, null).kind === 'retry' && parseStatusAnswer(503, { problem: 'retry' }).kind === 'retry')
+}
+
+// what travels on to the browser
+{
+  const r = parseStartAnswer(200, start)
+  check('wire: start 200', startWire(r).status === 200 && (startWire(r).body as { clientSecret?: string }).clientSecret === SECRET)
+  check('wire: a failed start is 503 retry and carries nothing', same(startWire({ kind: 'retry' }), { status: 503, body: { problem: 'retry' } }))
+  check('wire: closed keeps its token', same(startWire({ kind: 'closed', statusToken: TOKEN }), { status: 409, body: { problem: 'closed', statusToken: TOKEN } }))
+  check('wire: the start round trip parses to the same data', same(parseStartAnswer(startWire(r).status, startWire(r).body), r))
+  const s = parseShippingAnswer(200, { options: [offer], selectedId: 'shr_1', totals: { subtotalCents: 1, shippingCents: 1, taxCents: 0, totalCents: 2 } })
+  check('wire: shipping round trip', same(parseShippingAnswer(shippingWire(s).status, shippingWire(s).body), s))
+  const n = { kind: 'no_rates' as const, clientSecret: SECRET }
+  check('wire: no_rates round trip keeps the new secret', same(parseShippingAnswer(shippingWire(n).status, shippingWire(n).body), n))
+  check('wire: only no_rates and start carry a client secret', !JSON.stringify([shippingWire(s), shippingWire({ kind: 'address', fields: ['state'] }), shippingWire({ kind: 'retry' }), statusWire({ kind: 'confirming' })]).includes(SECRET))
+}
+
+// what the browser may send
+{
+  const ok = startRequestSchema.safeParse({ delivery: 'ship', lines: [{ variantId: 'v1', quantity: 2, unitCents: 50000 }], contact: { email: 'proof@example.test' } })
+  check('request: a cart start', ok.success)
+  check('request: builds admin\'s source', ok.success && same(adminStartBody(ok.data), { source: { kind: 'cart', lines: [{ variantId: 'v1', quantity: 2, unitCents: 50000 }] }, delivery: 'ship', contact: { email: 'proof@example.test' } }))
+  check('request: an existing checkout id travels', (() => { const r = startRequestSchema.parse({ checkoutId: ID, delivery: 'pickup', lines: [] }); return (adminStartBody(r) as { checkoutId?: string }).checkoutId === ID })())
+  check('request: no lines and no other source is refused by the route', (() => { const r = startRequestSchema.parse({ delivery: 'ship' }); return adminStartBody(r) === null })())
+  check('request: an unknown query or key is dropped', (() => { const r = startRequestSchema.safeParse({ delivery: 'ship', lines: [], source: { kind: 'link' }, junk: 1 }); return r.success && !('junk' in r.data) && !('source' in r.data) })())
+  check('request: quantity 0, 100 and fractions refused', ![0, 100, 1.5].some((quantity) => startRequestSchema.safeParse({ delivery: 'ship', lines: [{ variantId: 'v', quantity }] }).success))
+  check('request: more than 50 lines refused', !startRequestSchema.safeParse({ delivery: 'ship', lines: Array.from({ length: 51 }, (_, i) => ({ variantId: `v${i}`, quantity: 1 })) }).success)
+  check('request: a delivery of another kind refused', !startRequestSchema.safeParse({ delivery: 'courier', lines: [] }).success)
+  check('shipping request: the Texas test address', shippingRequestSchema.safeParse({ name: 'Stripe proof: Test Customer', address: { line1: '1 Test St', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } }).success)
+  check('shipping request: a foreign country refused', !shippingRequestSchema.safeParse({ name: 'x', address: { line1: 'a', city: 'b', state: 'TX', postal_code: '78701', country: 'CA' } }).success)
+}
+
+// guards
+{
+  const h = (o: Record<string, string>) => new Headers(o)
+  check('origin: same host', isSameOrigin(h({ host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' })))
+  check('origin: another host refused', !isSameOrigin(h({ host: '127.0.0.1:3000', origin: 'https://evil.example' })))
+  check('origin: the apex of another site refused', !isSameOrigin(h({ host: 'www.squarage.com', origin: 'https://squarage.com.evil.example' })))
+  check('origin: forwarded host is the host', isSameOrigin(h({ host: 'internal', 'x-forwarded-host': 'www.squarage.com', origin: 'https://www.squarage.com' })))
+  check('origin: a garbage origin refused', !isSameOrigin(h({ host: 'a', origin: 'not a url' })))
+  check('origin: no origin, same-origin fetch metadata', isSameOrigin(h({ host: 'a', 'sec-fetch-site': 'same-origin' })))
+  check('origin: no origin, cross-site fetch metadata refused', !isSameOrigin(h({ host: 'a', 'sec-fetch-site': 'cross-site' })))
+  check('origin: neither header (not a browser) passes to the other limits', isSameOrigin(h({ host: 'a' })))
+}
+
+async function bodies() {
+  const post = (body: string, type = 'application/json') => new Request('http://x.test/', { method: 'POST', headers: { 'content-type': type }, body })
+  const good = await readJsonBody(post('{"a":1}'), 100)
+  check('body: json read', good.ok && same(good.json, { a: 1 }))
+  const big = await readJsonBody(post(JSON.stringify({ a: 'x'.repeat(200) })), 100)
+  check('body: over the limit is 413', !big.ok && big.status === 413)
+  const text = await readJsonBody(post('{}', 'text/plain'), 100)
+  check('body: another content type is 415', !text.ok && text.status === 415)
+  const bad = await readJsonBody(post('{nope'), 100)
+  check('body: broken json is 400', !bad.ok && bad.status === 400)
+}
+
+// the pure files stay pure
+for (const file of ['lib/checkout.ts', 'lib/requestGuards.ts']) {
+  const src = readFileSync(join(__dirname, '..', file), 'utf8').replace(/\/\/.*$/gm, '')
+  check(`${file} uses no window, localStorage, React or server-only code`, !/\bwindow\b|localStorage|from 'react'|server-only|process\.env/.test(src))
+}
+
+bodies().then(() => {
+  console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
+  process.exit(failures === 0 ? 0 : 1)
+})
