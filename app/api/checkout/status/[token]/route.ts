@@ -7,7 +7,7 @@ import { answer, notFound, openAndLimited } from '@/lib/checkoutGuard'
 export const dynamic = 'force-dynamic'
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ token: string }> }) {
-  const gate = openAndLimited(request, 'status', 90)
+  const gate = openAndLimited(request, 'status', 90, true)
   if ('response' in gate) return gate.response
   const { token } = await params
   if (!STATUS_TOKEN.test(token)) return notFound()

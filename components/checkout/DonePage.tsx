@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useCart } from '@/context/CartContext'
 import { STATUS_TOKEN, type Order } from '@/lib/checkout'
-import { CHECKOUT_NOTICE_KEY, CHECKOUT_STORAGE_KEY, doneView, pollDelayMs, type DoneView } from '@/lib/checkoutPage'
+import { CHECKOUT_NOTICE_KEY, CHECKOUT_STORAGE_KEY, INITIATED_KEY, doneView, pollDelayMs, type DoneView } from '@/lib/checkoutPage'
 import { getStatus } from '@/lib/checkoutClient'
 import OrderView from './OrderView'
 
@@ -47,7 +47,7 @@ export default function DonePage() {
         if (!cleared.current) {
           cleared.current = true
           clearCart() // only now, never on arrival
-          try { window.localStorage.removeItem(CHECKOUT_STORAGE_KEY) } catch { /* nothing to clear */ }
+          try { window.localStorage.removeItem(CHECKOUT_STORAGE_KEY); window.sessionStorage.removeItem(INITIATED_KEY) } catch { /* nothing to clear */ }
         }
         return
       }
