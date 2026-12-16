@@ -1,17 +1,29 @@
-// Product photos from admin (NEXT_PUBLIC_CATALOG_SOURCE=admin): its own origin serves them for now, and
-// ADMIN_PHOTO_ORIGIN names a separate photo host when there is one. Nothing is added when
-// neither is set, so the Shopify-only config is unchanged.
+// Product photos from admin (NEXT_PUBLIC_CATALOG_SOURCE=admin): its own origin serves them for
+// now, and ADMIN_PHOTO_ORIGIN names a separate photo host when there is one. Nothing is added
+// when neither is set, so the Shopify-only config is unchanged. A malformed value never breaks
+// a Shopify-mode build: it is skipped with a warning. In admin mode it stops the build, naming
+// the variable, because admin's photos could not be shown.
 function adminPhotoPatterns() {
-  return [process.env.ADMIN_STORE_URL, process.env.ADMIN_PHOTO_ORIGIN]
-    .filter(Boolean)
-    .map((origin) => {
-      const url = new URL(origin)
-      return {
-        protocol: url.protocol.replace(':', ''),
-        hostname: url.hostname,
-        ...(url.port ? { port: url.port } : {}),
-      }
-    })
+  const adminMode = process.env.NEXT_PUBLIC_CATALOG_SOURCE === 'admin'
+  return ['ADMIN_STORE_URL', 'ADMIN_PHOTO_ORIGIN'].flatMap((name) => {
+    const value = process.env[name]
+    if (!value) return []
+    let url
+    try {
+      url = new URL(value)
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('not http(s)')
+    } catch {
+      const message = `next.config.js: ${name} is not a valid http(s) origin`
+      if (adminMode) throw new Error(message)
+      console.warn(`${message}; ignored (catalog source is shopify)`)
+      return []
+    }
+    return [{
+      protocol: url.protocol.replace(':', ''),
+      hostname: url.hostname,
+      ...(url.port ? { port: url.port } : {}),
+    }]
+  })
 }
 
 /** @type {import('next').NextConfig} */
