@@ -39,6 +39,11 @@ export default function ProductPage({ product }: ProductPageProps) {
 
   // Get the selected variant
   const selectedVariant = product.variants?.[selectedVariantIndex]
+
+  // A product with no options at all (admin's feed gives it `options: []` and one 'Default Title'
+  // variant) has nothing to pick: no option row, no swatch image. Shopify always names an option
+  // ('Title'), so its products keep the row they have today.
+  const hasNoOptions = Array.isArray(product.options) && product.options.length === 0
   
   // Get color options from variants (all available since made to order)
   const unsortedColorOptions = useMemo(() => {
@@ -457,6 +462,7 @@ export default function ProductPage({ product }: ProductPageProps) {
               </div>
 
               {/* Color Variant Selector */}
+              {!hasNoOptions && (
               <div className="mb-6">
                 <h3 className="text-lg font-medium font-neue-haas text-squarage-black mb-3">
                   Select Color
@@ -487,6 +493,7 @@ export default function ProductPage({ product }: ProductPageProps) {
                   ))}
                 </div>
               </div>
+              )}
 
               {/* Size Selector - Only show if product has sizes */}
               {availableSizes.length > 0 && (
@@ -652,6 +659,7 @@ export default function ProductPage({ product }: ProductPageProps) {
                 )}
 
                 {/* Color Variant Selector */}
+                {!hasNoOptions && (
                 <div className="mb-8">
                   <h3 className="text-xl font-medium font-neue-haas text-squarage-black mb-4">
                     Select Color
@@ -682,6 +690,7 @@ export default function ProductPage({ product }: ProductPageProps) {
                     ))}
                   </div>
                 </div>
+                )}
 
                 {/* Size Selector - Only show if product has sizes */}
                 {availableSizes.length > 0 && (
