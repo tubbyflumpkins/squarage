@@ -144,6 +144,7 @@ export const FIELD_MESSAGES: Record<FieldKey, string> = {
 }
 
 export const ADDRESS_REFUSED = FIELD_MESSAGES.address
+export const DELIVERY_FAILED = 'We could not get delivery options. Try again.'
 
 // --- what the answers do to the page ----------------------------------------------------------------
 
@@ -174,7 +175,7 @@ export function cartAfterStart(storedLines: { variantId: string; quantity: numbe
 }
 
 export type Phase = 'loading' | 'ready' | 'empty' | 'closed' | 'unavailable'
-export type ShippingStatus = 'idle' | 'working' | 'offers' | 'no_rates' | 'refused'
+export type ShippingStatus = 'idle' | 'working' | 'offers' | 'no_rates' | 'refused' | 'failed'
 
 export type PageState = {
   phase: Phase
@@ -215,7 +216,7 @@ export function pageReducer(state: PageState, event: PageEvent): PageState {
           delivery: d.delivery,
           start: d,
           clientSecret: d.clientSecret,
-          notices: changeNotices(d.changes, event.titleOf),
+          notices: d.changes.length > 0 ? changeNotices(d.changes, event.titleOf) : state.notices,
           shipping: d.options.length > 0 ? 'offers' : 'idle',
           offers: d.options,
           selectedId: d.selectedId,
@@ -233,13 +234,15 @@ export function pageReducer(state: PageState, event: PageEvent): PageState {
       if (r.kind === 'offers') return { ...state, shipping: 'offers', offers: r.options, selectedId: r.selectedId, refused: [] }
       if (r.kind === 'no_rates') return { ...state, shipping: 'no_rates', offers: [], selectedId: null, clientSecret: r.clientSecret ?? state.clientSecret, refused: [] }
       if (r.kind === 'address') return { ...state, shipping: 'refused', offers: [], selectedId: null, refused: fieldsFromAdmin(r.fields) }
-      return { ...state, shipping: 'idle' } // expired, closed, pickup, retry: the page decides (afterShipping)
+      if (r.kind === 'retry') return { ...state, shipping: 'failed', offers: [], selectedId: null }
+      return { ...state, shipping: 'idle' } // expired, closed, pickup: the page decides (afterShipping)
     }
     case 'picked':
       return { ...state, selectedId: event.id }
     case 'addressEdited':
-      // The offers were priced for another address; their ids stop working at the next update
-      return state.shipping === 'idle' ? state : { ...state, shipping: 'idle', offers: [], selectedId: null }
+      // The offers stay as they are: whether they still belong to the address typed is derived
+      // (offersStale), so an edit that is undone brings the choice back with its selection.
+      return state
   }
 }
 
@@ -296,8 +299,10 @@ export function payView(i: PayInput): PayView {
   if (i.delivery === 'ship') {
     if (!i.addressOk) return off('Enter your address to see delivery options.')
     if (i.shipping === 'refused') return off(ADDRESS_REFUSED)
+    if (i.shipping === 'failed') return off(DELIVERY_FAILED)
     if (i.shipping === 'working' || i.offersStale) return off('Finding delivery options.')
-    if (!i.shippingChosen) return off('Choose a delivery option.')
+    // A delivery needs offers shown for THIS address and one chosen
+    if (i.shipping !== 'offers' || !i.shippingChosen) return off('Choose a delivery option.')
   }
   if (i.busy) return off('One moment.')
   // Stripe's canConfirm is also false until the card fields are complete
@@ -307,6 +312,59 @@ export function payView(i: PayInput): PayView {
 
 /** Stripe's confirm answered `no longer active`: matched on the words only as a hint; the page asks its own server either way. */
 export const inactiveMessage = (message: string | null | undefined) => /no longer active/i.test(message ?? '')
+
+// --- Pay never confirms an order the customer has not seen ------------------------------------------
+
+export type ShownOrder = { lines: { variantId: string | null; quantity: number; unitCents: number }[]; subtotalCents: number }
+
+/** The same lines (variant, quantity, unit price, in any order) and the same subtotal. */
+export function sameOrder(a: ShownOrder, b: ShownOrder): boolean {
+  if (a.subtotalCents !== b.subtotalCents || a.lines.length !== b.lines.length) return false
+  const key = (l: ShownOrder['lines'][number]) => `${l.variantId ?? ''}|${l.quantity}|${l.unitCents}`
+  const left = a.lines.map(key).sort()
+  const right = b.lines.map(key).sort()
+  return left.every((k, i) => k === right[i])
+}
+
+export const ORDER_CHANGED = 'Your order changed. Check the total and pay again.'
+export const CHECKOUT_UPDATED = 'We updated your checkout. Check the details and pay again.'
+export const SHOP_UNREACHABLE = 'We could not reach the shop. Try again.'
+
+export type PayGate =
+  | { do: 'confirm' }
+  /** Show what changed (when `apply`), say why, and do not confirm: the customer reads it and presses Pay again. */
+  | { do: 'stop'; message: string; apply: boolean }
+  | { do: 'closed'; statusToken: string | null }
+  | { do: 'empty' }
+
+/**
+ * What Pay does with the start call it makes first (so the name and phone reach admin and the
+ * order is checked against the catalog as it is now). Only an answer that leaves the order exactly
+ * as the customer saw it goes on to confirm().
+ */
+export function payGate(shown: ShownOrder | null, result: StartResult, secretNow: string | null): PayGate {
+  if (result.kind === 'closed') return { do: 'closed', statusToken: result.statusToken }
+  if (result.kind === 'empty') return { do: 'empty' }
+  if (result.kind !== 'ok') return { do: 'stop', message: SHOP_UNREACHABLE, apply: false }
+  const d = result.data
+  if (secretChanged(secretNow, d.clientSecret)) return { do: 'stop', message: CHECKOUT_UPDATED, apply: true }
+  if (d.changes.length > 0 || !shown || !sameOrder(shown, d)) return { do: 'stop', message: ORDER_CHANGED, apply: true }
+  return { do: 'confirm' }
+}
+
+/** The stored cart and the lines the page shows disagree (a quantity changed in the drawer or another tab, an item added or removed). */
+export function cartDiffers(stored: { variantId: string; quantity: number }[], shown: { variantId: string | null; quantity: number }[]): boolean {
+  const a = new Map(stored.map((l) => [l.variantId, l.quantity]))
+  const b = new Map(shown.flatMap((l) => (l.variantId ? [[l.variantId, l.quantity] as [string, number]] : [])))
+  if (a.size !== b.size) return true
+  for (const [id, q] of a) if (b.get(id) !== q) return true
+  return false
+}
+
+/** The offers on screen were priced for another address (or the address is not complete). */
+export function offersStale(form: AddressForm, postedKey: string | null): boolean {
+  return !addressComplete(form) || postedKey !== addressKey(form)
+}
 
 // --- the numbers beside the order -------------------------------------------------------------
 

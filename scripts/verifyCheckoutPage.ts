@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { parseStartAnswer, parseShippingAnswer, type StartData } from '../lib/checkout'
 import {
   POLL_GIVE_UP_MS,
-  addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
+  cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
   emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
   parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
   type AddressForm, type PayInput, type PageState,
@@ -102,7 +102,8 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   const withOffers = pageReducer(pageReducer(s, { type: 'working' }), { type: 'shipping', result: many })
   check('several offers: all shown, the first selected', withOffers.shipping === 'offers' && withOffers.offers.length === 3 && withOffers.selectedId === 'shr_a')
   check('picking an offer changes the selection only', pageReducer(withOffers, { type: 'picked', id: 'shr_b' }).selectedId === 'shr_b' && pageReducer(withOffers, { type: 'picked', id: 'shr_b' }).offers.length === 3)
-  check('an address change clears the offers and the choice', (() => { const r = pageReducer(withOffers, { type: 'addressEdited' }); return r.shipping === 'idle' && r.offers.length === 0 && r.selectedId === null })())
+  check('an address edit keeps the offers and the choice (staleness is derived, so an undone edit brings them back)', (() => { const r = pageReducer(pageReducer(withOffers, { type: 'picked', id: 'shr_b' }), { type: 'addressEdited' }); return r.shipping === 'offers' && r.offers.length === 3 && r.selectedId === 'shr_b' })())
+  check('a shipping retry is a failure the page shows, not silence', pageReducer(withOffers, { type: 'shipping', result: { kind: 'retry' } }).shipping === 'failed')
   check('a new answer re-selects the first', pageReducer(pageReducer(withOffers, { type: 'picked', id: 'shr_c' }), { type: 'shipping', result: many }).selectedId === 'shr_a')
   check('offer labels: free and priced', offerPrice(0) === 'Free' && offerPrice(1500) === '$15.00' && offerPrice(14800) === '$148.00')
   check('offer days: range, one day, none, upper only', offerDays({ minDays: 3, maxDays: 5 }) === '3 to 5 business days' && offerDays({ minDays: 1, maxDays: 1 }) === '1 business day' && offerDays({}) === null && offerDays({ maxDays: 4 }) === '4 business days')
@@ -118,6 +119,8 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('after a refusal, the next pricing clears the marks', pageReducer(block, { type: 'working' }).refused.length === 0)
   check('afterShipping: each answer', afterShipping(many).do === 'show' && afterShipping({ kind: 'expired' }).do === 'restart' && afterShipping({ kind: 'closed' }).do === 'closed' && afterShipping({ kind: 'pickup' }).do === 'startAgain' && afterShipping({ kind: 'retry' }).do === 'retry' && afterShipping({ kind: 'no_rates', clientSecret: null }).do === 'show' && afterShipping({ kind: 'address', fields: [] }).do === 'show')
   check('expired shipping leaves the state for the page to restart', pageReducer(withOffers, { type: 'shipping', result: { kind: 'expired' } }).shipping === 'idle')
+  const noticeFirst = started({ changes: [{ variantId: 'v9', reason: 'gone' }] })
+  check('notices are kept by a later answer with no changes, and replaced by one with changes', pageReducer(noticeFirst, { type: 'start', result: parseStartAnswer(200, startJson()), titleOf }).notices.length === 1 && pageReducer(noticeFirst, { type: 'start', result: parseStartAnswer(200, startJson({ changes: [{ variantId: 'v1', reason: 'price' }] })), titleOf }).notices[0] === 'The price of The Harper changed.')
 
   // the browser cart after admin froze the lines
   const data = (started({ changes: [{ variantId: 'v9', reason: 'gone' }, { variantId: 'v1', reason: 'quantity' }], lines: [{ variantId: 'v1', title: 't', variantTitle: '', quantity: 99, unitCents: 1, lineCents: 99, imageSrc: null }] }).start) as StartData
@@ -140,6 +143,7 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('pay: no option chosen (session.shipping null)', !v({ shippingChosen: false }).enabled)
   check('pay: canConfirm false', !v({ canConfirm: false }).enabled)
   check('pay: after a decline the reason says to change the card', v({ canConfirm: false, declined: true }).reason === 'Change your card details to try again.')
+  check('pay: a delivery needs offers shown (not idle or failed)', !v({ shipping: 'idle' }).enabled && v({ shipping: 'idle' }).reason === 'Choose a delivery option.' && !v({ shipping: 'failed' }).enabled && v({ shipping: 'failed' }).reason === 'We could not get delivery options. Try again.')
   check('pay: busy', !v({ busy: true }).enabled)
   check('pay: no_rates hides the button', !v({ shipping: 'no_rates' }).show)
   check('pay: a refused address gives the reason', !v({ shipping: 'refused' }).enabled && /verify this address/.test(v({ shipping: 'refused' }).reason ?? ''))
@@ -172,6 +176,32 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('done: an order beats a long wait', doneView({ kind: 'order' }, POLL_GIVE_UP_MS * 2).kind === 'paid')
   check('order words', orderStateWords('paid') === 'Paid. We are building it.' && orderStateWords('shipped') === 'Shipped' && orderStateWords('delivered') === 'Delivered' && orderStateWords('refunded') === 'Refunded' && orderStateWords('cancelled') === 'Cancelled')
   check('delivery words', deliveryWords('pickup', null) === 'Pick up in Los Angeles' && deliveryWords('shipping', { city: 'Austin', state: 'TX' }) === 'Shipping to Austin, TX' && deliveryWords('local_delivery', { city: 'Los Angeles', state: 'CA' }) === 'Local delivery to Los Angeles, CA')
+}
+
+// Pay never confirms an order the customer has not seen
+{
+  const line = (variantId: string, quantity: number, unitCents: number) => ({ variantId, title: 't', variantTitle: '', quantity, unitCents, lineCents: quantity * unitCents, imageSrc: null })
+  const shown = { lines: [line('v1', 2, 50000), line('v2', 1, 10000)], subtotalCents: 110000 }
+  const answer = (extra: Record<string, unknown> = {}) => parseStartAnswer(200, startJson({ lines: [line('v1', 2, 50000), line('v2', 1, 10000)], subtotalCents: 110000, ...extra }))
+  const secret = 'cs_test_A_secret_A'
+  check('gate: unchanged order confirms', same(payGate(shown, answer(), secret), { do: 'confirm' }))
+  check('gate: the same lines in another order confirm', payGate(shown, answer({ lines: [line('v2', 1, 10000), line('v1', 2, 50000)] }), secret).do === 'confirm')
+  check('gate: a price change stops (named in changes)', (() => { const g = payGate(shown, answer({ changes: [{ variantId: 'v1', reason: 'price' }] }), secret); return g.do === 'stop' && g.apply && g.message === 'Your order changed. Check the total and pay again.' })())
+  check('gate: a changed unit price with no change named still stops', payGate(shown, answer({ lines: [line('v1', 2, 51000), line('v2', 1, 10000)], subtotalCents: 112000 }), secret).do === 'stop')
+  check('gate: an item gone stops', payGate(shown, answer({ lines: [line('v1', 2, 50000)], subtotalCents: 100000, changes: [{ variantId: 'v2', reason: 'gone' }] }), secret).do === 'stop')
+  check('gate: lines that differ stop', payGate(shown, answer({ lines: [line('v1', 3, 50000), line('v2', 1, 10000)], subtotalCents: 160000 }), secret).do === 'stop')
+  check('gate: a different subtotal stops', payGate(shown, answer({ subtotalCents: 1 }), secret).do === 'stop')
+  check('gate: a new client secret stops with its own words', (() => { const g = payGate(shown, answer({ clientSecret: 'cs_test_B_secret_B' }), secret); return g.do === 'stop' && g.message === 'We updated your checkout. Check the details and pay again.' })())
+  check('gate: retry stops and applies nothing', (() => { const g = payGate(shown, parseStartAnswer(503, {}), secret); return g.do === 'stop' && !g.apply && g.message === 'We could not reach the shop. Try again.' })())
+  check('gate: invalid stops too', payGate(shown, parseStartAnswer(422, { problem: 'invalid' }), secret).do === 'stop')
+  check('gate: closed goes to the closed view with its token', same(payGate(shown, parseStartAnswer(409, { problem: 'closed', statusToken: TOKEN }), secret), { do: 'closed', statusToken: TOKEN }))
+  check('gate: empty ends the checkout', payGate(shown, parseStartAnswer(422, { problem: 'empty' }), secret).do === 'empty')
+  check('gate: nothing shown yet never confirms', payGate(null, answer(), secret).do === 'stop')
+  check('only an unchanged answer confirms', (['ok-changed', 'retry', 'closed', 'empty'] as const).every((k) => payGate(shown, k === 'ok-changed' ? answer({ subtotalCents: 5 }) : k === 'retry' ? parseStartAnswer(500, null) : k === 'closed' ? parseStartAnswer(409, { problem: 'closed' }) : parseStartAnswer(422, { problem: 'empty' }), secret).do !== 'confirm'))
+  check('cart vs shown: equal, quantity, added, removed', !cartDiffers([{ variantId: 'v1', quantity: 2 }], [{ variantId: 'v1', quantity: 2 }]) && cartDiffers([{ variantId: 'v1', quantity: 3 }], [{ variantId: 'v1', quantity: 2 }]) && cartDiffers([{ variantId: 'v1', quantity: 2 }, { variantId: 'v2', quantity: 1 }], [{ variantId: 'v1', quantity: 2 }]) && cartDiffers([], [{ variantId: 'v1', quantity: 2 }]))
+  const posted = addressKey(texas)
+  check('offers stale: same address is fresh; an edit, an incomplete form or no posting is stale', !offersStale(texas, posted) && offersStale({ ...texas, postal_code: '78702' }, posted) && offersStale({ ...texas, city: '' }, posted) && offersStale(texas, null))
+  check('offers stale: a typed character that is deleted again is fresh again', offersStale({ ...texas, line1: '1 Test Stx' }, posted) && !offersStale({ ...texas, line1: '1 Test St' }, posted))
 }
 
 // copy rule: no em dashes in customer-facing words
