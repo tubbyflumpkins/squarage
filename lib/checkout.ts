@@ -192,7 +192,8 @@ export type Shipment = z.infer<typeof shipmentSchema>
 const orderSchema = z.object({
   state: z.enum(orderLineStates),
   number: z.union([z.number().int(), z.string().max(40)]),
-  lines: z.array(lineSchema).max(MAX_CART_LINES).default([]),
+  // Admin's order lines carry no variant id (by design: no ids but the order's number), so the key may be absent
+  lines: z.array(lineSchema.extend({ variantId: z.string().max(255).nullish().transform((v) => v ?? null) })).max(MAX_CART_LINES).default([]),
   subtotalCents: cents,
   discountCents: cents.default(0),
   shippingCents: cents,

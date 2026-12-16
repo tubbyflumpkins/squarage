@@ -125,6 +125,12 @@ check('start: never throws', (() => { try { parseStartAnswer(200, { lines: 7 });
   check('status shipped with a shipment', shipped.kind === 'order' && shipped.order.shipments[0].carrier === 'UPS' && shipped.order.shipments[0].trackingUrl === 'https://track.example/1Z999')
   for (const state of ['delivered', 'refunded', 'cancelled']) check(`status ${state}`, parseStatusAnswer(200, { ...order, state }).kind === 'order')
   check('status pickup order has no shipTo', (() => { const r = parseStatusAnswer(200, { ...order, delivery: 'pickup', shipTo: null }); return r.kind === 'order' && r.order.shipTo === null })())
+  // Admin's real order line has no variantId (recorded from its live answer): it must still parse
+  check('status: order lines with no variantId parse (admin sends none)', (() => {
+    const lines = order.lines.map(({ variantId: _omit, ...rest }: { variantId?: string }) => rest)
+    const r = parseStatusAnswer(200, { ...order, lines })
+    return r.kind === 'order' && r.order.lines[0].variantId === null && r.order.lines[0].title === 'The Harper'
+  })())
   check('status local delivery', parseStatusAnswer(200, { ...order, delivery: 'local_delivery' }).kind === 'order')
   check('status: an unknown state is retry', parseStatusAnswer(200, { ...order, state: 'mystery' }).kind === 'retry')
   check('status 500 and 503 are retry', parseStatusAnswer(500, null).kind === 'retry' && parseStatusAnswer(503, { problem: 'retry' }).kind === 'retry')
