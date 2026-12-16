@@ -112,6 +112,7 @@ export default function CheckoutPage() {
   const syncRetries = useRef(0)
   const loadFailures = useRef(0)
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const busy = ps.busy > 0
   const setBusy = (on: boolean) => dispatch({ type: 'busy', on })
   const pressedAt = useRef<number | null>(null)
@@ -324,8 +325,8 @@ export default function CheckoutPage() {
   // The object (or Stripe.js itself) failed to load: it is dropped and built again once; a second failure is said
   const failLoad = useCallback(async (key: string, clientSecret: string, withRecover: boolean, isCancelled: () => boolean) => {
     const n = ++loadFailures.current
-    dropEntry(clientSecret)
-    forgetStripe(key)
+    dropEntry(clientSecret) // destroys the payment element; the SDK has no destroy for the checkout object itself, so it is simply let go
+    if (!withRecover) forgetStripe(key) // only Stripe.js itself failing asks for a new Stripe(...)
     if (n > 1) { setPaymentFailed(true); return }
     if (withRecover) await recover()
     else await new Promise((resolve) => setTimeout(resolve, 2000)) // a transient failure gets a moment before the second try
@@ -498,6 +499,7 @@ export default function CheckoutPage() {
   const addressChanged = (next: AddressForm) => {
     formRef.current = next
     setForm(next)
+    setPayError(null) // the customer acted: a notice has said its piece
     shippingRetries.current = 0
     restarts.current = 0
     if (addressTimer.current) clearTimeout(addressTimer.current)
@@ -520,6 +522,7 @@ export default function CheckoutPage() {
   useEffect(() => () => {
     if (addressTimer.current) clearTimeout(addressTimer.current)
     if (retryTimer.current) clearTimeout(retryTimer.current)
+    if (syncTimer.current) clearTimeout(syncTimer.current)
   }, [])
 
   // --- delivery or pickup: the start call again, with the same checkout id ---
@@ -648,10 +651,9 @@ export default function CheckoutPage() {
 
   // A decline's words go when the customer fixes the card (Stripe turns canConfirm back on)
   useEffect(() => {
-    if (session?.canConfirm && !paying) {
-      setCardError(null)
-      setPayError((e) => (e && !e.startsWith('Your order') && !e.startsWith('We updated') ? null : e))
-    }
+    // Only the card error goes when the card is fixed. A notice (the order changed, the shop could not be
+    // reached, already paid) stays until the customer acts or the state it describes ends.
+    if (session?.canConfirm && !paying) setCardError(null)
   }, [session?.canConfirm, paying])
 
   // --- the cart changed while the page is open (the drawer, another tab, a return to this tab) ---
@@ -674,7 +676,7 @@ export default function CheckoutPage() {
       if (!ok && (done.value.kind === 'retry' || done.value.kind === 'invalid')) {
         // One more try on its own, then the line and a button
         lastSyncSig.current = ''
-        if (syncRetries.current < 1) { syncRetries.current += 1; setTimeout(() => void syncCart(), 3000) } else setSyncFailed(true)
+        if (syncRetries.current < 1) { syncRetries.current += 1; syncTimer.current = setTimeout(() => void syncCart(), 3000) } else setSyncFailed(true)
       }
       if (done.value.kind === 'ok') {
         syncRetries.current = 0
@@ -776,7 +778,7 @@ export default function CheckoutPage() {
             <div className="grid gap-4 md:grid-cols-2">
               <div className="md:col-span-2">
                 <TextField ref={setField('email')} label="Email" type="email" inputMode="email" autoComplete="email" name="email" value={email} maxLength={320}
-                  onChange={(v) => { setEmail(v); emailRef.current = v; setEmailRefused(false) }}
+                  onChange={(v) => { setEmail(v); emailRef.current = v; setEmailRefused(false); setPayError(null) }}
                   onBlur={() => { setTouched((t) => new Set(t).add('email')); void syncEmail() }}
                   error={fieldError('email', contactProblems)} />
               </div>
