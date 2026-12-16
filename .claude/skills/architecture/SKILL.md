@@ -31,7 +31,7 @@ description: Full project structure for the Squarage site — routes, components
 | `/api/contact` | POST | Contact form via Zoho SMTP |
 | `/api/quote` | POST | Quote request via Zoho SMTP: the studio's receipt (with the Load into Squarage Labs button) and, best effort, the customer's confirmation |
 | `/api/meta-events` | POST | Relay for browser-initiated Meta CAPI events |
-| `/api/catalog` | GET | `CATALOG_SOURCE=admin` only (404 otherwise): admin's feed, adapted, from the server's 60 s cache, for browser-side catalog reads |
+| `/api/catalog` | GET | `NEXT_PUBLIC_CATALOG_SOURCE=admin` only (404 otherwise): admin's feed, adapted, from the server's 60 s cache, for browser-side catalog reads |
 
 ## Project Structure
 
@@ -109,7 +109,7 @@ components/
 lib/
   catalog.ts                  # catalogApi: the one import for product data (getProducts, getProductByHandle
                               #   → ProductRecord with collections, getProductsByCollection, getProductPrices);
-                              #   Shopify or admin by CATALOG_SOURCE / NEXT_PUBLIC_CATALOG_SOURCE
+                              #   Shopify or admin by NEXT_PUBLIC_CATALOG_SOURCE
   storeFeed.ts                # Pure: admin's feed types + adaptFeed → SerializedProduct + collections
                               #   (legacy altText), productsInCollection, minPrices
   storeFeedServer.ts          # Server only: GET ADMIN_STORE_URL/api/store/catalog (bearer ADMIN_STORE_SECRET),

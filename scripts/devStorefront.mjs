@@ -25,7 +25,6 @@ if (!process.env.ADMIN_STORE_SECRET) {
 
 const env = {
   ...process.env,
-  CATALOG_SOURCE: 'admin',
   NEXT_PUBLIC_CATALOG_SOURCE: 'admin',
   ADMIN_STORE_URL: adminStoreUrl,
   // Tracking off: an empty value means nothing is sent (see CLAUDE.md, Environment Variables)

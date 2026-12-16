@@ -1,6 +1,6 @@
 // The one module pages and components import for product data. Each read goes to Shopify
 // (lib/shopify.ts, unchanged) or to admin's store feed, by the switch:
-//   CATALOG_SOURCE (server) / NEXT_PUBLIC_CATALOG_SOURCE (browser): 'shopify' (default) | 'admin'
+//   NEXT_PUBLIC_CATALOG_SOURCE, read by server and browser alike: 'shopify' (default) | 'admin'
 // With 'shopify' every read makes the same call it made before this module existed.
 // With 'admin' the server reads the cached feed (lib/storeFeedServer.ts) and the browser reads
 // it through this site's /api/catalog, never from admin. The cart stays on lib/shopify.ts.
@@ -21,11 +21,10 @@ export type CatalogProduct = Product | ProductRecord
 
 type Price = { amount: string; currencyCode: string }
 
+// One variable for both sides, so the server and the browser can never read from different
+// sources. It is inlined at build time, so changing it needs a rebuild.
 export function catalogSource(): CatalogSource {
-  const value = typeof window === 'undefined'
-    ? process.env.CATALOG_SOURCE
-    : process.env.NEXT_PUBLIC_CATALOG_SOURCE
-  return value === 'admin' ? 'admin' : 'shopify'
+  return process.env.NEXT_PUBLIC_CATALOG_SOURCE === 'admin' ? 'admin' : 'shopify'
 }
 
 /**

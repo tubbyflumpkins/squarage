@@ -1,4 +1,4 @@
-// Product photos from admin (CATALOG_SOURCE=admin): its own origin serves them for now, and
+// Product photos from admin (NEXT_PUBLIC_CATALOG_SOURCE=admin): its own origin serves them for now, and
 // ADMIN_PHOTO_ORIGIN names a separate photo host when there is one. Nothing is added when
 // neither is set, so the Shopify-only config is unchanged.
 function adminPhotoPatterns() {
