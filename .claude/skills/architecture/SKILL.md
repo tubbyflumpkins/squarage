@@ -31,6 +31,7 @@ description: Full project structure for the Squarage site — routes, components
 | `/api/contact` | POST | Contact form via Zoho SMTP |
 | `/api/quote` | POST | Quote request via Zoho SMTP: the studio's receipt (with the Load into Squarage Labs button) and, best effort, the customer's confirmation |
 | `/api/meta-events` | POST | Relay for browser-initiated Meta CAPI events |
+| `/api/catalog` | GET | `CATALOG_SOURCE=admin` only (404 otherwise): admin's feed, adapted, from the server's 60 s cache, for browser-side catalog reads |
 
 ## Project Structure
 
@@ -106,7 +107,15 @@ components/
                               #   Posé hero went static — kept for possible revival)
 
 lib/
-  shopify.ts                  # Buy SDK client + raw GraphQL; SHOPIFY_API_VERSION constant
+  catalog.ts                  # catalogApi: the one import for product data (getProducts, getProductByHandle
+                              #   → ProductRecord with collections, getProductsByCollection, getProductPrices);
+                              #   Shopify or admin by CATALOG_SOURCE / NEXT_PUBLIC_CATALOG_SOURCE
+  storeFeed.ts                # Pure: admin's feed types + adaptFeed → SerializedProduct + collections
+                              #   (legacy altText), productsInCollection, minPrices
+  storeFeedServer.ts          # Server only: GET ADMIN_STORE_URL/api/store/catalog (bearer ADMIN_STORE_SECRET),
+                              #   unstable_cache 60 s, failures not cached
+  shopify.ts                  # Buy SDK client + raw GraphQL; SHOPIFY_API_VERSION constant. Catalog reads
+                              #   reach it only through catalog.ts; the cart imports it directly
   email.ts                    # Zoho SMTP transport (pooled, timeouts), escaping, rate limiting; sendStudioMail / sendCustomerMail
   quoteEmails.ts              # Pure: the studio's quote receipt (specs, customer, Load into Squarage Labs button) and the customer's confirmation; labsImportUrl encodes the design for labs' /design?import=
   productTypes.ts             # SerializedProduct shape shared by serializer + templates
@@ -158,6 +167,10 @@ hooks/useBoomerangRotation.ts # The idle sweep + drag rotation, parameterised; `
 scripts/verifyShelfGeometry.ts   # npx tsx … write|check <baseline.json>: fingerprints flat + corner
                                  #   render pieces so a labs sync can prove what moved
 scripts/verifyConsoleGeometry.ts # npx tsx …: the console's render structure
+scripts/verifyCatalogAdapter.ts  # npx tsx …: the store-feed adapter against fixtures/storeFeed.sample.json
+scripts/mockStoreFeed.ts         # npx tsx …: the sample feed on 127.0.0.1:3199 (401 without the secret),
+                                 #   photos from public/images under /photos/
+scripts/devStorefront.mjs        # npm run dev:storefront: admin mode on 127.0.0.1:3000, tracking ids blanked
 context/                      # CartContext, CookieConsentContext, EmailCaptureContext
 stores/useSavedDesigns.ts     # Zustand store for saved shelf designs
 ```
@@ -185,6 +198,7 @@ public/images/
 - Full details in PRELOADING.md
 
 ### E-commerce (Shopify)
+- **Catalog switch (2026-12-15)**: product reads go through `lib/catalog.ts`. `shopify` (default) makes the same Shopify calls as before; `admin` reads admin's store feed (contract: admin_rebuild's `.superpowers/sdd/2026-12-15-storefront/contract-feed.md`). The product route gets a `ProductRecord` (SerializedProduct + collections), picks Warped by collection, and hands the templates the product WITHOUT `collections` (they would relabel "Part of the … Collection"). With `admin`, photos come from `ADMIN_STORE_URL` (or `ADMIN_PHOTO_ORIGIN`), both added to `next.config.js` remotePatterns when set. Cart and checkout are still Shopify in either mode
 - Buy SDK for products/collections/checkout (Cart API under the hood); raw GraphQL fetch for anything the SDK can't do — both use `SHOPIFY_API_VERSION`
 - Catalog fetches request 250 items (SDK silently defaults to 20 — never call fetchAll bare)
 - Cart persisted via localStorage (`shopify_checkout_id`); cleared on checkout handoff

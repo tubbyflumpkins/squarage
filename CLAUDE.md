@@ -4,7 +4,7 @@
 
 1. **READ [PRELOADING.md](./PRELOADING.md) FIRST** before touching any image code
 2. **USE `FastProductImage`** for ALL product images (never regular `Image` for color-switching)
-3. **NEVER preload local `/images/` paths** — they render via the Next.js optimizer, so raw preloads never match and blow iOS Safari's memory budget; only Shopify CDN URLs go in the preload cache
+3. **NEVER preload local `/images/` paths** — they render via the Next.js optimizer, so raw preloads never match and blow iOS Safari's memory budget; only the product source's absolute photo URLs (Shopify CDN, or admin's feed with `CATALOG_SOURCE=admin`) go in the preload cache
 4. **TEST on mobile AND desktop** — different optimizations apply
 5. **NEVER remove SimplePreloader** from layout.tsx
 6. **Generate crops with sharp** (already in node_modules) — macOS `sips --cropOffset` fails silently and a follow-up resize squishes instead of cropping
@@ -26,6 +26,7 @@
 - **Every route needs metadata** — server pages export `metadata`; `'use client'` pages use a sibling `layout.tsx`. **Add new routes to `app/sitemap.ts`**
 - **Product pages keep exactly one `<h1>`** (responsive duplicates are `<p>` styled identically)
 - **API versions pinned**: `SHOPIFY_API_VERSION` (lib/shopify.ts), `META_GRAPH_API_VERSION` (lib/metaCapi.ts) — bump within support windows
+- **Product data goes through `lib/catalog.ts`** (`catalogApi`), never `lib/shopify.ts` directly; only the cart imports `lib/shopify.ts`. The switch `CATALOG_SOURCE` / `NEXT_PUBLIC_CATALOG_SOURCE` picks `shopify` (default; the same Shopify calls as before, the rollback) or `admin` (admin's store feed, adapted by the pure `lib/storeFeed.ts`, checked by `npx tsx scripts/verifyCatalogAdapter.ts`; server-cached 60 s in `lib/storeFeedServer.ts`; the browser reads `/api/catalog`, never admin). The adapter writes the legacy `altText` (`dimensions`, option values, alt) the pages' image rules search. Develop against `npx tsx scripts/mockStoreFeed.ts` + `ADMIN_STORE_URL=http://127.0.0.1:3199 npm run dev:storefront`
 - **Catalog fetches request 250 items** — the SDK silently defaults to 20; never call fetchAll/fetchAllWithProducts bare
 - **Cart mutation failures throw** from lib/shopify.ts and surface via `state.error` in CartDrawer — don't reintroduce return-null-on-error
 - **Meta events fire on BOTH channels** (browser `fbq` + CAPI) with a shared `eventID`; Purchase is tracked in Shopify admin, not here

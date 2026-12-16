@@ -32,8 +32,10 @@ Direct preloading functions:
 - `isImageCached(src)` - Cache membership check
 - Global cache: `window.__simpleImageCache`
 
-Only Shopify CDN URLs belong in this cache — they are rendered verbatim by
-FastProductImage, so a preload is an exact-string cache hit.
+Only the product source's absolute photo URLs belong in this cache — Shopify CDN
+URLs, or with `CATALOG_SOURCE=admin` the absolute `src` addresses in admin's store
+feed (see `lib/catalog.ts`). They are rendered verbatim by FastProductImage, so a
+preload is an exact-string cache hit.
 
 #### 3. Shopify Preloader
 **Location**: `/lib/shopifyPreloader.ts`
