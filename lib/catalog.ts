@@ -1,0 +1,126 @@
+// The one module pages and components import for product data. Each read goes to Shopify
+// (lib/shopify.ts, unchanged) or to admin's store feed, by the switch:
+//   CATALOG_SOURCE (server) / NEXT_PUBLIC_CATALOG_SOURCE (browser): 'shopify' (default) | 'admin'
+// With 'shopify' every read makes the same call it made before this module existed.
+// With 'admin' the server reads the cached feed (lib/storeFeedServer.ts) and the browser reads
+// it through this site's /api/catalog, never from admin. The cart stays on lib/shopify.ts.
+import { shopifyApi, type Product } from '@/lib/shopify'
+import { serializeShopifyProduct } from '@/lib/productTypes'
+import { minPrices, productsInCollection, type Catalog, type ProductRecord } from '@/lib/storeFeed'
+
+export type CatalogSource = 'shopify' | 'admin'
+
+/** One product page's data: SerializedProduct plus the collections it is in. */
+export type { ProductRecord }
+
+/**
+ * What the grid, cards, preloaders and sitemap read. From Shopify it is the Buy SDK's
+ * product; from admin it is the adapted record, which carries every field they read.
+ */
+export type CatalogProduct = Product | ProductRecord
+
+type Price = { amount: string; currencyCode: string }
+
+export function catalogSource(): CatalogSource {
+  const value = typeof window === 'undefined'
+    ? process.env.CATALOG_SOURCE
+    : process.env.NEXT_PUBLIC_CATALOG_SOURCE
+  return value === 'admin' ? 'admin' : 'shopify'
+}
+
+/**
+ * Whether there is a catalog to read. For Shopify this is the exact check the callers made
+ * inline before (both public Shopify variables set).
+ */
+export function isCatalogConfigured(): boolean {
+  if (catalogSource() === 'shopify') {
+    return Boolean(process.env.NEXT_PUBLIC_SHOPIFY_DOMAIN && process.env.NEXT_PUBLIC_SHOPIFY_STOREFRONT_ACCESS_TOKEN)
+  }
+  if (typeof window === 'undefined') {
+    return Boolean(process.env.ADMIN_STORE_URL && process.env.ADMIN_STORE_SECRET)
+  }
+  return true
+}
+
+// --- admin: one feed, read once per server cache window or once per page load ---
+
+let browserCatalog: Promise<Catalog> | null = null
+
+async function adminCatalog(): Promise<Catalog> {
+  if (typeof window === 'undefined') {
+    const { getAdminCatalog } = await import('@/lib/storeFeedServer')
+    return getAdminCatalog()
+  }
+  if (!browserCatalog) {
+    browserCatalog = fetch('/api/catalog', { headers: { Accept: 'application/json' } })
+      .then((response) => {
+        if (!response.ok) throw new Error(`/api/catalog answered ${response.status}`)
+        return response.json() as Promise<Catalog>
+      })
+      .catch((error) => {
+        browserCatalog = null // let the next read try again
+        throw error
+      })
+  }
+  return browserCatalog
+}
+
+// --- the reads ---
+
+export const catalogApi = {
+  /** All products: Shopify's fetchAll(250) order, or admin's feed order. */
+  async getProducts(): Promise<CatalogProduct[]> {
+    if (catalogSource() === 'shopify') return shopifyApi.getProducts()
+    try {
+      return (await adminCatalog()).products
+    } catch (error) {
+      console.error('Error fetching products:', error)
+      return []
+    }
+  },
+
+  /**
+   * One product with its collections, or null. The page passes it on without `collections`,
+   * as before; the collections decide only which template renders it.
+   */
+  async getProductByHandle(handle: string): Promise<ProductRecord | null> {
+    if (catalogSource() === 'shopify') {
+      const product = await shopifyApi.getProductByHandle(handle)
+      if (!product) return null
+      const collections = ((product as any).collections ?? []) as Array<{ handle: string; title: string }>
+      return {
+        ...serializeShopifyProduct(product),
+        collections: collections.map((c) => ({ handle: String(c.handle), title: String(c.title) })),
+      }
+    }
+    try {
+      return (await adminCatalog()).products.find((p) => p.handle === handle) ?? null
+    } catch (error) {
+      console.error('Error fetching product by handle:', error)
+      return null
+    }
+  },
+
+  /** A collection's products in its display order. */
+  async getProductsByCollection(collectionHandle: string): Promise<CatalogProduct[]> {
+    if (catalogSource() === 'shopify') return shopifyApi.getProductsByCollection(collectionHandle)
+    try {
+      return productsInCollection(await adminCatalog(), collectionHandle)
+    } catch (error) {
+      console.error('Error fetching products by collection:', error)
+      return []
+    }
+  },
+
+  /** Lowest variant price per handle; an unknown handle is left out. */
+  async getProductPrices(handles: string[]): Promise<Record<string, Price>> {
+    if (catalogSource() === 'shopify') return shopifyApi.getProductPrices(handles)
+    if (handles.length === 0) return {}
+    try {
+      return minPrices(await adminCatalog(), handles)
+    } catch (error) {
+      console.error('Error fetching product prices:', error)
+      return {}
+    }
+  },
+}
