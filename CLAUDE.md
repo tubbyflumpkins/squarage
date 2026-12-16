@@ -46,20 +46,24 @@
 |----------|---------|
 | `NEXT_PUBLIC_SHOPIFY_DOMAIN` | Shopify store domain |
 | `NEXT_PUBLIC_SHOPIFY_STOREFRONT_ACCESS_TOKEN` | Shopify Storefront API token |
-| `NEXT_PUBLIC_GA_MEASUREMENT_ID` | Google Analytics measurement ID |
+| `NEXT_PUBLIC_GA_MEASUREMENT_ID` | Not read as an id (GA's id is fixed in `ConsentAwareAnalytics.tsx`); set to EMPTY it turns GA and Clarity off |
 | `NEXT_PUBLIC_ADMIN_API_URL` | Admin API URL |
 | `NEXT_PUBLIC_EMAIL_API_KEY` | Email service API key |
 | `SMTP_USER` / `SMTP_PASS` | Zoho SMTP credentials |
 | `CONTACT_EMAIL` | Recipient for contact/quote forms; the reply-to on the customer's quote confirmation |
-| `NEXT_PUBLIC_META_PIXEL_ID` | Meta Pixel / dataset ID |
-| `META_CONVERSIONS_API_ACCESS_TOKEN` | Meta CAPI token (server-side events) |
+| `NEXT_PUBLIC_META_PIXEL_ID` | Meta Pixel / dataset ID; empty = no browser pixel, no relay post |
+| `META_CONVERSIONS_API_ACCESS_TOKEN` | Meta CAPI token (server-side events); empty = CAPI sends nothing |
 | `META_TEST_EVENT_CODE` | Optional — routes CAPI to Test Events; unset in production |
+| `CATALOG_SOURCE` / `NEXT_PUBLIC_CATALOG_SOURCE` | `shopify` (default when unset) or `admin`: where product data comes from (server / browser). Set both alike |
+| `ADMIN_STORE_URL` / `ADMIN_STORE_SECRET` | Server only. Admin's origin and the bearer secret for its store feed (`/api/store/catalog`) |
+| `ADMIN_PHOTO_ORIGIN` | Optional. Origin of product photos when it is not `ADMIN_STORE_URL` (allowed for `next/image`) |
 | `LABS_API_URL` | Server only. Origin of labs (e.g. `https://labs.squarage.com`): `/custom/[token]` reads shared designs from it, and the quote email's "Load into Squarage Labs" button links into it. Set it for Preview too, pointing at labs production |
 
 ## Development Commands
 
 ```bash
 npm run dev          # Dev server on http://localhost:3000
+npm run dev:storefront  # 127.0.0.1:3000 reading products from admin, tracking blanked (needs ADMIN_STORE_SECRET)
 npm run build        # Production build
 npm run lint         # Run ESLint
 npm run wasm:build   # Rebuild WASM (release, requires Rust + wasm-pack)

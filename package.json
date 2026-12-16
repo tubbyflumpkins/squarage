@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:storefront": "node scripts/devStorefront.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "next lint",

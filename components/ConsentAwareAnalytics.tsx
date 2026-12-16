@@ -7,6 +7,11 @@ import { useHasConsent } from '@/context/CookieConsentContext'
 const GA_ID = 'G-ZCYJMQJLE1'
 const CLARITY_ID = 'sy4kv4wk64'
 
+// The ids above are fixed. Only an explicitly EMPTY NEXT_PUBLIC_GA_MEASUREMENT_ID (as
+// `npm run dev:storefront` sets it) turns analytics off, GA and Clarity both, so a local
+// test run sends nothing. Unset or any other value: unchanged.
+const ANALYTICS_OFF = process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID === ''
+
 export default function ConsentAwareAnalytics() {
   const [mounted, setMounted] = useState(false)
   
@@ -15,7 +20,7 @@ export default function ConsentAwareAnalytics() {
   }, [])
 
   // Don't render anything on server or before mounting
-  if (!mounted) {
+  if (!mounted || ANALYTICS_OFF) {
     return null
   }
 
