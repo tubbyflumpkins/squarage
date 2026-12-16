@@ -7,10 +7,6 @@ import { adaptFeed, type Catalog, type StoreFeed } from '@/lib/storeFeed'
 export const STORE_FEED_TAG = 'store-feed'
 const TIMEOUT_MS = 8_000
 
-export function isAdminStoreConfigured(): boolean {
-  return Boolean(process.env.ADMIN_STORE_URL && process.env.ADMIN_STORE_SECRET)
-}
-
 async function fetchAdaptedFeed(): Promise<Catalog> {
   if (typeof window !== 'undefined') throw new Error('The store feed is read on the server only')
   const origin = process.env.ADMIN_STORE_URL
