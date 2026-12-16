@@ -5,6 +5,10 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-15 — The cart in admin mode lives in the browser
+
+On `storefront` (not shipped). With `NEXT_PUBLIC_CATALOG_SOURCE=admin`, `CartProvider` renders `AdminCartProvider` instead of the Shopify cart; `useCart()` and the line shape the drawer reads are the same. localStorage `squarage_cart_v1` holds only variant ids and quantities (1 to 99); the drawer shows each line resolved against the catalog, drops a line no longer for sale with "Something in your cart is no longer available. We took it out.", keeps stored lines and shows the error when the catalog cannot be read, and follows other tabs. Checkout URL is `/checkout` (page not built yet); the cart is cleared only by `clearCart()`. The product pages say "Secure checkout" without Shopify's name. The rules are pure in `lib/cart.ts` (`scripts/verifyCart.ts`). Also fixed: `import 'server-only'` had broken every build because client components reached the feed reader; server code now imports `catalogApi` from `lib/catalogServer.ts`. With `shopify` nothing changes.
+
 ## 2026-12-15 — Product data behind a switch: Shopify or the new admin
 
 The studio is leaving Shopify for its own admin app. First step, on the local branch `storefront` (not shipped): where product data comes from is now a switch, so the site can run exactly as before or read admin's store feed.
