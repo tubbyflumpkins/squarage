@@ -76,7 +76,9 @@ const nextConfig = {
           },
           {
             key: 'Permissions-Policy',
-            value: 'camera=(), microphone=(), geolocation=(), payment=()',
+            // payment: the site itself and Stripe's frames (the checkout page's card fields, wallets and
+            // 3-D Secure). Everything else in this line is as it was; the site sends no CSP.
+            value: 'camera=(), microphone=(), geolocation=(), payment=(self "https://js.stripe.com" "https://*.js.stripe.com" "https://hooks.stripe.com")',
           },
           {
             key: 'Cross-Origin-Opener-Policy',
