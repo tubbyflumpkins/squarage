@@ -1,4 +1,5 @@
-import { catalogApi, isCatalogConfigured, type CatalogProduct } from '@/lib/catalog'
+import { isCatalogConfigured, type CatalogProduct } from '@/lib/catalog'
+import { catalogApi } from '@/lib/catalogServer'
 import ProductsPageClient from '@/components/ProductsPageClient'
 
 // Regenerate at most every 10 minutes: keeps the catalog server-rendered

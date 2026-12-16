@@ -1,5 +1,6 @@
 import { MetadataRoute } from 'next'
-import { catalogApi, isCatalogConfigured } from '@/lib/catalog'
+import { isCatalogConfigured } from '@/lib/catalog'
+import { catalogApi } from '@/lib/catalogServer'
 import { MATEO_PRODUCT_HANDLES, MATEO_UNIFIED_HANDLE } from '@/lib/mateoProducts'
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {

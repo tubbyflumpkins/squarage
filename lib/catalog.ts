@@ -51,11 +51,8 @@ export function isCatalogConfigured(): boolean {
 const BROWSER_CATALOG_TTL_MS = 60_000
 let browserCatalog: { promise: Promise<Catalog>; at: number } | null = null
 
-async function adminCatalog(): Promise<Catalog> {
-  if (typeof window === 'undefined') {
-    const { getAdminCatalog } = await import('@/lib/storeFeedServer')
-    return getAdminCatalog()
-  }
+/** The browser's read: this site's /api/catalog, kept for a minute. */
+async function browserCatalogRead(): Promise<Catalog> {
   if (!browserCatalog || Date.now() - browserCatalog.at > BROWSER_CATALOG_TTL_MS) {
     const entry = {
       at: Date.now(),
@@ -76,7 +73,8 @@ async function adminCatalog(): Promise<Catalog> {
 
 // --- the reads ---
 
-export const catalogApi = {
+function createCatalogApi(adminCatalog: () => Promise<Catalog>) {
+  return {
   /** All products: Shopify's fetchAll(250) order, or admin's feed order. */
   async getProducts(): Promise<CatalogProduct[]> {
     if (catalogSource() === 'shopify') return shopifyApi.getProducts()
@@ -133,3 +131,9 @@ export const catalogApi = {
     }
   },
 }
+}
+
+/** The browser's reads (and, in a client component's server render, never called). Server code imports catalogApi from lib/catalogServer.ts, which reads the feed directly. */
+export const catalogApi = createCatalogApi(browserCatalogRead)
+
+export { createCatalogApi }
