@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { parseStartAnswer, parseShippingAnswer, type StartData } from '../lib/checkout'
 import {
   POLL_GIVE_UP_MS,
-  cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
+  PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
   emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
   parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
   type AddressForm, type PayInput, type PageState,
@@ -198,6 +198,8 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('gate: empty ends the checkout', payGate(shown, parseStartAnswer(422, { problem: 'empty' }), secret).do === 'empty')
   check('gate: nothing shown yet never confirms', payGate(null, answer(), secret).do === 'stop')
   check('only an unchanged answer confirms', (['ok-changed', 'retry', 'closed', 'empty'] as const).every((k) => payGate(shown, k === 'ok-changed' ? answer({ subtotalCents: 5 }) : k === 'retry' ? parseStartAnswer(500, null) : k === 'closed' ? parseStartAnswer(409, { problem: 'closed' }) : parseStartAnswer(422, { problem: 'empty' }), secret).do !== 'confirm'))
+  check('swallowed press: a changed order after a press in the window is announced', swallowedPressNotice(shown, { lines: [line('v1', 3, 50000), line('v2', 1, 10000)], subtotalCents: 160000 }, 1000, 5000) === 'Your order changed. Check the total and pay again.')
+  check('swallowed press: no press, an old press, an unchanged order or a missing order say nothing', swallowedPressNotice(shown, { ...shown, subtotalCents: 1 }, null, 5000) === null && swallowedPressNotice(shown, { ...shown, subtotalCents: 1 }, 1000, 1000 + PRESS_WINDOW_MS + 1) === null && swallowedPressNotice(shown, shown, 1000, 2000) === null && swallowedPressNotice(null, shown, 1000, 2000) === null)
   check('cart vs shown: equal, quantity, added, removed', !cartDiffers([{ variantId: 'v1', quantity: 2 }], [{ variantId: 'v1', quantity: 2 }]) && cartDiffers([{ variantId: 'v1', quantity: 3 }], [{ variantId: 'v1', quantity: 2 }]) && cartDiffers([{ variantId: 'v1', quantity: 2 }, { variantId: 'v2', quantity: 1 }], [{ variantId: 'v1', quantity: 2 }]) && cartDiffers([], [{ variantId: 'v1', quantity: 2 }]))
   const posted = addressKey(texas)
   check('offers stale: same address is fresh; an edit, an incomplete form or no posting is stale', !offersStale(texas, posted) && offersStale({ ...texas, postal_code: '78702' }, posted) && offersStale({ ...texas, city: '' }, posted) && offersStale(texas, null))

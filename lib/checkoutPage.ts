@@ -355,6 +355,19 @@ export function payGate(shown: ShownOrder | null, result: StartResult, secretNow
   return { do: 'confirm' }
 }
 
+/** A Pay press swallowed while the order was being updated counts for this long. */
+export const PRESS_WINDOW_MS = 15_000
+
+/**
+ * The customer pressed Pay while the page was updating (Pay is off then, so the press did nothing).
+ * When the update changed the order they are told, in the same words Pay uses; otherwise nothing.
+ */
+export function swallowedPressNotice(before: ShownOrder | null, after: ShownOrder | null, pressedAt: number | null, now: number): string | null {
+  if (pressedAt === null || now - pressedAt > PRESS_WINDOW_MS || now < pressedAt) return null
+  if (!before || !after || sameOrder(before, after)) return null
+  return ORDER_CHANGED
+}
+
 /** The stored cart and the lines the page shows disagree (a quantity changed in the drawer or another tab, an item added or removed). */
 export function cartDiffers(stored: { variantId: string; quantity: number }[], shown: { variantId: string | null; quantity: number }[]): boolean {
   const a = new Map(stored.map((l) => [l.variantId, l.quantity]))

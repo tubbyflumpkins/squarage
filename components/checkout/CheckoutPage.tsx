@@ -28,6 +28,7 @@ import {
   INITIATED_KEY,
   cartDiffers,
   offersStale as pricedForOtherAddress,
+  swallowedPressNotice,
   payGate,
   CHECKOUT_STORAGE_KEY,
   OPEN_NOTICE,
@@ -102,6 +103,7 @@ export default function CheckoutPage() {
   const restarts = useRef(0)
   const payingRef = useRef(false)
   const syncing = useRef(false)
+  const pressedAt = useRef<number | null>(null)
   const lastSyncSig = useRef('')
   const shippingRetries = useRef(0)
   const fieldRefs = useRef<Partial<Record<FieldKey, HTMLElement | null>>>({})
@@ -549,7 +551,12 @@ export default function CheckoutPage() {
 
   const pay = async () => {
     if (payingRef.current) return // a double click cannot confirm twice
-    if (!view.enabled) { focusFirstProblem(); return }
+    if (!view.enabled) {
+      // A press while the page is still updating does nothing; remember it, so a change that lands next is announced
+      pressedAt.current = Date.now()
+      focusFirstProblem()
+      return
+    }
     const actions = actionsRef.current
     const token = psRef.current.start?.statusToken
     if (!actions || !token) return
@@ -614,7 +621,14 @@ export default function CheckoutPage() {
     try {
       const request = await buildStart(current.delivery)
       const done = await throughSession(() => postStart(request))
-      if (!applyStart(done.value) && done.value.kind === 'retry') setPayError(SHOP_UNREACHABLE)
+      const before = current.start ? { lines: current.start.lines, subtotalCents: current.start.subtotalCents } : null
+      const ok = applyStart(done.value)
+      if (!ok && done.value.kind === 'retry') setPayError(SHOP_UNREACHABLE)
+      if (done.value.kind === 'ok') {
+        const notice = swallowedPressNotice(before, { lines: done.value.data.lines, subtotalCents: done.value.data.subtotalCents }, pressedAt.current, Date.now())
+        if (notice) setPayError(notice)
+      }
+      pressedAt.current = null
     } finally {
       syncing.current = false
       setBusy(false)
