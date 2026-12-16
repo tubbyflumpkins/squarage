@@ -215,6 +215,7 @@ async function bodies() {
   check('the purchase route tests the token before asking', /STATUS_TOKEN\.test\([^)]*\)\) return notFound\(\)[\s\S]*adminStatus\(/.test(read('app/api/checkout/purchase/route.ts')))
   check('the done page reads a token only when it matches, else asks nothing', /t && STATUS_TOKEN\.test\(t\) \? t : null/.test(read('components/checkout/DonePage.tsx')) && /if \(!token\) return/.test(read('components/checkout/DonePage.tsx')))
   check('the order page gets its token checked inside adminStatus (not_found is a 404)', /adminStatus\(token\)/.test(read('app/order/[token]/page.tsx')) && /notFound\(\)/.test(read('app/order/[token]/page.tsx')))
+  check('the purchase route checks the origin before the rate limit (sameSiteOnly)', /openAndLimited\(request, 'purchase', \d+, true\)/.test(read('app/api/checkout/purchase/route.ts')))
   for (const page of ['app/checkout/page.tsx', 'app/checkout/done/page.tsx', 'app/order/[token]/page.tsx']) {
     check(`${page} redirects to /products unless admin`, /catalogSource\(\) !== 'admin'\) redirect\('\/products'\)/.test(read(page)))
   }
