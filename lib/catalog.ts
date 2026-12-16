@@ -41,27 +41,32 @@ export function isCatalogConfigured(): boolean {
   return true
 }
 
-// --- admin: one feed, read once per server cache window or once per page load ---
+// --- admin: one feed, read once per server cache window, and in a tab at most once a minute ---
 
-let browserCatalog: Promise<Catalog> | null = null
+const BROWSER_CATALOG_TTL_MS = 60_000
+let browserCatalog: { promise: Promise<Catalog>; at: number } | null = null
 
 async function adminCatalog(): Promise<Catalog> {
   if (typeof window === 'undefined') {
     const { getAdminCatalog } = await import('@/lib/storeFeedServer')
     return getAdminCatalog()
   }
-  if (!browserCatalog) {
-    browserCatalog = fetch('/api/catalog', { headers: { Accept: 'application/json' } })
-      .then((response) => {
-        if (!response.ok) throw new Error(`/api/catalog answered ${response.status}`)
-        return response.json() as Promise<Catalog>
-      })
-      .catch((error) => {
-        browserCatalog = null // let the next read try again
-        throw error
-      })
+  if (!browserCatalog || Date.now() - browserCatalog.at > BROWSER_CATALOG_TTL_MS) {
+    const entry = {
+      at: Date.now(),
+      promise: fetch('/api/catalog', { headers: { Accept: 'application/json' } })
+        .then((response) => {
+          if (!response.ok) throw new Error(`/api/catalog answered ${response.status}`)
+          return response.json() as Promise<Catalog>
+        })
+        .catch((error) => {
+          if (browserCatalog === entry) browserCatalog = null // let the next read try again
+          throw error
+        }),
+    }
+    browserCatalog = entry
   }
-  return browserCatalog
+  return browserCatalog.promise
 }
 
 // --- the reads ---
