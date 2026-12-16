@@ -1,7 +1,7 @@
 // Shopify-specific preloader that fetches and caches product images
 'use client'
 
-import { shopifyApi } from '@/lib/shopify'
+import { catalogApi } from '@/lib/catalog'
 import { preloadImage } from '@/lib/simplePreloader'
 
 // Cache Shopify products globally
@@ -27,7 +27,7 @@ export async function fetchAndCacheShopifyProducts() {
   console.log('🛍️ Fetching Shopify products...')
 
   try {
-    const products = await shopifyApi.getProducts()
+    const products = await catalogApi.getProducts()
     window.__shopifyProducts = products
     window.__shopifyLoaded = true
 

@@ -11,7 +11,7 @@ import { preloadAllEdgeTextures } from '@/components/shelf/RenderedShelfView/use
 import { consoleSurfaceHeight, shelfSpacing, NOMINAL_PLY } from '@/lib/warped/shelfLayout';
 import { shelfFitLine } from '@/lib/warped/shelfFit';
 import { PRESET_PRODUCT_HANDLES, designKey } from '@/lib/warped/catalogDesigns';
-import { shopifyApi } from '@/lib/shopify';
+import { catalogApi } from '@/lib/catalog';
 import { formatPrice } from '@/lib/formatPrice';
 import { flatSvgPreview } from '@/lib/warped/flatSvgPreview';
 import {
@@ -494,7 +494,7 @@ export default function DesignerPage() {
   const [catalogPrices, setCatalogPrices] = useState<Record<string, { amount: string; currencyCode: string }>>({});
   useEffect(() => {
     let cancelled = false;
-    shopifyApi.getProductPrices(Object.values(PRESET_PRODUCT_HANDLES)).then((prices) => {
+    catalogApi.getProductPrices(Object.values(PRESET_PRODUCT_HANDLES)).then((prices) => {
       if (!cancelled) setCatalogPrices(prices);
     });
     return () => { cancelled = true; };

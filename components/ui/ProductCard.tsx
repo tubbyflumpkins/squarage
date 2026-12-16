@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { Product } from 'shopify-buy'
+import type { CatalogProduct as Product } from '@/lib/catalog'
 import { mateoStyleForHandle, mateoUnifiedUrl } from '@/lib/mateoProducts'
 import { preloadProductImages, isProductPreloaded } from '@/lib/productImagePreload'
 import { useState, useEffect, useRef, useCallback, useMemo, useId } from 'react'

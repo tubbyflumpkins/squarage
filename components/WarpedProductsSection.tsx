@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { shopifyApi, Product } from '@/lib/shopify'
+import { catalogApi, isCatalogConfigured, type CatalogProduct as Product } from '@/lib/catalog'
 import ProductGrid from '@/components/ProductGrid'
 import MobileCollectionPreloader from '@/components/MobileCollectionPreloader'
 import CustomDesignCard from '@/components/ui/CustomDesignCard'
@@ -21,8 +21,8 @@ export default function WarpedProductsSection() {
   useEffect(() => {
     const fetchProducts = async () => {
       try {
-        // Check if Shopify is configured
-        if (!process.env.NEXT_PUBLIC_SHOPIFY_DOMAIN || !process.env.NEXT_PUBLIC_SHOPIFY_STOREFRONT_ACCESS_TOKEN) {
+        // Check if the product source is configured
+        if (!isCatalogConfigured()) {
           console.log('Shopify not configured yet - showing placeholder state')
           setProducts([])
           setLoading(false)
@@ -30,7 +30,7 @@ export default function WarpedProductsSection() {
         }
 
         // Fetch products by collection handle 'warped'
-        const warpedProducts = await shopifyApi.getProductsByCollection('warped')
+        const warpedProducts = await catalogApi.getProductsByCollection('warped')
         setProducts(warpedProducts)
       } catch (error) {
         console.error('Error fetching Warped products:', error)

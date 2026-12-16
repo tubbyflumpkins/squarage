@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect, useMemo } from 'react'
-import { shopifyApi, Product } from '@/lib/shopify'
+import { catalogApi, isCatalogConfigured, type CatalogProduct as Product } from '@/lib/catalog'
 import { seedShopifyProductCache } from '@/lib/shopifyPreloader'
 import ProductGrid from '@/components/ProductGrid'
 
@@ -50,8 +50,8 @@ export default function ProductsPageClient({
 
     const fetchProducts = async () => {
       try {
-        // Check if Shopify is configured
-        if (!process.env.NEXT_PUBLIC_SHOPIFY_DOMAIN || !process.env.NEXT_PUBLIC_SHOPIFY_STOREFRONT_ACCESS_TOKEN) {
+        // Check if the product source is configured
+        if (!isCatalogConfigured()) {
           console.log('Shopify not configured yet - showing placeholder state')
           setAllProducts([])
           setLoading(false)
@@ -59,7 +59,7 @@ export default function ProductsPageClient({
         }
 
         // Fetch all products
-        const products = await shopifyApi.getProducts()
+        const products = await catalogApi.getProducts()
         setAllProducts(products)
 
         // Fetch products by collection
@@ -68,7 +68,7 @@ export default function ProductsPageClient({
 
         for (const collectionName of collectionNames) {
           try {
-            const collectionProducts = await shopifyApi.getProductsByCollection(collectionName)
+            const collectionProducts = await catalogApi.getProductsByCollection(collectionName)
             collections[collectionName] = collectionProducts
             console.log(`Products in ${collectionName} collection:`, collectionProducts.length)
           } catch (error) {

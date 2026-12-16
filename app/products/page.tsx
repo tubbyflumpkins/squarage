@@ -1,29 +1,29 @@
-import { shopifyApi, Product } from '@/lib/shopify'
+import { catalogApi, isCatalogConfigured, type CatalogProduct } from '@/lib/catalog'
 import ProductsPageClient from '@/components/ProductsPageClient'
 
 // Regenerate at most every 10 minutes: keeps the catalog server-rendered
-// for crawlers without hitting Shopify on every request
+// for crawlers without hitting the product source on every request
 export const revalidate = 600
 
 const COLLECTION_NAMES = ['tiled', 'warped', 'pose']
 
 async function fetchCatalog(): Promise<{
-  products: Product[]
-  collections: Record<string, Product[]>
+  products: CatalogProduct[]
+  collections: Record<string, CatalogProduct[]>
 }> {
-  if (!process.env.NEXT_PUBLIC_SHOPIFY_DOMAIN || !process.env.NEXT_PUBLIC_SHOPIFY_STOREFRONT_ACCESS_TOKEN) {
+  if (!isCatalogConfigured()) {
     return { products: [], collections: {} }
   }
 
   try {
     const [products, ...collectionLists] = await Promise.all([
-      shopifyApi.getProducts(),
+      catalogApi.getProducts(),
       ...COLLECTION_NAMES.map((name) =>
-        shopifyApi.getProductsByCollection(name).catch(() => [] as Product[])
+        catalogApi.getProductsByCollection(name).catch(() => [] as CatalogProduct[])
       ),
     ])
 
-    const collections: Record<string, Product[]> = {}
+    const collections: Record<string, CatalogProduct[]> = {}
     COLLECTION_NAMES.forEach((name, index) => {
       collections[name] = collectionLists[index]
     })

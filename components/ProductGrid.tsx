@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect } from 'react'
-import { Product } from 'shopify-buy'
+import type { CatalogProduct as Product } from '@/lib/catalog'
 import ProductCard from '@/components/ui/ProductCard'
 import { preloadProductImages, isProductPreloaded } from '@/lib/productImagePreload'
 

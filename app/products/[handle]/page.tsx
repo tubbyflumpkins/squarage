@@ -3,9 +3,9 @@ import { notFound, permanentRedirect } from 'next/navigation'
 import ProductPage from '@/components/ProductPage'
 import WarpedProductPage from '@/components/WarpedProductPage'
 import MateoProductPage from '@/components/MateoProductPage'
-import { shopifyApi } from '@/lib/shopify'
+import { catalogApi, type ProductRecord } from '@/lib/catalog'
 import StructuredData, { generateProductSchema, generateBreadcrumbSchema } from '@/components/StructuredData'
-import { SerializedProduct, serializeShopifyProduct } from '@/lib/productTypes'
+import { SerializedProduct } from '@/lib/productTypes'
 import { MATEO_UNIFIED_HANDLE, MATEO_PRODUCT_HANDLES, mateoStyleForHandle, mateoUnifiedUrl } from '@/lib/mateoProducts'
 import { poseVariantOrder, type PoseVariantId } from '@/lib/posePresets'
 import { cache } from 'react'
@@ -14,9 +14,15 @@ import { cache } from 'react'
 // useSearchParams() for the Posé ?style= deep links, which bails out of
 // static prerendering. Making it ISR would require a Suspense refactor there.
 
-// Dedupe the Shopify fetch across generateMetadata + the page render within
+// Dedupe the product read across generateMetadata + the page render within
 // a single request (previously two live GraphQL calls per view).
-const getProduct = cache((handle: string) => shopifyApi.getProductByHandle(handle))
+const getProduct = cache((handle: string) => catalogApi.getProductByHandle(handle))
+
+// The templates get the product without `collections`, exactly as before the catalog
+// switch: they would otherwise label it by its first collection instead of their default.
+function forTemplate({ collections: _collections, ...product }: ProductRecord): SerializedProduct {
+  return product
+}
 
 interface ProductPageProps {
   params: Promise<{
@@ -135,12 +141,12 @@ export default async function ProductPageRoute({ params, searchParams }: Product
     }
 
     // Check if product is in the warped collection
-    const isWarpedProduct = product.collections?.some((collection: any) =>
+    const isWarpedProduct = product.collections?.some((collection) =>
       collection.handle === 'warped'
     ) || false
 
-    // Serialize the product data to plain object for client component
-    const serializedProduct = serializeShopifyProduct(product)
+    // Plain object for the client component (serialized in lib/catalog.ts)
+    const serializedProduct = forTemplate(product)
 
     // Generate structured data for this product
     const productSchema = generateProductSchema({
@@ -187,7 +193,7 @@ async function renderMateoUnifiedPage(sp: { [key: string]: string | string[] | u
     poseVariantOrder.map((id) => getProduct(MATEO_PRODUCT_HANDLES[id]).catch(() => null))
   )
   const products = Object.fromEntries(
-    poseVariantOrder.map((id, i) => [id, fetched[i] ? serializeShopifyProduct(fetched[i]) : null])
+    poseVariantOrder.map((id, i) => [id, fetched[i] ? forTemplate(fetched[i]) : null])
   ) as Record<PoseVariantId, SerializedProduct | null>
 
   if (poseVariantOrder.every((id) => !products[id])) {

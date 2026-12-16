@@ -1,5 +1,5 @@
 import { MetadataRoute } from 'next'
-import { shopifyApi } from '@/lib/shopify'
+import { catalogApi, isCatalogConfigured } from '@/lib/catalog'
 import { MATEO_PRODUCT_HANDLES, MATEO_UNIFIED_HANDLE } from '@/lib/mateoProducts'
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
@@ -76,9 +76,9 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   let productPages: MetadataRoute.Sitemap = []
   
   try {
-    // Only fetch if Shopify is configured
-    if (process.env.NEXT_PUBLIC_SHOPIFY_DOMAIN && process.env.NEXT_PUBLIC_SHOPIFY_STOREFRONT_ACCESS_TOKEN) {
-      const products = await shopifyApi.getProducts()
+    // Only fetch if the product source (Shopify or admin) is configured
+    if (isCatalogConfigured()) {
+      const products = await catalogApi.getProducts()
 
       // The per-style Mateo handles redirect to the unified page (listed in
       // staticPages); excluding the unified handle too guards against a
