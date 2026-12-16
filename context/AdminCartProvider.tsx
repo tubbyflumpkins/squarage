@@ -12,12 +12,13 @@ import { trackMetaEvent } from '@/lib/metaPixel'
 import {
   CART_STORAGE_KEY,
   UNAVAILABLE_NOTICE,
-  addLine,
+  dropVariants,
+  resolveCart,
+  tryAddLine,
   cartTotals,
   emptyCart,
   findVariant,
   parseStoredCart,
-  reconcile,
   removeLine,
   serializeCart,
   setQuantity,
@@ -51,11 +52,10 @@ export function clearCart() {
   writeStored(emptyCart())
 }
 
-// Products in admin mode are always adapted records.
-async function loadProducts(): Promise<ProductRecord[]> {
+// Products in admin mode are always adapted records. null: the catalog could not be read.
+async function loadProducts(): Promise<ProductRecord[] | null> {
   const products = await catalogApi.getProducts()
-  if (products.length === 0) throw new Error('The catalog is empty or could not be read')
-  return products as ProductRecord[]
+  return products.length === 0 ? null : (products as ProductRecord[])
 }
 
 export function AdminCartProvider({ children }: { children: ReactNode }) {
@@ -83,14 +83,27 @@ export function AdminCartProvider({ children }: { children: ReactNode }) {
     try {
       const products = await loadProducts()
       if (seq !== loadSeq.current) return
-      const result = reconcile(stored, products)
-      if (result.dropped > 0) {
-        writeStored(result.cart)
-        setError(UNAVAILABLE_NOTICE)
-        if (options.open) setIsOpen(true)
+      const resolved = resolveCart(stored, products) // unreadable: the stored cart is left alone
+      if (resolved.kind === 'unreadable') {
+        setCatalogReadable(false)
+        setError(LOAD_ERROR)
+        return
       }
-      setLineItems(result.lines)
-      setStoredCount(storedQuantity(result.cart))
+      let shown = stored
+      if (resolved.droppedIds.length > 0) {
+        // Read storage again: another tab may have changed it while the catalog loaded. Remove
+        // only what is gone, so its change is kept, and write only if something was removed.
+        const current = readStored()
+        shown = dropVariants(current, resolved.droppedIds)
+        if (shown.lines.length !== current.lines.length) writeStored(shown)
+        setError(resolved.notice)
+        if (options.open) setIsOpen(true)
+      } else {
+        // A successful read ends an earlier "could not load" message; the unavailable notice stays
+        setError((e) => (e === LOAD_ERROR ? null : e))
+      }
+      setLineItems(resolved.lines)
+      setStoredCount(storedQuantity(shown))
       setCatalogReadable(true)
     } catch (err) {
       if (seq !== loadSeq.current) return
@@ -121,9 +134,17 @@ export function AdminCartProvider({ children }: { children: ReactNode }) {
     setIsLoading(true)
     try {
       const products = await loadProducts()
+      if (!products) throw new Error('The catalog could not be read')
       const found = findVariant(products, variantId)
       if (!found || !found.variant.availableForSale) throw new Error(`Variant not for sale: ${variantId}`)
-      writeStored(addLine(readStored(), variantId, quantity))
+      const result = tryAddLine(readStored(), variantId, quantity)
+      if (!result.added) {
+        // The cap blocked it: say so, and neither open the drawer's add flow nor fire AddToCart
+        setError(result.notice)
+        setIsOpen(true)
+        return
+      }
+      writeStored(result.cart)
       await refresh()
       setIsOpen(true)
 

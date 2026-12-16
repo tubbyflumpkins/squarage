@@ -9,6 +9,11 @@ import {
   CART_STORAGE_KEY,
   MAX_LINES,
   UNAVAILABLE_NOTICE,
+  CART_FULL_NOTICE,
+  CART_MAX_NOTICE,
+  dropVariants,
+  resolveCart,
+  tryAddLine,
   addLine,
   cartTotals,
   emptyCart,
@@ -169,6 +174,49 @@ for (const [name, raw, quantity] of badInputs) {
   drawingOnly.images = [{ id: 'd', src: 'http://127.0.0.1:3199/photos/d.png', altText: 'dimensions', width: 1, height: 1 }]
   const line = reconcile(addLine(emptyCart(), SAMPLE), [drawingOnly]).lines[0]
   check('a product whose only image is the drawing shows no photo', line.variant.image === null)
+}
+// --- What the provider decides (kept pure here) ---
+{
+  const stored = addLine(addLine(emptyCart(), BLUE, 2), MERLOT_TABOURET)
+  // Catalog unreadable: null, or an empty list, keeps the cart and reconciles nothing.
+  check('a catalog that could not be read (null) is unreadable', resolveCart(stored, null).kind === 'unreadable')
+  check('an empty catalog is unreadable, never a reason to drop every line', resolveCart(stored, []).kind === 'unreadable')
+  check('the stored cart object is not changed by resolving', same(stored.lines.map((l) => l.variantId), [BLUE, MERLOT_TABOURET]))
+
+  const first = resolveCart(stored, products)
+  check('a readable catalog gives lines, the dropped ids and the notice once',
+    first.kind === 'ok' && same(first.droppedIds, [MERLOT_TABOURET]) && first.notice === UNAVAILABLE_NOTICE && first.lines.length === 1)
+  const cleaned = dropVariants(stored, first.kind === 'ok' ? first.droppedIds : [])
+  const second = resolveCart(cleaned, products)
+  check('after the drop is written the notice does not show again',
+    second.kind === 'ok' && second.droppedIds.length === 0 && second.notice === null)
+  check('nothing dropped, no notice',
+    (() => { const r = resolveCart(addLine(emptyCart(), BLUE), products); return r.kind === 'ok' && r.notice === null })())
+}
+{
+  // Another tab added a line while this one waited for the catalog: dropping merges, never overwrites.
+  const readBefore = addLine(emptyCart(), MERLOT_TABOURET)
+  const droppedIds = (() => { const r = resolveCart(readBefore, products); return r.kind === 'ok' ? r.droppedIds : [] })()
+  const storageNow = addLine(readBefore, BLUE, 3) // the other tab's change
+  const merged = dropVariants(storageNow, droppedIds)
+  check('a drop keeps a line another tab added in the meantime', same(merged.lines, [{ variantId: BLUE, quantity: 3 }]), JSON.stringify(merged))
+  check('dropping nothing returns the same cart', dropVariants(storageNow, []) === storageNow)
+  check('dropping an id that is already gone changes nothing', same(dropVariants(emptyCart(), [BLUE]), emptyCart()))
+}
+{
+  // The 50-line cap and the 99 cap: nothing is added, and the caller says so.
+  let full = emptyCart()
+  for (let i = 0; i < MAX_LINES; i++) full = addLine(full, `v${i}`)
+  const blocked = tryAddLine(full, 'one_more')
+  check('a new line past the cap is not added and says the cart is full',
+    !blocked.added && blocked.cart === full && blocked.notice === CART_FULL_NOTICE)
+  const more = tryAddLine(full, 'v3', 2)
+  check('raising a line in a full cart still works', more.added && more.notice === null && more.cart.lines.find((l) => l.variantId === 'v3')!.quantity === 3)
+  const atMax = tryAddLine(addLine(emptyCart(), BLUE, 99), BLUE)
+  check('a line already at 99 is not raised and says so', !atMax.added && atMax.notice === CART_MAX_NOTICE)
+  const ok = tryAddLine(emptyCart(), BLUE, 2)
+  check('a normal add reports added', ok.added && ok.notice === null && ok.cart.lines[0].quantity === 2)
+  check('the cart notices have no em dash', !CART_FULL_NOTICE.includes('\u2014') && !CART_MAX_NOTICE.includes('\u2014'))
 }
 check('the notice is in the site voice, no em dash',
   UNAVAILABLE_NOTICE === 'Something in your cart is no longer available. We took it out.' && !UNAVAILABLE_NOTICE.includes('—'))

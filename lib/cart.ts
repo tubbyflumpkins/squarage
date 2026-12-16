@@ -15,6 +15,9 @@ const MAX_VARIANT_ID_LENGTH = 256
 
 export const UNAVAILABLE_NOTICE = 'Something in your cart is no longer available. We took it out.'
 
+export const CART_FULL_NOTICE = 'Your cart is full. Please check out before adding more.'
+export const CART_MAX_NOTICE = 'That is the most we can add of this one.'
+
 export type StoredLine = { variantId: string; quantity: number }
 export type StoredCart = { version: 1; lines: StoredLine[] }
 
@@ -180,3 +183,47 @@ export function cartTotals(lines: CartLine[]): { totalQuantity: number; subtotal
 
 /** Quantity of the stored lines, for the badge when the catalog cannot be read. */
 export const storedQuantity = (cart: StoredCart) => cart.lines.reduce((n, l) => n + l.quantity, 0)
+
+/**
+ * Adds a variant and says whether anything changed. Nothing changes when the cart already
+ * holds MAX_LINES other lines (`full`) or the line is already at MAX_QUANTITY (`max`); the
+ * caller then shows the message and does not open the drawer or fire the AddToCart event.
+ */
+export function tryAddLine(
+  cart: StoredCart,
+  variantId: string,
+  quantity = 1
+): { cart: StoredCart; added: boolean; notice: string | null } {
+  const next = addLine(cart, variantId, quantity)
+  if (storedQuantity(next) !== storedQuantity(cart) || next.lines.length !== cart.lines.length) {
+    return { cart: next, added: true, notice: null }
+  }
+  const exists = cart.lines.some((l) => l.variantId === variantId)
+  return { cart, added: false, notice: exists ? CART_MAX_NOTICE : CART_FULL_NOTICE }
+}
+
+/** The stored cart without these variants; other lines (and any newer change) are kept. */
+export function dropVariants(cart: StoredCart, variantIds: string[]): StoredCart {
+  if (variantIds.length === 0) return cart
+  const gone = new Set(variantIds)
+  return { version: 1, lines: cart.lines.filter((l) => !gone.has(l.variantId)) }
+}
+
+export type Resolved =
+  | { kind: 'unreadable' }
+  | { kind: 'ok'; lines: CartLine[]; droppedIds: string[]; notice: string | null }
+
+/**
+ * Resolves the stored lines against what the catalog read gave. `null` or an empty list means
+ * the catalog could not be read: the cart is kept as it is (reconcile against nothing would
+ * drop every line). Otherwise lines gone or not for sale are named in `droppedIds`, and the
+ * notice is set only when something was dropped, so the next resolve of the cleaned cart is
+ * silent.
+ */
+export function resolveCart(stored: StoredCart, products: ProductRecord[] | null): Resolved {
+  if (!products || products.length === 0) return { kind: 'unreadable' }
+  const { lines } = reconcile(stored, products)
+  const kept = new Set(lines.map((l) => l.id))
+  const droppedIds = stored.lines.filter((l) => !kept.has(l.variantId)).map((l) => l.variantId)
+  return { kind: 'ok', lines, droppedIds, notice: droppedIds.length > 0 ? UNAVAILABLE_NOTICE : null }
+}
