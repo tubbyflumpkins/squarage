@@ -111,12 +111,14 @@ lib/
   catalog.ts                  # catalogApi: the one import for product data (getProducts, getProductByHandle
                               #   → ProductRecord with collections, getProductsByCollection, getProductPrices);
                               #   Shopify or admin by NEXT_PUBLIC_CATALOG_SOURCE
+  catalogServer.ts            # Server only (server-only): catalogApi over the cached feed reader; server pages import this
+  cart.ts                     # Pure: the admin-mode cart's rules (squarage_cart_v1, add/set/remove, load, reconcile, resolveCart, totals); scripts/verifyCart.ts
   storeFeed.ts                # Pure: admin's feed types + adaptFeed → SerializedProduct + collections
                               #   (legacy altText), productsInCollection, minPrices
   storeFeedServer.ts          # Server only: GET ADMIN_STORE_URL/api/store/catalog (bearer ADMIN_STORE_SECRET),
                               #   unstable_cache 60 s, failures not cached
   shopify.ts                  # Buy SDK client + raw GraphQL; SHOPIFY_API_VERSION constant. Catalog reads
-                              #   reach it only through catalog.ts; the cart imports it directly
+                              #   reach it only through catalog.ts; the Shopify cart (context/CartContext.tsx) imports it directly
   email.ts                    # Zoho SMTP transport (pooled, timeouts), escaping, rate limiting; sendStudioMail / sendCustomerMail
   quoteEmails.ts              # Pure: the studio's quote receipt (specs, customer, Load into Squarage Labs button) and the customer's confirmation; labsImportUrl encodes the design for labs' /design?import=
   productTypes.ts             # SerializedProduct shape shared by serializer + templates
@@ -172,7 +174,8 @@ scripts/verifyCatalogAdapter.ts  # npx tsx …: the store-feed adapter against f
 scripts/mockStoreFeed.ts         # npx tsx …: the sample feed on 127.0.0.1:3199 (401 without the secret),
                                  #   photos from public/images under /photos/
 scripts/devStorefront.mjs        # npm run dev:storefront: admin mode on 127.0.0.1:3000, tracking ids blanked
-context/                      # CartContext, CookieConsentContext, EmailCaptureContext
+context/                      # CartContext (switch + Shopify cart), AdminCartProvider (browser cart), cartContextValue (the shared context object and types),
+                              #   CookieConsentContext, EmailCaptureContext
 stores/useSavedDesigns.ts     # Zustand store for saved shelf designs
 ```
 
