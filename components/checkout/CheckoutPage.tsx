@@ -1,0 +1,720 @@
+'use client'
+
+// /checkout: one page in the site's own design where only the card fields are Stripe's. The
+// logic that is not Stripe is in lib/checkoutPage.ts (pure, checked by scripts/verifyCheckoutPage.ts);
+// the Stripe objects live outside React in lib/stripeCheckoutClient.ts; this file is the glue.
+//
+// What the rules from the spike look like here:
+//  - one checkout object per client secret (the module-level map), the Payment Element mounted
+//    into `container` and only unmounted by the cleanup;
+//  - every call that makes admin change the session runs inside actions.runServerUpdate();
+//  - after a reload the address stored at admin is put back in the fields and posted once more,
+//    inside a runServerUpdate, before Pay can show;
+//  - Pay is enabled only while session.canConfirm and (for a delivery) session.shipping is set;
+//  - confirm() both throws and answers { type: 'error' }: both are handled;
+//  - money shown comes from Stripe's session, never from our own sums.
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import Link from 'next/link'
+import type { StripeCheckoutLoadActionsSuccess, StripeCheckoutSession } from '@stripe/stripe-js'
+import { useCart } from '@/context/CartContext'
+import { catalogApi } from '@/lib/catalog'
+import { findVariant, parseStoredCart, CART_STORAGE_KEY } from '@/lib/cart'
+import { trackMetaEvent } from '@/lib/metaPixel'
+import type { Delivery, ShippingResult, StartResult } from '@/lib/checkout'
+import {
+  ADDRESS_REFUSED,
+  CHECKOUT_NOTICE_KEY,
+  CHECKOUT_STORAGE_KEY,
+  OPEN_NOTICE,
+  FIELD_MESSAGES,
+  addressComplete,
+  addressKey,
+  addressProblems,
+  afterShipping,
+  emailValid as isEmail,
+  cartAfterStart,
+  emptyAddress,
+  formFromShipTo,
+  initialState,
+  inactiveMessage,
+  pageReducer,
+  parseStoredCheckout,
+  payView,
+  secretChanged,
+  serializeStoredCheckout,
+  shippingBody,
+  totalRows,
+  type AddressForm,
+  type FieldKey,
+} from '@/lib/checkoutPage'
+import { getStatus, postShipping, postStart, type StartRequest } from '@/lib/checkoutClient'
+import { checkoutEntry, dropEntry, mountPayment, stripeFor, type CheckoutEntry } from '@/lib/stripeCheckoutClient'
+import { secureCheckoutLabel } from '@/lib/catalog'
+import { Segmented } from '@/components/shelf/designer/controls'
+import { StateSelect, Step, TextField, focusRing } from './fields'
+import { OrderSummary, TotalsBlock, DeliveryChoice } from './parts'
+
+const DEBOUNCE_MS = 600
+/** A start call after a lost session may repeat this many times before the page gives up and says so. */
+const MAX_RESTARTS = 2
+
+// InitiateCheckout fires once per page load, when the customer arrives with something to buy.
+let arrivalTracked = false
+
+type Actions = StripeCheckoutLoadActionsSuccess
+
+export default function CheckoutPage() {
+  const { removeFromCart, updateCartItem, clearCart } = useCart()
+  const [ps, dispatch] = useReducer(pageReducer, undefined, () => initialState('ship'))
+  const [form, setForm] = useState<AddressForm>(emptyAddress())
+  const [email, setEmail] = useState('')
+  const [touched, setTouched] = useState<Set<FieldKey>>(new Set())
+  const [session, setSession] = useState<StripeCheckoutSession | null>(null)
+  const [actionsReady, setActionsReady] = useState(false)
+  const [emailSynced, setEmailSynced] = useState<string | null>(null)
+  const [emailRefused, setEmailRefused] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [paying, setPaying] = useState(false)
+  const [payError, setPayError] = useState<string | null>(null)
+  const [postedKey, setPostedKey] = useState<string | null>(null)
+  const [container, setContainer] = useState<HTMLDivElement | null>(null)
+  const [pickError, setPickError] = useState<string | null>(null)
+  const [pageNotice, setPageNotice] = useState<string | null>(null)
+
+  // Mirrors for callbacks that run later than the render that made them
+  const psRef = useRef(ps)
+  const formRef = useRef(form)
+  const emailRef = useRef(email)
+  const actionsRef = useRef<Actions | null>(null)
+  const entryRef = useRef<CheckoutEntry | null>(null)
+  const checkoutIdRef = useRef<string | null>(null)
+  const expiresAtRef = useRef<number | null>(null)
+  const postedKeyRef = useRef<string | null>(null)
+  const shippingBusy = useRef(false)
+  const addressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const restarts = useRef(0)
+  const payingRef = useRef(false)
+  const contactSentRef = useRef('')
+  const fieldRefs = useRef<Partial<Record<FieldKey, HTMLElement | null>>>({})
+  const setField = (key: FieldKey) => (el: HTMLElement | null) => { fieldRefs.current[key] = el }
+  psRef.current = ps
+  formRef.current = form
+  emailRef.current = email
+
+  const delivery: Delivery = ps.delivery
+  const emailOk = isEmail(email)
+
+  // --- storage: the checkout id, the email, and when the checkout ends. Nothing else. ---
+  const persist = useCallback(() => {
+    try {
+      window.localStorage.setItem(CHECKOUT_STORAGE_KEY, serializeStoredCheckout({ checkoutId: checkoutIdRef.current, email: emailRef.current.trim(), expiresAt: expiresAtRef.current }))
+    } catch {
+      // storage blocked: the checkout still works for this page view
+    }
+  }, [])
+  const forgetCheckout = useCallback(() => {
+    checkoutIdRef.current = null
+    expiresAtRef.current = null
+    try {
+      window.localStorage.removeItem(CHECKOUT_STORAGE_KEY)
+    } catch {
+      // nothing to forget
+    }
+  }, [])
+
+  // --- the start call -------------------------------------------------------------------------
+  const storedLines = () => {
+    try {
+      return parseStoredCart(window.localStorage.getItem(CART_STORAGE_KEY)).lines
+    } catch {
+      return []
+    }
+  }
+
+  const buildStart = useCallback(async (deliveryNow: Delivery): Promise<StartRequest> => {
+    const stored = storedLines()
+    // What the page showed, so admin can say "the price changed". Never used as a price.
+    let hints = new Map<string, number>()
+    try {
+      const products = await catalogApi.getProducts()
+      for (const line of stored) {
+        const found = findVariant(products as never, line.variantId)
+        if (found) hints.set(line.variantId, Math.round(parseFloat(found.variant.price.amount) * 100))
+      }
+    } catch {
+      hints = new Map()
+    }
+    const f = formRef.current
+    const contactEmail = emailRef.current.trim()
+    return {
+      checkoutId: checkoutIdRef.current,
+      delivery: deliveryNow,
+      lines: stored.map((l) => ({ variantId: l.variantId, quantity: l.quantity, ...(hints.has(l.variantId) ? { unitCents: hints.get(l.variantId) as number } : {}) })),
+      contact: {
+        ...(isEmail(contactEmail) ? { email: contactEmail } : {}),
+        ...(f.name.trim() ? { name: f.name.trim() } : {}),
+        ...(f.phone.trim() ? { phone: f.phone.trim() } : {}),
+      },
+    }
+  }, [])
+
+  const titlesBefore = useRef(new Map<string, string>())
+
+  /** What a start answer does: the page's state, the browser's cart, the stored id, the Stripe object's fate. */
+  const applyStart = useCallback((result: StartResult) => {
+    const before = psRef.current.clientSecret
+    dispatch({ type: 'start', result, titleOf: (id) => (id ? titlesBefore.current.get(id) ?? null : null) })
+    if (result.kind === 'empty') forgetCheckout()
+    if (result.kind === 'closed' && result.statusToken) {
+      window.location.assign(`/checkout/done?t=${encodeURIComponent(result.statusToken)}`)
+      return
+    }
+    if (result.kind !== 'ok') return
+    const d = result.data
+    checkoutIdRef.current = d.checkoutId
+    expiresAtRef.current = d.expiresAt
+    persist()
+
+    // The browser's cart follows what admin froze (a gone item out, a clamped quantity)
+    const stored = storedLines()
+    const next = cartAfterStart(stored, d)
+    for (const line of stored) {
+      const now = next.find((n) => n.variantId === line.variantId)
+      if (!now) void removeFromCart(line.variantId)
+      else if (now.quantity !== line.quantity) void updateCartItem(line.variantId, now.quantity)
+    }
+
+    if (secretChanged(before, d.clientSecret)) {
+      if (before) dropEntry(before)
+      actionsRef.current = null
+      entryRef.current = null
+      setActionsReady(false)
+      setSession(null)
+      setEmailSynced(null)
+      postedKeyRef.current = null
+      setPostedKey(null)
+    }
+    // A reload: the address stored at admin comes back into the fields
+    const f = formRef.current
+    if (d.shipTo && !f.line1 && !f.city) {
+      const filled = formFromShipTo(d.shipTo, f)
+      formRef.current = filled
+      setForm(filled)
+    }
+    for (const line of d.lines) if (line.variantId) titlesBefore.current.set(line.variantId, line.title)
+
+    if (!arrivalTracked && d.lines.length > 0) {
+      arrivalTracked = true
+      trackMetaEvent('InitiateCheckout', {
+        value: d.subtotalCents / 100,
+        currency: 'USD',
+        num_items: d.lines.reduce((n, l) => n + l.quantity, 0),
+        content_ids: d.lines.flatMap((l) => (l.variantId ? [l.variantId] : [])),
+        content_type: 'product',
+        contents: d.lines.flatMap((l) => (l.variantId ? [{ id: l.variantId, quantity: l.quantity, item_price: l.unitCents / 100 }] : [])),
+      })
+    }
+  }, [forgetCheckout, persist, removeFromCart, updateCartItem])
+
+  // First load
+  useEffect(() => {
+    let alive = true
+    ;(async () => {
+      try {
+        if (window.sessionStorage.getItem(CHECKOUT_NOTICE_KEY) === 'open') {
+          window.sessionStorage.removeItem(CHECKOUT_NOTICE_KEY)
+          setPageNotice(OPEN_NOTICE)
+        }
+      } catch {
+        // the notice is a courtesy
+      }
+      const stored = parseStoredCheckout(window.localStorage.getItem(CHECKOUT_STORAGE_KEY), Date.now())
+      checkoutIdRef.current = stored.checkoutId
+      expiresAtRef.current = stored.expiresAt
+      if (stored.email) { emailRef.current = stored.email; setEmail(stored.email) }
+      const lines = storedLines()
+      if (lines.length === 0) { dispatch({ type: 'start', result: { kind: 'empty' }, titleOf: () => null }); return }
+      try {
+        const products = await catalogApi.getProducts()
+        for (const l of lines) {
+          const found = findVariant(products as never, l.variantId)
+          if (found) titlesBefore.current.set(l.variantId, found.product.title)
+        }
+      } catch {
+        // titles are only for a notice
+      }
+      const request = await buildStart('ship')
+      const result = await postStart(request)
+      if (alive) applyStart(result)
+    })()
+    return () => { alive = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // A page restored from the back/forward cache holds Stripe frames that no longer work: start over
+  useEffect(() => {
+    const onShow = (event: PageTransitionEvent) => { if (event.persisted) window.location.reload() }
+    window.addEventListener('pageshow', onShow)
+    return () => window.removeEventListener('pageshow', onShow)
+  }, [])
+
+  // --- recovery: "no longer active" is silent until Pay or a server update says it ---
+  const recover = useCallback(async () => {
+    const token = psRef.current.start?.statusToken
+    if (token) {
+      const status = await getStatus(token)
+      if (status.kind === 'order' || status.kind === 'confirming') {
+        window.location.assign(`/checkout/done?t=${encodeURIComponent(token)}`)
+        return
+      }
+    }
+    if (restarts.current >= MAX_RESTARTS) {
+      setPayError('This checkout can no longer be used. Reload the page to start again.')
+      return
+    }
+    restarts.current += 1
+    const result = await postStart(await buildStart(psRef.current.delivery))
+    applyStart(result)
+  }, [applyStart, buildStart])
+
+  // --- the payment form: one object per secret, mounted into `container` ---
+  const secret = ps.clientSecret
+  const publishableKey = ps.start?.publishableKey ?? null
+  const showPayment = ps.phase === 'ready' && !(delivery === 'ship' && ps.shipping === 'no_rates')
+  const paymentContainer = showPayment ? container : null
+
+  useEffect(() => {
+    if (!secret || !publishableKey || !paymentContainer) return
+    let cancelled = false
+    let unmount: (() => void) | null = null
+    let entry: CheckoutEntry | null = null
+    const onChange = (s: StripeCheckoutSession) => setSession(s)
+    ;(async () => {
+      const stripe = await stripeFor(publishableKey)
+      if (!stripe || cancelled) return
+      const seed = isEmail(emailRef.current.trim()) ? emailRef.current.trim() : null
+      entry = checkoutEntry(stripe, secret, seed)
+      entryRef.current = entry
+      entry.listeners.add(onChange)
+      unmount = mountPayment(entry, paymentContainer)
+      const loaded = await entry.loaded
+      if (cancelled) return
+      if (loaded.type === 'error') {
+        await recover()
+        return
+      }
+      actionsRef.current = loaded.actions
+      const current = loaded.actions.getSession()
+      setSession(current)
+      if (seed && current.email === seed) setEmailSynced(seed)
+      setActionsReady(true)
+    })()
+    return () => {
+      cancelled = true
+      entry?.listeners.delete(onChange)
+      unmount?.()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [secret, publishableKey, paymentContainer])
+
+  // --- every call that makes admin change the session goes through runServerUpdate ---
+  async function throughSession<T>(call: () => Promise<T>): Promise<{ value: T; stale: boolean }> {
+    const actions = actionsRef.current
+    if (!actions) return { value: await call(), stale: false }
+    let value: T | undefined
+    let ran = false
+    const outcome = await actions.runServerUpdate(async () => {
+      value = await call()
+      ran = true
+      return null
+    })
+    if (!ran) value = await call() // the SDK did not run our function (it refused): ask directly
+    return { value: value as T, stale: outcome.type === 'error' && inactiveMessage(outcome.error.message) }
+  }
+
+  const postAddress = useCallback(async (force = false) => {
+    const actions = actionsRef.current
+    const id = checkoutIdRef.current
+    if (!actions || !id || psRef.current.delivery !== 'ship') return
+    if (shippingBusy.current) return
+    for (let round = 0; round < 3; round++) {
+      const f = formRef.current
+      if (!addressComplete(f)) return
+      const key = addressKey(f)
+      if (!force && key === postedKeyRef.current) return
+      force = false
+      shippingBusy.current = true
+      setBusy(true)
+      dispatch({ type: 'working' })
+      const got: { result: ShippingResult } = { result: { kind: 'retry' } }
+      let stale = false
+      try {
+        const done = await throughSession(async () => {
+          got.result = await postShipping(id, shippingBody(f))
+          return got.result
+        })
+        stale = done.stale
+      } finally {
+        shippingBusy.current = false
+        setBusy(false)
+      }
+      const result = got.result
+      const act = afterShipping(result)
+      const before = psRef.current.clientSecret
+      dispatch({ type: 'shipping', result })
+      if (result.kind === 'offers' || result.kind === 'no_rates' || result.kind === 'address') {
+        postedKeyRef.current = key
+        setPostedKey(key)
+      }
+      if (result.kind === 'no_rates' && secretChanged(before, result.clientSecret)) {
+        if (before) dropEntry(before)
+        actionsRef.current = null
+        entryRef.current = null
+        setActionsReady(false)
+        setSession(null)
+        setEmailSynced(null)
+        postedKeyRef.current = key // priced; the new session has no address, and cannot be paid anyway
+        return
+      }
+      if (act.do === 'restart' || stale) {
+        const again = await postStart(await buildStart(psRef.current.delivery))
+        applyStart(again)
+        if (again.kind === 'ok') { postedKeyRef.current = null; setPostedKey(null); force = true; continue }
+        return
+      }
+      if (act.do === 'closed') { await recover(); return }
+      if (act.do === 'startAgain') { applyStart(await postStart(await buildStart(psRef.current.delivery))); return }
+      if (addressKey(formRef.current) === key) return // nothing changed while we waited
+    }
+  }, [applyStart, buildStart, recover])
+
+  // After the form object loads: put a stored or typed address on the session (reload, new secret)
+  useEffect(() => {
+    if (!actionsReady || delivery !== 'ship' || !ps.start) return
+    const current = entryRef.current?.session
+    const lacksAddress = !current || current.shippingAddress == null
+    if (lacksAddress && (ps.start.shipTo || addressComplete(formRef.current))) void postAddress(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actionsReady, secret])
+
+  // The same email goes to Stripe once it is valid (on blur), and again after a new object
+  const syncEmail = useCallback(async () => {
+    const actions = actionsRef.current
+    const value = emailRef.current.trim()
+    persist()
+    if (!actions || !isEmail(value)) return
+    if (entryRef.current?.session?.email === value) { setEmailSynced(value); return }
+    const result = await actions.updateEmail(value)
+    if (result.type === 'error') setEmailRefused(true)
+    else { setEmailRefused(false); setEmailSynced(value) }
+  }, [persist])
+  useEffect(() => {
+    if (actionsReady && isEmail(emailRef.current.trim()) && emailSynced !== emailRef.current.trim()) void syncEmail()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actionsReady, secret])
+
+  // Typing an address: priced after the last keystroke (about 600 ms), or at once on blur. Never per keystroke.
+  const addressChanged = (next: AddressForm) => {
+    formRef.current = next
+    setForm(next)
+    dispatch({ type: 'addressEdited' })
+    if (addressTimer.current) clearTimeout(addressTimer.current)
+    addressTimer.current = null
+    if (addressComplete(next) && addressKey(next) !== postedKeyRef.current) {
+      addressTimer.current = setTimeout(() => void postAddress(), DEBOUNCE_MS)
+    }
+  }
+  const flushAddress = (key?: FieldKey) => {
+    if (key) setTouched((t) => new Set(t).add(key))
+    if (addressTimer.current) { clearTimeout(addressTimer.current); addressTimer.current = null }
+    persist()
+    void postAddress()
+  }
+  const edit = (patch: Partial<AddressForm>) => {
+    // Editing name or phone changes what the address says too
+    addressChanged({ ...formRef.current, ...patch })
+  }
+  useEffect(() => () => { if (addressTimer.current) clearTimeout(addressTimer.current) }, [])
+
+  // --- delivery or pickup: the start call again, with the same checkout id ---
+  const changeDelivery = async (next: Delivery) => {
+    if (next === psRef.current.delivery || busy) return
+    setBusy(true)
+    setPayError(null)
+    try {
+      const request = await buildStart(next)
+      const done = await throughSession(() => postStart(request))
+      applyStart(done.value)
+      postedKeyRef.current = null
+      setPostedKey(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // --- the delivery choice ---
+  const pick = async (id: string) => {
+    const actions = actionsRef.current
+    if (!actions) return
+    setPickError(null)
+    const result = await actions.updateShippingOption(id)
+    if (result.type === 'error') setPickError('That option is no longer offered. Choose again.')
+    else dispatch({ type: 'picked', id })
+  }
+
+  // --- Pay ---
+  const offersStale = delivery === 'ship' && addressComplete(form) && postedKey !== addressKey(form)
+  const contactProblems: FieldKey[] = [
+    ...(emailOk ? [] : (['email'] as FieldKey[])),
+    ...addressProblems(form).filter((k) => k === 'name' || k === 'phone'),
+  ]
+  const addressProblemsNow = delivery === 'ship' ? addressProblems(form).filter((k) => k !== 'name' && k !== 'phone') : []
+  const total = session?.total.total.amount ?? null
+  const shippingChosen = session?.shipping != null
+  const view = payView({
+    delivery,
+    ready: actionsReady && session !== null,
+    canConfirm: session?.canConfirm === true,
+    shippingChosen,
+    contactOk: contactProblems.length === 0 && emailSynced === email.trim(),
+    addressOk: addressProblemsNow.length === 0,
+    shipping: ps.shipping,
+    offersStale,
+    busy: busy || paying,
+    total,
+  })
+
+  const focusFirstProblem = () => {
+    const order: FieldKey[] = ['email', 'name', 'phone', 'line1', 'city', 'state', 'postal_code']
+    const bad = new Set<FieldKey>([...contactProblems, ...addressProblemsNow])
+    setTouched(new Set(order))
+    const first = order.find((k) => bad.has(k))
+    if (first) fieldRefs.current[first]?.focus()
+  }
+
+  const pay = async () => {
+    if (payingRef.current) return // a double click cannot confirm twice
+    if (!view.enabled) { focusFirstProblem(); return }
+    const actions = actionsRef.current
+    const token = psRef.current.start?.statusToken
+    if (!actions || !token) return
+    payingRef.current = true
+    setPaying(true)
+    setPayError(null)
+    try {
+      if (delivery === 'pickup') {
+        // A pickup has no address call: the name and phone reach admin through the start call
+        const request = await buildStart('pickup')
+        const sent = JSON.stringify(request.contact)
+        if (sent !== contactSentRef.current) {
+          const done = await throughSession(() => postStart(request))
+          if (done.value.kind === 'ok') contactSentRef.current = sent
+          if (done.value.kind === 'ok' && secretChanged(psRef.current.clientSecret, done.value.data.clientSecret)) {
+            applyStart(done.value)
+            setPayError('We updated your checkout. Check the details and pay again.')
+            return
+          }
+        }
+      }
+      let result
+      try {
+        result = await actions.confirm({ redirect: 'if_required' })
+      } catch (error) {
+        // Thrown: a missing email or address, our fault. Plain words for the customer; the class only in the console.
+        console.error('[checkout] confirm threw', error instanceof Error ? error.name : 'unknown')
+        setPayError('We could not start the payment. Check your email and address, then try again.')
+        return
+      }
+      if (result.type === 'error') {
+        if (inactiveMessage(result.error.message)) { await recover(); return }
+        setPayError(result.error.message || 'The payment did not go through. Try again or use another card.')
+        return
+      }
+      // Paid, or being confirmed: the done page asks admin (the address says nothing)
+      window.location.assign(`/checkout/done?t=${encodeURIComponent(token)}`)
+    } finally {
+      payingRef.current = false
+      setPaying(false)
+    }
+  }
+
+  // --- what shows ---
+  const fieldError = (key: FieldKey, problems: FieldKey[]): string | null => {
+    if (ps.refused.includes(key)) return FIELD_MESSAGES[key]
+    if (key === 'email' && emailRefused && emailOk) return FIELD_MESSAGES.email
+    return touched.has(key) && problems.includes(key) ? FIELD_MESSAGES[key] : null
+  }
+  const blockRefused = ps.refused.includes('address')
+
+  if (ps.phase === 'loading') {
+    return <Shell><p aria-live="polite" className="font-neue-haas text-lg text-squarage-black/70">Loading your checkout...</p></Shell>
+  }
+  if (ps.phase === 'empty') {
+    return (
+      <Shell>
+        <p className="font-neue-haas text-xl font-bold text-squarage-black">Your cart is empty.</p>
+        <p className="mt-3"><Link href="/products" className="font-neue-haas text-lg text-squarage-green underline">Browse the products</Link></p>
+      </Shell>
+    )
+  }
+  if (ps.phase === 'closed') {
+    return (
+      <Shell>
+        <p className="font-neue-haas text-xl font-bold text-squarage-black">This checkout is already paid.</p>
+        <p className="mt-3 font-neue-haas text-lg text-squarage-black/80">If you did not get a confirmation, <Link href="/contact" className="text-squarage-green underline">contact us</Link>.</p>
+      </Shell>
+    )
+  }
+  if (ps.phase === 'unavailable' || !ps.start) {
+    return (
+      <Shell>
+        <p className="font-neue-haas text-xl font-bold text-squarage-black">We could not load your checkout.</p>
+        <p className="mt-3 font-neue-haas text-lg text-squarage-black/80">Something went wrong on our side. Your cart is still here.</p>
+        <button type="button" onClick={() => window.location.reload()} className={`mt-5 rounded-full bg-squarage-green px-6 py-3 font-neue-haas font-medium text-white ${focusRing}`}>Try again</button>
+      </Shell>
+    )
+  }
+
+  const rows = totalRows(session as never, delivery, shippingChosen)
+  const chosenId = session?.shipping?.shippingOption.id ?? ps.selectedId
+  const showChoice = delivery === 'ship' && ps.shipping === 'offers' && !offersStale && ps.offers.length > 0
+  const reasonId = 'pay-reason'
+
+  return (
+    <Shell wide>
+      <div className="grid gap-y-10 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-x-14">
+        <div className="lg:col-start-2 lg:row-start-1">
+          <div className="lg:sticky lg:top-[128px]">
+            <OrderSummary lines={ps.start.lines} notices={ps.notices} />
+            <div className="mt-6 hidden lg:block"><TotalsBlock rows={rows} /></div>
+          </div>
+        </div>
+
+        <div className="lg:col-start-1 lg:row-start-1">
+          {pageNotice && <p role="status" className="mb-6 rounded-xl bg-squarage-yellow/20 px-4 py-3 font-neue-haas text-base text-squarage-black">{pageNotice}</p>}
+          <Step title="Delivery" id="step-delivery">
+            <Segmented
+              label="Delivery or pickup"
+              value={delivery}
+              onChange={(v) => void changeDelivery(v as Delivery)}
+              options={[{ value: 'ship', label: 'Deliver' }, { value: 'pickup', label: 'Pick up in Los Angeles' }]}
+            />
+          </Step>
+
+          <Step title="Contact" id="step-contact">
+            <div className="grid gap-4 md:grid-cols-2">
+              <div className="md:col-span-2">
+                <TextField ref={setField('email')} label="Email" type="email" inputMode="email" autoComplete="email" name="email" value={email} maxLength={320}
+                  onChange={(v) => { setEmail(v); emailRef.current = v; setEmailRefused(false) }}
+                  onBlur={() => { setTouched((t) => new Set(t).add('email')); void syncEmail() }}
+                  error={fieldError('email', contactProblems)} />
+              </div>
+              <TextField ref={setField('name')} label="Full name" autoComplete="name" name="name" value={form.name}
+                onChange={(v) => edit({ name: v })} onBlur={() => flushAddress('name')} error={fieldError('name', contactProblems)} />
+              <TextField ref={setField('phone')} label="Phone" optional type="tel" inputMode="tel" autoComplete="tel" name="phone" value={form.phone} maxLength={30}
+                onChange={(v) => edit({ phone: v })} onBlur={() => flushAddress('phone')} error={fieldError('phone', contactProblems)} />
+            </div>
+          </Step>
+
+          {delivery === 'ship' && (
+            <Step title="Address" id="step-address">
+              <fieldset className="min-w-0">
+                <legend className="sr-only">Shipping address</legend>
+                {blockRefused && <p role="alert" className="mb-4 font-neue-haas text-base text-squarage-red">{ADDRESS_REFUSED}</p>}
+                <div className="grid gap-4 md:grid-cols-6">
+                  <div className="md:col-span-6">
+                    <TextField ref={setField('line1')} label="Address" autoComplete="shipping address-line1" name="address-line1" value={form.line1}
+                      onChange={(v) => edit({ line1: v })} onBlur={() => flushAddress('line1')} error={fieldError('line1', addressProblemsNow)} />
+                  </div>
+                  <div className="md:col-span-6">
+                    <TextField label="Apartment, suite, etc." optional autoComplete="shipping address-line2" name="address-line2" value={form.line2}
+                      onChange={(v) => edit({ line2: v })} onBlur={() => flushAddress()} error={fieldError('line2', addressProblemsNow)} />
+                  </div>
+                  <div className="md:col-span-3">
+                    <TextField ref={setField('city')} label="City" autoComplete="shipping address-level2" name="city" value={form.city} maxLength={100}
+                      onChange={(v) => edit({ city: v })} onBlur={() => flushAddress('city')} error={fieldError('city', addressProblemsNow)} />
+                  </div>
+                  <div className="md:col-span-2">
+                    <StateSelect ref={setField('state') as never} value={form.state}
+                      onChange={(v) => { edit({ state: v }); setTouched((t) => new Set(t).add('state')) }}
+                      onBlur={() => flushAddress('state')} error={fieldError('state', addressProblemsNow)} />
+                  </div>
+                  <div className="md:col-span-1">
+                    <TextField ref={setField('postal_code')} label="ZIP" inputMode="numeric" autoComplete="shipping postal-code" name="postal-code" value={form.postal_code} maxLength={10}
+                      onChange={(v) => edit({ postal_code: v })} onBlur={() => flushAddress('postal_code')} error={fieldError('postal_code', addressProblemsNow)} />
+                  </div>
+                </div>
+                <p className="mt-4 font-neue-haas text-sm text-gray-500">We ship within the 50 US states and DC.</p>
+              </fieldset>
+            </Step>
+          )}
+
+          {delivery === 'ship' && (ps.shipping === 'working' || showChoice) && (
+            <Step title="Delivery choice" id="step-choice">
+              {ps.shipping === 'working' || offersStale ? (
+                <p aria-live="polite" className="font-neue-haas text-base text-squarage-black/70">Finding delivery options...</p>
+              ) : (
+                <DeliveryChoice offers={ps.offers} chosenId={chosenId} onPick={(id) => void pick(id)} error={pickError} />
+              )}
+            </Step>
+          )}
+
+          {delivery === 'ship' && ps.shipping === 'no_rates' && (
+            <Step title="Delivery choice" id="step-choice">
+              <p role="alert" className="font-neue-haas text-base text-squarage-black">
+                We couldn&apos;t price shipping to this address. <Link href="/contact" className="text-squarage-green underline">Contact us.</Link>
+              </p>
+            </Step>
+          )}
+
+          <div className="mt-9 lg:hidden"><TotalsBlock rows={rows} /></div>
+
+          {showPayment && (
+            <Step title="Payment" id="step-payment">
+              <div ref={setContainer} className="min-h-[120px]" />
+            </Step>
+          )}
+
+          {view.show && (
+            <div className="mt-6">
+              <button
+                type="button"
+                onClick={() => void pay()}
+                aria-disabled={!view.enabled || paying}
+                aria-describedby={reasonId}
+                className={`w-full rounded-full px-6 py-4 font-neue-haas text-xl font-bold text-white transition-colors duration-200 ${focusRing} ${view.enabled && !paying ? 'bg-squarage-green hover:bg-squarage-green/90' : 'cursor-not-allowed bg-gray-300'}`}
+              >
+                {paying ? 'Processing...' : view.label}
+              </button>
+              <p id={reasonId} aria-live="polite" className="mt-3 min-h-[1.5rem] text-center font-neue-haas text-sm text-squarage-black/70">
+                {!view.enabled ? view.reason : ''}
+              </p>
+              <p role="alert" className="mt-2 text-center font-neue-haas text-base text-squarage-red empty:hidden">{payError ?? ''}</p>
+            </div>
+          )}
+
+          <div className="mt-6 space-y-2 text-center font-neue-haas text-sm text-squarage-black/60">
+            <p>{secureCheckoutLabel()}</p>
+            <p>
+              <Link href="/customer-service?doc=return-policy" className="underline">Returns</Link>
+              {' and '}
+              <Link href="/customer-service?doc=shipping-policy" className="underline">shipping policy</Link>
+            </p>
+          </div>
+        </div>
+      </div>
+    </Shell>
+  )
+}
+
+function Shell({ children, wide = false }: { children: React.ReactNode; wide?: boolean }) {
+  return (
+    <main className="min-h-[100dvh] bg-cream pt-[60px] md:pt-[90px] lg:pt-[98px]">
+      <div className={`mx-auto px-4 py-8 md:px-8 md:py-12 ${wide ? 'max-w-6xl' : 'max-w-xl'}`}>
+        <h1 className="mb-8 font-neue-haas text-3xl font-bold text-squarage-black md:text-4xl">Checkout</h1>
+        {children}
+      </div>
+    </main>
+  )
+}
+
