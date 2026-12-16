@@ -1,46 +1,11 @@
 'use client'
 
-import React, { createContext, useContext, useReducer, useEffect, ReactNode } from 'react'
+import React, { useContext, useReducer, useEffect, ReactNode } from 'react'
 import { shopifyApi } from '@/lib/shopify'
 import { trackMetaEvent } from '@/lib/metaPixel'
 import { catalogSource } from '@/lib/catalog'
 import { AdminCartProvider } from '@/context/AdminCartProvider'
-
-// Cart types
-interface CartLineItem {
-  id: string
-  variantId: string
-  productId: string
-  title: string
-  variantTitle: string
-  quantity: number
-  price: {
-    amount: string
-    currencyCode: string
-  }
-  image?: {
-    url: string
-    altText?: string
-  }
-}
-
-interface CartState {
-  isOpen: boolean
-  lineItems: CartLineItem[]
-  checkoutId: string | null
-  checkoutUrl: string | null
-  totalPrice: {
-    amount: string
-    currencyCode: string
-  }
-  subtotalPrice: {
-    amount: string
-    currencyCode: string
-  }
-  totalQuantity: number
-  isLoading: boolean
-  error: string | null
-}
+import { CartContext, type CartContextType, type CartLineItem, type CartState } from '@/context/cartContextValue'
 
 // Cart actions
 type CartAction =
@@ -111,20 +76,6 @@ function cartReducer(state: CartState, action: CartAction): CartState {
       return state
   }
 }
-
-// Cart context
-export interface CartContextType {
-  state: CartState
-  addToCart: (variantId: string, quantity?: number) => Promise<void>
-  updateCartItem: (lineItemId: string, quantity: number) => Promise<void>
-  removeFromCart: (lineItemId: string) => Promise<void>
-  clearCart: () => void
-  toggleCart: () => void
-  openCart: () => void
-  closeCart: () => void
-}
-
-export const CartContext = createContext<CartContextType | undefined>(undefined)
 
 // Cart provider
 interface CartProviderProps {

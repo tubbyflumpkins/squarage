@@ -6,7 +6,7 @@
 // request goes to Shopify. It provides the same useCart() as the Shopify cart, with the same
 // line shape, so the drawer, the summary and every Add to Cart button work unchanged.
 import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { CartContext, type CartContextType } from '@/context/CartContext'
+import { CartContext, type CartContextType } from '@/context/cartContextValue'
 import { catalogApi, type ProductRecord } from '@/lib/catalog'
 import { trackMetaEvent } from '@/lib/metaPixel'
 import {
