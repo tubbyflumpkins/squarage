@@ -4,6 +4,7 @@ import { cache } from 'react'
 import SharedDesignView from '@/components/shelf/SharedDesignView'
 import SharedInvoiceView from '@/components/shelf/SharedInvoiceView'
 import { classifyShare } from '@/lib/sharedDesign'
+import { catalogSource } from '@/lib/catalog'
 import { fetchSharedDesign } from '@/lib/sharedDesignServer'
 
 // A custom design, or an invoice, prepared for one customer and reached only by the link Dylan
@@ -34,8 +35,8 @@ export async function generateMetadata({ params }: SharedDesignPageProps): Promi
     title,
     description,
     robots: { index: false, follow: false },
-    // The token is in the address: no referrer to other sites
-    referrer: 'same-origin',
+    // Admin mode: the token is in the address, so the next page of this site gets the origin only as a referrer
+    referrer: catalogSource() === 'admin' ? 'origin' : undefined,
     // app/custom/layout.tsx canonicalises to /custom, which this page is not
     alternates: { canonical: `https://www.squarage.com/custom/${token}` },
     openGraph: { title, description, images: ['/images/og/home.jpg'] },

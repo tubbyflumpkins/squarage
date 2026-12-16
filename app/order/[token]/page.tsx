@@ -15,7 +15,7 @@ export async function generateMetadata({ params }: { params: Promise<{ token: st
   return {
     title: 'Your Order',
     robots: { index: false, follow: false },
-    referrer: 'same-origin',
+    referrer: catalogSource() === 'admin' ? 'origin' : undefined,
     alternates: { canonical: `https://www.squarage.com/order/${token}` },
   }
 }

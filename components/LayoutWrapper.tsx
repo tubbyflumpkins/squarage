@@ -5,6 +5,7 @@ import Navigation from '@/components/Navigation'
 import Footer from '@/components/Footer'
 import CartDrawer from '@/components/CartDrawer'
 import SimplePreloader from '@/components/SimplePreloader'
+import FullLoadExits from '@/components/FullLoadExits'
 
 export default function LayoutWrapper({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
@@ -13,6 +14,7 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
   return (
     <>
       <SimplePreloader />
+      <FullLoadExits />
       <Navigation />
       <CartDrawer />
       {children}

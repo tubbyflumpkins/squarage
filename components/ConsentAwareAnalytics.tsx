@@ -4,7 +4,7 @@ import Script from 'next/script'
 import { useEffect, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { useHasConsent } from '@/context/CookieConsentContext'
-import { addressHoldsToken, safeAnalyticsAddress } from '@/lib/analyticsAddress'
+import { addressHoldsToken, recordingBlocked, safeAnalyticsAddress, safeReferrer, scrubbingEnabled } from '@/lib/analyticsAddress'
 
 const GA_ID = 'G-ZCYJMQJLE1'
 const CLARITY_ID = 'sy4kv4wk64'
@@ -35,11 +35,15 @@ function ConsentAwareAnalyticsContent() {
   const hasFunctionalConsent = useHasConsent('functional')
   const pathname = usePathname()
 
+  // Admin mode only (with the switch unset none of this applies and tracking is as it always was).
   // A page whose address holds a token (an order, a done page, a custom link, a link's checkout):
-  // Google Analytics is given the scrubbed address instead of reading the real one, and Clarity
-  // (which reads the address itself and has no way to be handed another) is not loaded there.
-  // Every way into such a page is a full page load, so a tool loaded earlier never sees one.
+  // Google Analytics is given the scrubbed address and referrer instead of reading the real ones,
+  // and Clarity (which reads the address itself and has no way to be handed another) is never
+  // loaded on any checkout or order page, token or not. Every way into and out of a token page is
+  // a full page load (components/FullLoadExits.tsx), so no document holds a tool with a token.
   const tokenPage = typeof window !== 'undefined' && addressHoldsToken(window.location.href)
+  const noRecording = typeof window !== 'undefined' && recordingBlocked(window.location.href)
+  const referrer = typeof document !== 'undefined' && scrubbingEnabled() ? safeReferrer(document.referrer) : ''
   const safeHref = typeof window !== 'undefined' ? safeAnalyticsAddress(window.location.href) : ''
   const safePath = safeHref ? safeHref.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '') : ''
 
@@ -73,7 +77,7 @@ function ConsentAwareAnalyticsContent() {
 
   // Initialize Microsoft Clarity when consent is granted
   useEffect(() => {
-    if (hasAnalyticsConsent && typeof window !== 'undefined' && !tokenPage) {
+    if (hasAnalyticsConsent && typeof window !== 'undefined' && !noRecording) {
       // Check if Clarity is already initialized
       if ('clarity' in window) return
 
@@ -91,7 +95,7 @@ function ConsentAwareAnalyticsContent() {
       document.head.appendChild(initScript)
       document.head.appendChild(script)
     }
-  }, [hasAnalyticsConsent, tokenPage, pathname])
+  }, [hasAnalyticsConsent, noRecording, pathname])
 
   return (
     <>
@@ -113,7 +117,8 @@ function ConsentAwareAnalyticsContent() {
               anonymize_ip: true,
               cookie_flags: 'SameSite=Lax;Secure'${tokenPage ? `,
               page_location: ${JSON.stringify(safeHref)},
-              page_path: ${JSON.stringify(safePath)}` : ''}
+              page_path: ${JSON.stringify(safePath)}` : ''}${referrer ? `,
+              page_referrer: ${JSON.stringify(referrer)}` : ''}
             });
           `,
         }}

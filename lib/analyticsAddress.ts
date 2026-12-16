@@ -10,7 +10,7 @@
 //   /order/<token>                     ->  /order/[order]
 //   /custom/<token> (and ?option=)     ->  /custom/[link]
 //
-// Every other address comes back exactly as it was given. A full address keeps its origin; a path
+// Every other address comes back exactly as it was given. All of it applies in admin mode only. A full address keeps its origin; a path
 // stays a path.
 
 export const LINK_PLACEHOLDER = '[link]'
@@ -31,8 +31,16 @@ function scrubbed(pathname: string, search: URLSearchParams): string | null {
   return null
 }
 
+/**
+ * The scrubber is for the admin-mode site only. With the catalog switch unset (Shopify) every
+ * function here returns its input untouched and blocks nothing: tracking is exactly as it was.
+ * The switch is inlined at build, like `catalogSource()`.
+ */
+export const scrubbingEnabled = (): boolean => process.env.NEXT_PUBLIC_CATALOG_SOURCE === 'admin'
+
 /** The address with a token in it taken out, or the same address when it holds none. Never throws. */
-export function safeAnalyticsAddress(address: string): string {
+export function safeAnalyticsAddress(address: string, enabled: boolean = scrubbingEnabled()): string {
+  if (!enabled) return address
   try {
     const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(address)
     const url = new URL(address, BASE)
@@ -46,6 +54,29 @@ export function safeAnalyticsAddress(address: string): string {
 }
 
 /** True when the address holds a token (so it was changed). The browser pixel stays off such a page. */
-export function addressHoldsToken(address: string): boolean {
-  return safeAnalyticsAddress(address) !== address
+export function addressHoldsToken(address: string, enabled: boolean = scrubbingEnabled()): boolean {
+  return safeAnalyticsAddress(address, enabled) !== address
+}
+
+/**
+ * A referrer as an analytics tool may receive it: a token address leaves as its placeholder form;
+ * an empty referrer, an outside one and an ordinary page of this site come back as given.
+ */
+export function safeReferrer(referrer: string, enabled: boolean = scrubbingEnabled()): string {
+  return referrer === '' ? '' : safeAnalyticsAddress(referrer, enabled)
+}
+
+/**
+ * Pages where Clarity is never loaded: a token page, and every checkout and order page whether or
+ * not it holds a token (no session recording of a payment form or an order).
+ */
+export function recordingBlocked(address: string, enabled: boolean = scrubbingEnabled()): boolean {
+  if (!enabled) return false
+  if (addressHoldsToken(address, true)) return true
+  try {
+    const path = new URL(address, BASE).pathname
+    return /^\/(checkout|order)(\/|$)/.test(path)
+  } catch {
+    return true
+  }
 }
