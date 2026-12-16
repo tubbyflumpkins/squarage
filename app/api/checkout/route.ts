@@ -1,0 +1,22 @@
+import type { NextRequest } from 'next/server'
+import { adminStart } from '@/lib/checkoutServer'
+import { adminStartBody, startRequestSchema, startWire } from '@/lib/checkout'
+import { answer, openAndLimited, postedJson } from '@/lib/checkoutGuard'
+
+// The browser's start call: its cart (or a link, later) becomes admin's checkout. This route is the
+// only caller of admin; the answer carries clientSecret to the browser that asked, and nowhere else.
+export const dynamic = 'force-dynamic'
+
+export async function POST(request: NextRequest) {
+  const gate = openAndLimited(request, 'start', 30)
+  if ('response' in gate) return gate.response
+  const posted = await postedJson(request)
+  if ('response' in posted) return posted.response
+
+  const parsed = startRequestSchema.safeParse(posted.json)
+  const body = parsed.success ? adminStartBody(parsed.data) : null
+  if (!body) return answer(422, { problem: 'invalid' })
+
+  const wire = startWire(await adminStart(body, gate.ip))
+  return answer(wire.status, wire.body)
+}
