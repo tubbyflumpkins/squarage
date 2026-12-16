@@ -242,7 +242,7 @@ Rebuilt 2026-10-04 (`components/shelf/designer/`). The page before it is frozen 
 - `marketing` consent is opt-out (2026-07-27): pixel + CAPI fire by default, client and server; only an explicit banner/preferences rejection blocks them
 - Every event goes out on BOTH channels (browser `fbq` + CAPI) sharing one `eventID` for dedupe — never fire one channel without the other
 - Events: PageView (MetaPixel), ViewContent (product templates), AddToCart (CartContext), InitiateCheckout (CartSummary), Contact + Lead (contact/quote API routes, hashed email)
-- Purchase is NOT tracked here — checkout lives on Shopify; connect the pixel in Shopify admin
+- Purchase in Shopify mode is NOT tracked here (Shopify tracks it; connect the pixel in Shopify admin). Admin mode: see the website checkout bullet
 
 ### SEO / Social share images
 - Canonical host `https://www.squarage.com`; apex redirects to www
