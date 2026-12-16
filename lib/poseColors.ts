@@ -35,6 +35,18 @@ export function poseColorSlug(name: string): string {
   return name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
+// One rule for "is this the same colour name": accent-, case- and edge-space-insensitive, so the
+// list's "Rosé" matches data that spells it "Rose". Everything that matches a Mateo colour name
+// against a variant's option value goes through this.
+export function normalizeColorName(name: string): string {
+  return name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+}
+
+export function sameColorName(a: string, b: string): boolean {
+  const left = normalizeColorName(a);
+  return left !== '' && left === normalizeColorName(b);
+}
+
 export function poseColorSlugForHex(hex: string): string | undefined {
   const name = finishNameForHex(hex);
   return name ? poseColorSlug(name) : undefined;

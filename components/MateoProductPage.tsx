@@ -18,7 +18,7 @@ import StickyAddToCart from '@/components/StickyAddToCart';
 import ProductDetailsAccordion from '@/components/ProductDetailsAccordion';
 import ProductTrustBadges from '@/components/ProductTrustBadges';
 import { posePresets, poseVariantOrder, type PoseVariantId } from '@/lib/posePresets';
-import { POSE_FINISHES, finishNameForHex, finishForColorParam, poseColorSlug } from '@/lib/poseColors';
+import { POSE_FINISHES, finishNameForHex, finishForColorParam, poseColorSlug, sameColorName } from '@/lib/poseColors';
 import { useChairMorph } from '@/hooks/useChairMorph';
 
 const RenderedChairView = dynamic(() => import('@/components/chair/RenderedChairView'), {
@@ -61,7 +61,8 @@ const DIMENSIONS_IMAGES: Record<PoseVariantId, { id: string; src: string; altTex
 // the variant within it. Tolerant of common option-name spellings
 // ("Color"/"Colour"/"Finish") so the page keeps working if the option is
 // renamed later. Color is matched via the named finish (e.g. "Squarage")
-// we get from the hex.
+// we get from the hex. Names compare without accents or case (sameColorName), so "Rosé" finds
+// a variant whose value is spelled "Rose".
 function findMateoColorVariant(
   product: SerializedProduct,
   colorName: string | undefined,
@@ -70,7 +71,7 @@ function findMateoColorVariant(
   const colorNamesLower = ['color', 'colour', 'finish'];
   return product.variants.find((v) =>
     v.selectedOptions.some(
-      (o) => colorNamesLower.includes(o.name.toLowerCase()) && o.value === colorName,
+      (o) => colorNamesLower.includes(o.name.toLowerCase()) && sameColorName(o.value, colorName),
     ),
   );
 }
