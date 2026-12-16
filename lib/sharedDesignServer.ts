@@ -89,6 +89,9 @@ const linkFields = {
 const linkSchemaV2 = z.object({
   version: z.literal(2),
   ...linkFields,
+  // Absent: each option's checkoutUrl is a Shopify checkout. 'site': the link pays on this site's
+  // /checkout and every checkoutUrl is null. Any other value breaks the contract.
+  checkout: z.literal('site').optional(),
   options: z.array(z.object({
     optionNumber: z.number().int().min(1).max(99),
     ...optionFields,

@@ -6,7 +6,8 @@
 // draft order) under one customer and one set of notes. An INVOICE link: materials Dylan bought
 // for a customer (sheets of plywood), a list of line items with one draft order, drawn as a
 // stack of sheets. This site only reads labs' public JSON (version 2 of the contract, mirrored
-// from labs' src/lib/shares/types.ts) and sends the customer to the option's checkout.
+// from labs' src/lib/shares/types.ts) and sends the customer to the option's checkout: Shopify's
+// address, or this site's own /checkout when the link says `checkout: 'site'`.
 // Safe to import from client components: the fetcher lives in lib/sharedDesignServer.ts.
 
 export type WoodFinish = 'Walnut' | 'Oak' | 'Birch'
@@ -104,6 +105,11 @@ export interface SharedOption {
 
 export interface SharedDesign {
   token: string
+  /**
+   * `'site'`: the link pays on this site's /checkout and every option's `checkoutUrl` is null.
+   * Absent: each option's `checkoutUrl` is a Shopify checkout. See `payAction`.
+   */
+  checkout?: 'site'
   /** Paid once any option is; labs then sends only the option that was bought. */
   status: 'open' | 'paid'
   customerName: string
@@ -139,6 +145,29 @@ export function classifyShare(share: SharedDesign):
   const first = share.options[0]
   if (isMaterialsDesign(first.design)) return { kind: 'invoice', share, option: { ...first, design: first.design } }
   return { kind: 'shelf', share: share as SharedShelfLink }
+}
+
+/** What an option's pay button does. */
+export type PayAction =
+  | { kind: 'url'; href: string }
+  | { kind: 'site'; href: string }
+  | { kind: 'none' }
+
+/**
+ * Where an option's pay button goes. A link that says `checkout: 'site'` pays on /checkout, for
+ * an open option only, and any checkoutUrl on it is ignored (a Shopify address is never followed
+ * on such a link). A link without the field uses the option's checkoutUrl, or shows that
+ * checkout is not ready.
+ */
+export function payAction(
+  link: Pick<SharedDesign, 'token' | 'checkout'>,
+  option: Pick<SharedOption, 'optionNumber' | 'status' | 'checkoutUrl'>
+): PayAction {
+  if (link.checkout === 'site') {
+    if (option.status !== 'open') return { kind: 'none' }
+    return { kind: 'site', href: `/checkout?link=${encodeURIComponent(link.token)}&option=${encodeURIComponent(String(option.optionNumber))}` }
+  }
+  return option.checkoutUrl ? { kind: 'url', href: option.checkoutUrl } : { kind: 'none' }
 }
 
 /** Whether labs' payload keeps the rule the casts in classifyShare rely on. */

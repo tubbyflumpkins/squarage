@@ -4,7 +4,7 @@
 //
 // Usage: npx tsx scripts/verifySharedContract.ts
 import { parseSharedPayload } from '../lib/sharedDesignServer'
-import { classifyShare, invoiceSubtotalCents, lineTotalCents } from '../lib/sharedDesign'
+import { classifyShare, invoiceSubtotalCents, lineTotalCents, payAction } from '../lib/sharedDesign'
 
 let checks = 0
 let failures = 0
@@ -16,6 +16,7 @@ function check(name: string, ok: boolean, detail?: string) {
   }
 }
 
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const TOKEN = 'Ab3_-Zz9Ab3_-Zz9Ab3_-Z'
 const CHECKOUT = 'https://squarage-studio.myshopify.com/12345/invoices/abcdef'
 
@@ -95,6 +96,46 @@ const BAD: [string, unknown][] = [
   ['a bad token', { version: 2, ...link, token: 'short', options: [invoiceOption] }],
 ]
 for (const [name, payload] of BAD) check(`refuses ${name}`, parseSharedPayload(payload).status === 'unavailable')
+
+// --- checkout: 'site' (labs' mode where a link pays on this site's /checkout)
+const siteOption = (n: number, extra: object = {}) => ({ ...shelfOption(n), checkoutUrl: null, ...extra })
+{
+  const site = parseSharedPayload({ version: 2, ...link, checkout: 'site', options: [siteOption(1), siteOption(2)] })
+  check("a link with checkout: 'site' parses and carries it", site.status === 'ok' && site.share.checkout === 'site', site.status !== 'ok' ? site.reason : '')
+  const plain = parseSharedPayload({ version: 2, ...link, options: [shelfOption(1)] })
+  check('a link without the field has no checkout', plain.status === 'ok' && plain.share.checkout === undefined)
+  const siteInvoice = parseSharedPayload({ version: 2, ...link, checkout: 'site', options: [{ ...invoiceOption, checkoutUrl: null }] })
+  check("an invoice with checkout: 'site' parses and stays an invoice", siteInvoice.status === 'ok' && classifyShare(siteInvoice.share).kind === 'invoice')
+  const v1plain = parseSharedPayload({ version: 1, ...link, ...shelfOption(1) })
+  check('a version 1 answer is still accepted and has no checkout', v1plain.status === 'ok' && v1plain.share.checkout === undefined)
+  for (const [name, value] of [['shopify', 'shopify'], ['an empty string', ''], ['null', null], ['true', true], ['Site (capital)', 'Site']] as const) {
+    check(`refuses checkout: ${name}`, parseSharedPayload({ version: 2, ...link, checkout: value, options: [siteOption(1)] }).status === 'unavailable')
+  }
+}
+
+// --- What the pay button does (payAction)
+{
+  const openOpt = { optionNumber: 1, status: 'open' as const, checkoutUrl: CHECKOUT }
+  const noUrl = { optionNumber: 1, status: 'open' as const, checkoutUrl: null }
+  const paidOpt = { optionNumber: 1, status: 'paid' as const, checkoutUrl: null }
+  const shopifyLink = { token: TOKEN }
+  const siteLink = { token: TOKEN, checkout: 'site' as const }
+  check('no field, a checkout address: the url', same(payAction(shopifyLink, openOpt), { kind: 'url', href: CHECKOUT }))
+  check('no field, no address: none (checkout not ready)', same(payAction(shopifyLink, noUrl), { kind: 'none' }))
+  check('no field, a paid option: none, as today', same(payAction(shopifyLink, paidOpt), { kind: 'none' }))
+  check('no field, an address on a paid option is still followed, as today', same(payAction(shopifyLink, { ...paidOpt, checkoutUrl: CHECKOUT }), { kind: 'url', href: CHECKOUT }))
+  check('site, one option: /checkout with the option still sent',
+    same(payAction(siteLink, noUrl), { kind: 'site', href: `/checkout?link=${TOKEN}&option=1` }))
+  check('site, option 2 of several', same(payAction(siteLink, { ...noUrl, optionNumber: 2 }), { kind: 'site', href: `/checkout?link=${TOKEN}&option=2` }))
+  check('site, option 12 (above 9)', same(payAction(siteLink, { ...noUrl, optionNumber: 12 }), { kind: 'site', href: `/checkout?link=${TOKEN}&option=12` }))
+  check('site, a paid option: none', same(payAction(siteLink, paidOpt), { kind: 'none' }))
+  check('site ignores a stray Shopify address', same(payAction(siteLink, openOpt), { kind: 'site', href: `/checkout?link=${TOKEN}&option=1` }))
+  check('site, a stray address on a paid option: none, never the address', same(payAction(siteLink, { ...paidOpt, checkoutUrl: CHECKOUT }), { kind: 'none' }))
+  const odd = payAction({ token: 'a&b=c d/é#?', checkout: 'site' }, { ...noUrl, optionNumber: 10 })
+  check('the token and option are url-encoded', odd.kind === 'site' && odd.href === '/checkout?link=a%26b%3Dc%20d%2F%C3%A9%23%3F&option=10', JSON.stringify(odd))
+  const real = payAction(siteLink, noUrl)
+  check('a real-shaped token (with - and _) passes through unchanged', real.kind === 'site' && real.href.includes(`link=${TOKEN}&`))
+}
 
 console.log(failures === 0 ? `All ${checks} checks passed` : `${failures} of ${checks} checks failed`)
 process.exit(failures === 0 ? 0 : 1)
