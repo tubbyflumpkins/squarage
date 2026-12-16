@@ -191,10 +191,12 @@ export type PageState = {
   selectedId: string | null
   /** Fields admin refused in its last answer. */
   refused: FieldKey[]
+  /** Updates in flight (shipping, delivery, cart sync, Pay's start). Pay is on only when none is. */
+  busy: number
 }
 
 export const initialState = (delivery: Delivery = 'ship'): PageState => ({
-  phase: 'loading', closedToken: null, delivery, start: null, clientSecret: null, notices: [], shipping: 'idle', offers: [], selectedId: null, refused: [],
+  phase: 'loading', closedToken: null, delivery, start: null, clientSecret: null, notices: [], shipping: 'idle', offers: [], selectedId: null, refused: [], busy: 0,
 })
 
 export type PageEvent =
@@ -203,6 +205,7 @@ export type PageEvent =
   | { type: 'shipping'; result: ShippingResult }
   | { type: 'picked'; id: string }
   | { type: 'addressEdited' }
+  | { type: 'busy'; on: boolean }
 
 /** What a start answer does to the page: the frozen order, a notice for each change, the offers a reload brings back. */
 export function pageReducer(state: PageState, event: PageEvent): PageState {
@@ -242,6 +245,8 @@ export function pageReducer(state: PageState, event: PageEvent): PageState {
     }
     case 'picked':
       return { ...state, selectedId: event.id }
+    case 'busy':
+      return { ...state, busy: Math.max(0, state.busy + (event.on ? 1 : -1)) }
     case 'addressEdited':
       // The offers stay as they are: whether they still belong to the address typed is derived
       // (offersStale), so an edit that is undone brings the choice back with its selection.

@@ -3,7 +3,7 @@
 import 'server-only'
 import { NextResponse, type NextRequest } from 'next/server'
 import { catalogSource } from '@/lib/catalog'
-import { rateLimit, clientIp } from '@/lib/email'
+import { rateLimit } from '@/lib/email'
 import { MAX_BODY_BYTES } from '@/lib/checkout'
 import { isSameOrigin, readJsonBody } from '@/lib/requestGuards'
 import { forwardedIp } from '@/lib/checkoutServer'
@@ -32,9 +32,10 @@ export function trustedClientIp(headers: Headers): string | null {
 export function openAndLimited(request: NextRequest, bucket: string, limit: number, sameSiteOnly = false): { response: NextResponse } | { ip: string | null } {
   if (catalogSource() !== 'admin') return { response: notFound() }
   if (sameSiteOnly && !isSameOrigin(request.headers)) return { response: answer(403, { problem: 'invalid' }) }
-  const ip = clientIp(request.headers)
-  if (!rateLimit(`checkout:${bucket}:${ip}`, limit)) return { response: answer(429, { problem: 'retry' }, { 'Retry-After': '60' }) }
-  return { ip: trustedClientIp(request.headers) }
+  // The site's own limiter keys on the same trusted address (none off Vercel: one shared bucket, as admin has)
+  const trusted = trustedClientIp(request.headers)
+  if (!rateLimit(`checkout:${bucket}:${trusted ?? 'local'}`, limit)) return { response: answer(429, { problem: 'retry' }, { 'Retry-After': '60' }) }
+  return { ip: trusted }
 }
 
 /** A POST: same site only, a JSON body of a few kilobytes. */

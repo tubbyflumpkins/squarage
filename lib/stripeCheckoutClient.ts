@@ -39,6 +39,8 @@ export function stripeFor(publishableKey: string): Promise<Stripe | null> {
   if (!promise) {
     promise = loadStripe(publishableKey, { developerTools: { assistant: { enabled: false } } })
     stripes.set(publishableKey, promise)
+    // A script that failed to load is not kept: the next call asks again
+    promise.catch(() => { if (stripes.get(publishableKey) === promise) stripes.delete(publishableKey) })
   }
   return promise
 }
@@ -113,6 +115,11 @@ export function dropEntry(clientSecret: string): void {
   } catch {
     // already gone
   }
+}
+
+/** Forget a loaded or failed Stripe.js for this key, so the next call loads it again. */
+export function forgetStripe(publishableKey: string): void {
+  stripes.delete(publishableKey)
 }
 
 /** Whether an object is already held for this secret (a Back navigation remounts the page onto it). */

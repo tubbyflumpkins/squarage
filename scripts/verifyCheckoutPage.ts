@@ -129,6 +129,18 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('cart: unchanged lines stay', same(cartAfterStart([{ variantId: 'v1', quantity: 2 }], noChange), [{ variantId: 'v1', quantity: 2 }]))
 }
 
+// busy is a count: the first update to finish does not turn Pay back on while another runs
+{
+  let b = initialState()
+  b = pageReducer(b, { type: 'busy', on: true }); b = pageReducer(b, { type: 'busy', on: true })
+  check('busy: two updates in flight', b.busy === 2)
+  b = pageReducer(b, { type: 'busy', on: false })
+  check('busy: one finished, one still running: still busy', b.busy === 1)
+  b = pageReducer(b, { type: 'busy', on: false })
+  check('busy: all finished', b.busy === 0)
+  check('busy: a stray finish never goes below zero', pageReducer(b, { type: 'busy', on: false }).busy === 0)
+}
+
 // Pay
 {
   const base: PayInput = { delivery: 'ship', ready: true, canConfirm: true, shippingChosen: true, contactOk: true, addressOk: true, shipping: 'offers', offersStale: false, busy: false, total: '$1,015.00' }

@@ -56,7 +56,7 @@ import {
   type FieldKey,
 } from '@/lib/checkoutPage'
 import { getStatus, postShipping, postStart, type StartRequest } from '@/lib/checkoutClient'
-import { checkoutEntry, dropEntry, hasEntry, mountPayment, stripeFor, type CheckoutEntry } from '@/lib/stripeCheckoutClient'
+import { checkoutEntry, dropEntry, forgetStripe, hasEntry, mountPayment, stripeFor, type CheckoutEntry } from '@/lib/stripeCheckoutClient'
 import { secureCheckoutLabel } from '@/lib/catalog'
 import { Segmented } from '@/components/shelf/designer/controls'
 import { StateSelect, Step, TextField, focusRing } from './fields'
@@ -82,9 +82,12 @@ export default function CheckoutPage() {
   const [actionsReady, setActionsReady] = useState(false)
   const [emailSynced, setEmailSynced] = useState<string | null>(null)
   const [emailRefused, setEmailRefused] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [paying, setPaying] = useState(false)
-  const [payError, setPayError] = useState<string | null>(null)
+  const [payError, setPayError] = useState<string | null>(null) // a notice: the order changed, the shop could not be reached
+  const [cardError, setCardError] = useState<string | null>(null) // what Stripe said about the card
+  const [syncFailed, setSyncFailed] = useState(false)
+  const [paymentFailed, setPaymentFailed] = useState(false)
+  const [loadTick, setLoadTick] = useState(0)
   const [postedKey, setPostedKey] = useState<string | null>(null)
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const [pickError, setPickError] = useState<string | null>(null)
@@ -104,6 +107,11 @@ export default function CheckoutPage() {
   const restarts = useRef(0)
   const payingRef = useRef(false)
   const syncing = useRef(false)
+  const syncRetries = useRef(0)
+  const loadFailures = useRef(0)
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const busy = ps.busy > 0
+  const setBusy = (on: boolean) => dispatch({ type: 'busy', on })
   const pressedAt = useRef<number | null>(null)
   const lastSyncSig = useRef('')
   const shippingRetries = useRef(0)
@@ -183,7 +191,6 @@ export default function CheckoutPage() {
       return false
     }
     if (result.kind !== 'ok') return false
-    restarts.current = 0
     const d = result.data
     checkoutIdRef.current = d.checkoutId
     expiresAtRef.current = d.expiresAt
@@ -311,6 +318,16 @@ export default function CheckoutPage() {
   const showPayment = ps.phase === 'ready' && !(delivery === 'ship' && ps.shipping === 'no_rates')
   const paymentContainer = showPayment ? container : null
 
+  // The object (or Stripe.js itself) failed to load: it is dropped and built again once; a second failure is said
+  const failLoad = useCallback(async (key: string, clientSecret: string, withRecover: boolean, isCancelled: () => boolean) => {
+    const n = ++loadFailures.current
+    dropEntry(clientSecret)
+    forgetStripe(key)
+    if (n > 1) { setPaymentFailed(true); return }
+    if (withRecover) await recover()
+    if (!isCancelled()) setLoadTick((t) => t + 1)
+  }, [recover])
+
   useEffect(() => {
     if (!secret || !publishableKey || !paymentContainer) return
     let cancelled = false
@@ -318,20 +335,23 @@ export default function CheckoutPage() {
     let entry: CheckoutEntry | null = null
     const onChange = (s: StripeCheckoutSession) => setSession(s)
     ;(async () => {
-      const stripe = await stripeFor(publishableKey)
-      if (!stripe || cancelled) return
+      const stripe = await stripeFor(publishableKey).catch(() => null)
+      if (cancelled) return
+      if (!stripe) { await failLoad(publishableKey, secret, false, () => cancelled); return }
       const seed = isEmail(emailRef.current.trim()) ? emailRef.current.trim() : null
       const existed = hasEntry(secret)
       entry = checkoutEntry(stripe, secret, seed)
       entryRef.current = entry
       entry.listeners.add(onChange)
       unmount = mountPayment(entry, paymentContainer)
-      const loaded = await entry.loaded
+      const loaded = await entry.loaded.catch(() => null)
       if (cancelled) return
-      if (loaded.type === 'error') {
-        await recover()
+      if (!loaded || loaded.type === 'error') {
+        await failLoad(publishableKey, secret, true, () => cancelled)
         return
       }
+      loadFailures.current = 0
+      setPaymentFailed(false)
       actionsRef.current = loaded.actions
       if (existed) {
         // A kept object (Back by client navigation) may be older than the session: one no-op server
@@ -350,7 +370,7 @@ export default function CheckoutPage() {
       unmount?.()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [secret, publishableKey, paymentContainer])
+  }, [secret, publishableKey, paymentContainer, loadTick])
 
   // --- every call that makes admin change the session goes through runServerUpdate ---
   async function throughSession<T>(call: () => Promise<T>): Promise<{ value: T; stale: boolean }> {
@@ -378,6 +398,7 @@ export default function CheckoutPage() {
     const id = checkoutIdRef.current
     if (!actions || !id || psRef.current.delivery !== 'ship') return
     if (shippingBusy.current) return
+    if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null } // a newer post replaces a waiting retry
     for (let round = 0; round < 3; round++) {
       const f = formRef.current
       if (!addressComplete(f)) return
@@ -405,7 +426,8 @@ export default function CheckoutPage() {
       if (act.do === 'retry' && shippingRetries.current < SHIPPING_RETRY_DELAYS.length) {
         // A failure is retried twice on its own, with a pause; the page keeps saying it is looking
         const wait = SHIPPING_RETRY_DELAYS[shippingRetries.current++]
-        setTimeout(() => void postAddress(true), wait)
+        if (retryTimer.current) clearTimeout(retryTimer.current)
+        retryTimer.current = setTimeout(() => void postAddress(true), wait)
         return
       }
       if (act.do !== 'retry') shippingRetries.current = 0
@@ -473,8 +495,10 @@ export default function CheckoutPage() {
     formRef.current = next
     setForm(next)
     shippingRetries.current = 0
+    restarts.current = 0
     if (addressTimer.current) clearTimeout(addressTimer.current)
     addressTimer.current = null
+    if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null }
     if (addressComplete(next) && addressKey(next) !== postedKeyRef.current) {
       addressTimer.current = setTimeout(() => void postAddress(), DEBOUNCE_MS)
     }
@@ -489,11 +513,15 @@ export default function CheckoutPage() {
     // Editing name or phone changes what the address says too
     addressChanged({ ...formRef.current, ...patch })
   }
-  useEffect(() => () => { if (addressTimer.current) clearTimeout(addressTimer.current) }, [])
+  useEffect(() => () => {
+    if (addressTimer.current) clearTimeout(addressTimer.current)
+    if (retryTimer.current) clearTimeout(retryTimer.current)
+  }, [])
 
   // --- delivery or pickup: the start call again, with the same checkout id ---
   const changeDelivery = async (next: Delivery) => {
     if (next === psRef.current.delivery || busy) return
+    restarts.current = 0
     // A pending address post belongs to the delivery being left
     if (addressTimer.current) { clearTimeout(addressTimer.current); addressTimer.current = null }
     setBusy(true)
@@ -539,7 +567,7 @@ export default function CheckoutPage() {
     offersStale,
     busy: busy || paying,
     total,
-    declined: payError !== null,
+    declined: cardError !== null,
   })
 
   const focusFirstProblem = () => {
@@ -562,8 +590,10 @@ export default function CheckoutPage() {
     const token = psRef.current.start?.statusToken
     if (!actions || !token) return
     payingRef.current = true
+    restarts.current = 0
     setPaying(true)
     setPayError(null)
+    setCardError(null)
     let leaving = false
     try {
       // First the start call, through the wrapper: the name and phone reach admin (a pickup has no
@@ -605,7 +635,7 @@ export default function CheckoutPage() {
       }
       if (result.type === 'error') {
         if (inactiveMessage(result.error.message)) { await recover(); return }
-        setPayError(result.error.message || 'The payment did not go through. Try again or use another card.')
+        setCardError(result.error.message || 'The payment did not go through. Try again or use another card.')
         return
       }
       // Paid, or being confirmed: the done page asks admin (the address says nothing). Pay stays off while the page leaves.
@@ -619,7 +649,10 @@ export default function CheckoutPage() {
 
   // A decline's words go when the customer fixes the card (Stripe turns canConfirm back on)
   useEffect(() => {
-    if (session?.canConfirm && !paying) setPayError((e) => (e && !e.startsWith('Your order') && !e.startsWith('We updated') ? null : e))
+    if (session?.canConfirm && !paying) {
+      setCardError(null)
+      setPayError((e) => (e && !e.startsWith('Your order') && !e.startsWith('We updated') ? null : e))
+    }
   }, [session?.canConfirm, paying])
 
   // --- the cart changed while the page is open (the drawer, another tab, a return to this tab) ---
@@ -632,14 +665,21 @@ export default function CheckoutPage() {
     if (sig === lastSyncSig.current) return
     lastSyncSig.current = sig
     syncing.current = true
+    restarts.current = 0
     setBusy(true)
     try {
       const request = await buildStart(current.delivery)
       const done = await throughSession(() => postStart(request))
       const before = current.start ? { lines: current.start.lines, subtotalCents: current.start.subtotalCents } : null
       const ok = applyStart(done.value)
-      if (!ok && done.value.kind === 'retry') setPayError(SHOP_UNREACHABLE)
+      if (!ok && (done.value.kind === 'retry' || done.value.kind === 'invalid')) {
+        // One more try on its own, then the line and a button
+        lastSyncSig.current = ''
+        if (syncRetries.current < 1) { syncRetries.current += 1; setTimeout(() => void syncCart(), 3000) } else setSyncFailed(true)
+      }
       if (done.value.kind === 'ok') {
+        syncRetries.current = 0
+        setSyncFailed(false)
         const notice = swallowedPressNotice(before, { lines: done.value.data.lines, subtotalCents: done.value.data.subtotalCents }, pressedAt.current, Date.now())
         if (notice) setPayError(notice)
       }
@@ -717,6 +757,12 @@ export default function CheckoutPage() {
         </div>
 
         <div className="lg:col-start-1 lg:row-start-1">
+          {syncFailed && (
+            <div role="alert" className="mb-6 rounded-xl bg-squarage-yellow/20 px-4 py-3 font-neue-haas text-base text-squarage-black">
+              <p>We could not update your order. Try again.</p>
+              <button type="button" onClick={() => { syncRetries.current = 0; lastSyncSig.current = ''; setSyncFailed(false); void syncCart() }} className={`mt-2 rounded-full border border-gray-300 bg-white px-5 py-2 font-neue-haas text-base font-medium text-squarage-black hover:border-gray-400 ${focusRing}`}>Try again</button>
+            </div>
+          )}
           {pageNotice && <p role="status" className="mb-6 rounded-xl bg-squarage-yellow/20 px-4 py-3 font-neue-haas text-base text-squarage-black">{pageNotice}</p>}
           <Step title="Delivery" id="step-delivery">
             <Segmented
@@ -802,6 +848,12 @@ export default function CheckoutPage() {
 
           {showPayment && (
             <Step title="Payment" id="step-payment">
+              {paymentFailed && (
+                <div role="alert" className="mb-3">
+                  <p className="font-neue-haas text-base text-squarage-black">We could not load the payment form. Try again.</p>
+                  <button type="button" onClick={() => { loadFailures.current = 0; setPaymentFailed(false); setLoadTick((t) => t + 1) }} className={`mt-3 rounded-full border border-gray-300 bg-white px-5 py-2 font-neue-haas text-base font-medium text-squarage-black hover:border-gray-400 ${focusRing}`}>Try again</button>
+                </div>
+              )}
               <div ref={setContainer} className="min-h-[120px]" />
               {/* Stripe's own badge (served from /public, never hotlinked), unaltered, fixed size so nothing shifts */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -823,7 +875,7 @@ export default function CheckoutPage() {
               <p id={reasonId} aria-live="polite" className="mt-3 min-h-[1.5rem] text-center font-neue-haas text-sm text-squarage-black/70">
                 {!view.enabled ? view.reason : ''}
               </p>
-              <p role="alert" className="mt-2 text-center font-neue-haas text-base text-squarage-red empty:hidden">{payError ?? ''}</p>
+              <p role="alert" className="mt-2 text-center font-neue-haas text-base text-squarage-red empty:hidden">{cardError ?? payError ?? ''}</p>
             </div>
           )}
 
