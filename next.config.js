@@ -1,3 +1,19 @@
+// Product photos from admin (CATALOG_SOURCE=admin): its own origin serves them for now, and
+// ADMIN_PHOTO_ORIGIN names a separate photo host when there is one. Nothing is added when
+// neither is set, so the Shopify-only config is unchanged.
+function adminPhotoPatterns() {
+  return [process.env.ADMIN_STORE_URL, process.env.ADMIN_PHOTO_ORIGIN]
+    .filter(Boolean)
+    .map((origin) => {
+      const url = new URL(origin)
+      return {
+        protocol: url.protocol.replace(':', ''),
+        hostname: url.hostname,
+        ...(url.port ? { port: url.port } : {}),
+      }
+    })
+}
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   webpack: (config) => {
@@ -11,6 +27,7 @@ const nextConfig = {
         protocol: 'https',
         hostname: 'cdn.shopify.com',
       },
+      ...adminPhotoPatterns(),
     ],
     formats: ['image/avif', 'image/webp'],
     deviceSizes: [640, 750, 828, 1080, 1200, 1920, 2048, 3840],
