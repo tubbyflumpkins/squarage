@@ -16,7 +16,7 @@ import ProductTrustBadges from '@/components/ProductTrustBadges'
 import { CreditCardIcon, CheckBadgeIcon } from '@heroicons/react/24/outline'
 import { formatPrice } from '@/lib/formatPrice'
 import { useStickyCartVisibility } from '@/lib/useStickyCartVisibility'
-import { SerializedProduct } from '@/lib/productTypes'
+import { SerializedProduct, hasNoOptions } from '@/lib/productTypes'
 import { useMetaViewContent } from '@/lib/metaPixel'
 import { secureCheckoutLabel } from '@/lib/catalog'
 import { designerLinkForProduct } from '@/lib/warped/catalogDesigns'
@@ -290,7 +290,7 @@ export default function WarpedProductPage({ product }: WarpedProductPageProps) {
         product={product}
         selectedVariant={selectedVariant}
         onAddToCart={handleAddToCart}
-        variantLabel={Array.isArray(product.options) && product.options.length === 0 ? null : 'Finish'}
+        variantLabel={hasNoOptions(product) ? null : 'Finish'}
         isVisible={showStickyCart}
       />
 

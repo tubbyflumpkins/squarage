@@ -7,7 +7,7 @@ import { useCart } from '@/context/CartContext'
 import { preloadImages, isImageCached } from '@/lib/simplePreloader'
 import { formatPrice } from '@/lib/formatPrice'
 import { useStickyCartVisibility } from '@/lib/useStickyCartVisibility'
-import { SerializedProduct } from '@/lib/productTypes'
+import { SerializedProduct, hasNoOptions } from '@/lib/productTypes'
 import { useMetaViewContent } from '@/lib/metaPixel'
 import { secureCheckoutLabel } from '@/lib/catalog'
 import FastProductImage from '@/components/FastProductImage'
@@ -43,7 +43,7 @@ export default function ProductPage({ product }: ProductPageProps) {
   // A product with no options at all (admin's feed gives it `options: []` and one 'Default Title'
   // variant) has nothing to pick: no option row, no swatch image. Shopify always names an option
   // ('Title'), so its products keep the row they have today.
-  const hasNoOptions = Array.isArray(product.options) && product.options.length === 0
+  const noOptions = hasNoOptions(product)
   
   // Get color options from variants (all available since made to order)
   const unsortedColorOptions = useMemo(() => {
@@ -387,7 +387,7 @@ export default function ProductPage({ product }: ProductPageProps) {
         }}
         selectedVariant={selectedVariant}
         onAddToCart={handleAddToCart}
-        variantLabel={hasNoOptions ? null : 'Color'}
+        variantLabel={noOptions ? null : 'Color'}
         isVisible={showStickyCart}
       />
 
@@ -462,7 +462,7 @@ export default function ProductPage({ product }: ProductPageProps) {
               </div>
 
               {/* Color Variant Selector */}
-              {!hasNoOptions && (
+              {!noOptions && (
               <div className="mb-6">
                 <h3 className="text-lg font-medium font-neue-haas text-squarage-black mb-3">
                   Select Color
@@ -659,7 +659,7 @@ export default function ProductPage({ product }: ProductPageProps) {
                 )}
 
                 {/* Color Variant Selector */}
-                {!hasNoOptions && (
+                {!noOptions && (
                 <div className="mb-8">
                   <h3 className="text-xl font-medium font-neue-haas text-squarage-black mb-4">
                     Select Color

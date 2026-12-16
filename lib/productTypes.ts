@@ -61,6 +61,15 @@ export interface SerializedProduct {
 
 // Serialize a Buy-SDK product into a plain object safe to pass to client
 // components. Note `collections` is intentionally NOT emitted.
+/**
+ * A product with no options at all: admin's feed gives it `options: []` and one 'Default Title'
+ * variant. Decided by the data, never by a title; Shopify always names an option ('Title'), so
+ * its products are never "no options".
+ */
+export function hasNoOptions(product: { options?: unknown[] | null }): boolean {
+  return Array.isArray(product.options) && product.options.length === 0
+}
+
 export function serializeShopifyProduct(product: any): SerializedProduct {
   return {
     id: String(product.id),
