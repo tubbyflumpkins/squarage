@@ -1,0 +1,1097 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-14T21:30:00.000Z",
+  "collections": [
+    {
+      "handle": "tiled",
+      "title": "Tiled",
+      "productHandles": [
+        "harper-side-table"
+      ]
+    },
+    {
+      "handle": "warped",
+      "title": "Warped",
+      "productHandles": [
+        "wall-mounted-shelf"
+      ]
+    },
+    {
+      "handle": "pose",
+      "title": "Posé",
+      "productHandles": [
+        "mateo-pose",
+        "mateo-tabouret",
+        "mateo-diner"
+      ]
+    }
+  ],
+  "products": [
+    {
+      "id": "prod_7Hk2tiled",
+      "handle": "harper-side-table",
+      "title": "Harper Side Table",
+      "description": "A side table tiled in one colour. Made to order in Los Angeles.",
+      "productType": "Table",
+      "tags": [
+        "tiled",
+        "table"
+      ],
+      "createdAt": "2026-11-02T18:00:00.000Z",
+      "updatedAt": "2026-12-14T21:30:00.000Z",
+      "availableForSale": true,
+      "collections": [
+        {
+          "handle": "tiled",
+          "title": "Tiled"
+        }
+      ],
+      "sizeText": "Height: 18\"\nTop: 16\" x 16\"",
+      "options": [
+        {
+          "id": "opt_tiled_color",
+          "name": "Color",
+          "values": [
+            "Blue",
+            "Green",
+            "Yellow",
+            "Orange",
+            "Red",
+            "Black",
+            "White"
+          ]
+        }
+      ],
+      "variants": [
+        {
+          "id": "var_harper_blue",
+          "title": "Blue",
+          "availableForSale": true,
+          "priceCents": 120000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Blue"
+            }
+          ],
+          "imageId": "img_harper_blue"
+        },
+        {
+          "id": "var_harper_green",
+          "title": "Green",
+          "availableForSale": true,
+          "priceCents": 120000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Green"
+            }
+          ],
+          "imageId": "img_harper_green"
+        },
+        {
+          "id": "var_harper_yellow",
+          "title": "Yellow",
+          "availableForSale": true,
+          "priceCents": 120000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Yellow"
+            }
+          ],
+          "imageId": "img_harper_yellow"
+        },
+        {
+          "id": "var_harper_orange",
+          "title": "Orange",
+          "availableForSale": true,
+          "priceCents": 120000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Orange"
+            }
+          ],
+          "imageId": "img_harper_orange"
+        },
+        {
+          "id": "var_harper_red",
+          "title": "Red",
+          "availableForSale": true,
+          "priceCents": 120000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Red"
+            }
+          ],
+          "imageId": "img_harper_red"
+        },
+        {
+          "id": "var_harper_black",
+          "title": "Black",
+          "availableForSale": true,
+          "priceCents": 120000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Black"
+            }
+          ],
+          "imageId": "img_harper_black"
+        },
+        {
+          "id": "var_harper_white",
+          "title": "White",
+          "availableForSale": true,
+          "priceCents": 120000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "White"
+            }
+          ],
+          "imageId": "img_harper_white"
+        }
+      ],
+      "images": [
+        {
+          "id": "img_harper_yellow",
+          "src": "http://127.0.0.1:3199/photos/colors/yellow.png?photo=harper-yellow",
+          "alt": "Harper side table, yellow tile",
+          "width": 450,
+          "height": 450,
+          "role": "photo",
+          "variantId": "var_harper_yellow",
+          "optionValues": [
+            "Yellow"
+          ]
+        },
+        {
+          "id": "img_harper_blue",
+          "src": "http://127.0.0.1:3199/photos/colors/blue.png?photo=harper-blue",
+          "alt": "",
+          "width": 450,
+          "height": 450,
+          "role": "photo",
+          "variantId": "var_harper_blue",
+          "optionValues": [
+            "Blue"
+          ]
+        },
+        {
+          "id": "img_harper_green",
+          "src": "http://127.0.0.1:3199/photos/colors/green.png?photo=harper-green",
+          "alt": "Harper side table, green tile",
+          "width": 450,
+          "height": 450,
+          "role": "photo",
+          "variantId": "var_harper_green",
+          "optionValues": [
+            "Green"
+          ]
+        },
+        {
+          "id": "img_harper_orange",
+          "src": "http://127.0.0.1:3199/photos/colors/orange.png?photo=harper-orange",
+          "alt": "Harper side table, orange tile",
+          "width": 450,
+          "height": 450,
+          "role": "photo",
+          "variantId": "var_harper_orange",
+          "optionValues": [
+            "Orange"
+          ]
+        },
+        {
+          "id": "img_harper_red",
+          "src": "http://127.0.0.1:3199/photos/colors/red.png?photo=harper-red",
+          "alt": "Harper side table, red tile",
+          "width": 450,
+          "height": 450,
+          "role": "photo",
+          "variantId": "var_harper_red",
+          "optionValues": [
+            "Red"
+          ]
+        },
+        {
+          "id": "img_harper_black",
+          "src": "http://127.0.0.1:3199/photos/colors/black.png?photo=harper-black",
+          "alt": "Harper side table, black tile",
+          "width": 450,
+          "height": 450,
+          "role": "photo",
+          "variantId": "var_harper_black",
+          "optionValues": [
+            "Black"
+          ]
+        },
+        {
+          "id": "img_harper_white",
+          "src": "http://127.0.0.1:3199/photos/colors/white.png?photo=harper-white",
+          "alt": "Harper side table, white tile",
+          "width": 450,
+          "height": 450,
+          "role": "photo",
+          "variantId": "var_harper_white",
+          "optionValues": [
+            "White"
+          ]
+        },
+        {
+          "id": "img_harper_dims",
+          "src": "http://127.0.0.1:3199/photos/pose/dimensions/tabouret_dimensions.png?photo=harper-drawing",
+          "alt": "Harper side table drawing",
+          "width": 581,
+          "height": 763,
+          "role": "dimensions",
+          "variantId": null,
+          "optionValues": []
+        }
+      ]
+    },
+    {
+      "id": "prod_9Qp4warped",
+      "handle": "wall-mounted-shelf",
+      "title": "Wall Mounted Shelf",
+      "description": "A wavy wall shelf in solid hardwood plywood.",
+      "productType": "Shelf",
+      "tags": [
+        "warped",
+        "shelf"
+      ],
+      "createdAt": "2026-11-02T18:00:00.000Z",
+      "updatedAt": "2026-12-14T21:30:00.000Z",
+      "availableForSale": true,
+      "collections": [
+        {
+          "handle": "warped",
+          "title": "Warped"
+        }
+      ],
+      "sizeText": "36\": 36\" x 24\" x 10\"\n48\": 48\" x 24\" x 10\"",
+      "options": [
+        {
+          "id": "opt_wms_finish",
+          "name": "Finish",
+          "values": [
+            "Birch",
+            "Oak",
+            "Walnut"
+          ]
+        },
+        {
+          "id": "opt_wms_size",
+          "name": "Size",
+          "values": [
+            "36\"",
+            "48\""
+          ]
+        }
+      ],
+      "variants": [
+        {
+          "id": "var_wms_birch_36in",
+          "title": "Birch / 36\"",
+          "availableForSale": true,
+          "priceCents": 89500,
+          "selectedOptions": [
+            {
+              "name": "Finish",
+              "value": "Birch"
+            },
+            {
+              "name": "Size",
+              "value": "36\""
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_wms_birch_48in",
+          "title": "Birch / 48\"",
+          "availableForSale": true,
+          "priceCents": 109550,
+          "selectedOptions": [
+            {
+              "name": "Finish",
+              "value": "Birch"
+            },
+            {
+              "name": "Size",
+              "value": "48\""
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_wms_oak_36in",
+          "title": "Oak / 36\"",
+          "availableForSale": true,
+          "priceCents": 89500,
+          "selectedOptions": [
+            {
+              "name": "Finish",
+              "value": "Oak"
+            },
+            {
+              "name": "Size",
+              "value": "36\""
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_wms_oak_48in",
+          "title": "Oak / 48\"",
+          "availableForSale": true,
+          "priceCents": 109550,
+          "selectedOptions": [
+            {
+              "name": "Finish",
+              "value": "Oak"
+            },
+            {
+              "name": "Size",
+              "value": "48\""
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_wms_walnut_36in",
+          "title": "Walnut / 36\"",
+          "availableForSale": true,
+          "priceCents": 89500,
+          "selectedOptions": [
+            {
+              "name": "Finish",
+              "value": "Walnut"
+            },
+            {
+              "name": "Size",
+              "value": "36\""
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_wms_walnut_48in",
+          "title": "Walnut / 48\"",
+          "availableForSale": true,
+          "priceCents": 109550,
+          "selectedOptions": [
+            {
+              "name": "Finish",
+              "value": "Walnut"
+            },
+            {
+              "name": "Size",
+              "value": "48\""
+            }
+          ],
+          "imageId": null
+        }
+      ],
+      "images": [
+        {
+          "id": "img_wms_birch_36in",
+          "src": "http://127.0.0.1:3199/photos/warped_side.jpg?photo=wms-birch-36in",
+          "alt": "",
+          "width": 2400,
+          "height": 1116,
+          "role": "photo",
+          "variantId": null,
+          "optionValues": [
+            "Birch",
+            "36\""
+          ]
+        },
+        {
+          "id": "img_wms_birch_48in",
+          "src": "http://127.0.0.1:3199/photos/warped_side.jpg?photo=wms-birch-48in",
+          "alt": "",
+          "width": 2400,
+          "height": 1116,
+          "role": "photo",
+          "variantId": null,
+          "optionValues": [
+            "Birch",
+            "48\""
+          ]
+        },
+        {
+          "id": "img_wms_oak_36in",
+          "src": "http://127.0.0.1:3199/photos/warped_side.jpg?photo=wms-oak-36in",
+          "alt": "",
+          "width": 2400,
+          "height": 1116,
+          "role": "photo",
+          "variantId": null,
+          "optionValues": [
+            "Oak",
+            "36\""
+          ]
+        },
+        {
+          "id": "img_wms_oak_48in",
+          "src": "http://127.0.0.1:3199/photos/warped_side.jpg?photo=wms-oak-48in",
+          "alt": "",
+          "width": 2400,
+          "height": 1116,
+          "role": "photo",
+          "variantId": null,
+          "optionValues": [
+            "Oak",
+            "48\""
+          ]
+        },
+        {
+          "id": "img_wms_walnut_36in",
+          "src": "http://127.0.0.1:3199/photos/warped_side.jpg?photo=wms-walnut-36in",
+          "alt": "",
+          "width": 2400,
+          "height": 1116,
+          "role": "photo",
+          "variantId": null,
+          "optionValues": [
+            "Walnut",
+            "36\""
+          ]
+        },
+        {
+          "id": "img_wms_walnut_48in",
+          "src": "http://127.0.0.1:3199/photos/warped_side.jpg?photo=wms-walnut-48in",
+          "alt": "",
+          "width": 2400,
+          "height": 1116,
+          "role": "photo",
+          "variantId": null,
+          "optionValues": [
+            "Walnut",
+            "48\""
+          ]
+        },
+        {
+          "id": "img_wms_room",
+          "src": "http://127.0.0.1:3199/photos/warped/curved_shelf_light_05.png?photo=wms-room",
+          "alt": "Wall mounted shelf in a living room",
+          "width": 1080,
+          "height": 1360,
+          "role": "photo",
+          "variantId": null,
+          "optionValues": []
+        },
+        {
+          "id": "img_wms_dims",
+          "src": "http://127.0.0.1:3199/photos/pose/dimensions/pose_dimensions.png?photo=wms-drawing",
+          "alt": "",
+          "width": 603,
+          "height": 554,
+          "role": "dimensions",
+          "variantId": null,
+          "optionValues": []
+        }
+      ]
+    },
+    {
+      "id": "prod_1Md0diner",
+      "handle": "mateo-diner",
+      "title": "Dîner",
+      "description": "Dîner, the Mateo chair. Made to order in Los Angeles.",
+      "productType": "Chair",
+      "tags": [
+        "pose",
+        "chair"
+      ],
+      "createdAt": "2026-11-02T18:00:00.000Z",
+      "updatedAt": "2026-12-14T21:30:00.000Z",
+      "availableForSale": true,
+      "collections": [
+        {
+          "handle": "pose",
+          "title": "Posé"
+        }
+      ],
+      "sizeText": "",
+      "options": [
+        {
+          "id": "opt_diner_color",
+          "name": "Color",
+          "values": [
+            "Squarage",
+            "Rosé",
+            "Sky",
+            "Mint",
+            "Yellow",
+            "Midnight",
+            "Orange",
+            "Merlot",
+            "Cream"
+          ]
+        }
+      ],
+      "variants": [
+        {
+          "id": "var_diner_0",
+          "title": "Squarage",
+          "availableForSale": true,
+          "priceCents": 55000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Squarage"
+            }
+          ],
+          "imageId": "img_diner_0"
+        },
+        {
+          "id": "var_diner_1",
+          "title": "Rosé",
+          "availableForSale": true,
+          "priceCents": 55000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Rosé"
+            }
+          ],
+          "imageId": "img_diner_1"
+        },
+        {
+          "id": "var_diner_2",
+          "title": "Sky",
+          "availableForSale": true,
+          "priceCents": 55000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Sky"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_diner_3",
+          "title": "Mint",
+          "availableForSale": true,
+          "priceCents": 55000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Mint"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_diner_4",
+          "title": "Yellow",
+          "availableForSale": true,
+          "priceCents": 55000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Yellow"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_diner_5",
+          "title": "Midnight",
+          "availableForSale": true,
+          "priceCents": 55000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Midnight"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_diner_6",
+          "title": "Orange",
+          "availableForSale": true,
+          "priceCents": 55000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Orange"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_diner_7",
+          "title": "Merlot",
+          "availableForSale": true,
+          "priceCents": 55000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Merlot"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_diner_8",
+          "title": "Cream",
+          "availableForSale": true,
+          "priceCents": 55000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Cream"
+            }
+          ],
+          "imageId": null
+        }
+      ],
+      "images": [
+        {
+          "id": "img_diner_0",
+          "src": "http://127.0.0.1:3199/photos/pose/posegallery/3.jpg?photo=diner-0",
+          "alt": "Dîner in Squarage",
+          "width": 1536,
+          "height": 2318,
+          "role": "photo",
+          "variantId": "var_diner_0",
+          "optionValues": [
+            "Squarage"
+          ]
+        },
+        {
+          "id": "img_diner_1",
+          "src": "http://127.0.0.1:3199/photos/pose/posegallery/1.jpg?photo=diner-1",
+          "alt": "Dîner in Rosé",
+          "width": 1536,
+          "height": 2318,
+          "role": "photo",
+          "variantId": "var_diner_1",
+          "optionValues": [
+            "Rosé"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "prod_1Mp0pose",
+      "handle": "mateo-pose",
+      "title": "Posé",
+      "description": "Posé, the Mateo chair. Made to order in Los Angeles.",
+      "productType": "Chair",
+      "tags": [
+        "pose",
+        "chair"
+      ],
+      "createdAt": "2026-11-02T18:00:00.000Z",
+      "updatedAt": "2026-12-14T21:30:00.000Z",
+      "availableForSale": true,
+      "collections": [
+        {
+          "handle": "pose",
+          "title": "Posé"
+        }
+      ],
+      "sizeText": "",
+      "options": [
+        {
+          "id": "opt_pose_color",
+          "name": "Color",
+          "values": [
+            "Squarage",
+            "Rosé",
+            "Sky",
+            "Mint",
+            "Yellow",
+            "Midnight",
+            "Orange",
+            "Merlot",
+            "Cream"
+          ]
+        }
+      ],
+      "variants": [
+        {
+          "id": "var_pose_0",
+          "title": "Squarage",
+          "availableForSale": true,
+          "priceCents": 65000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Squarage"
+            }
+          ],
+          "imageId": "img_pose_0"
+        },
+        {
+          "id": "var_pose_1",
+          "title": "Rosé",
+          "availableForSale": true,
+          "priceCents": 65000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Rosé"
+            }
+          ],
+          "imageId": "img_pose_1"
+        },
+        {
+          "id": "var_pose_2",
+          "title": "Sky",
+          "availableForSale": true,
+          "priceCents": 65000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Sky"
+            }
+          ],
+          "imageId": "img_pose_2"
+        },
+        {
+          "id": "var_pose_3",
+          "title": "Mint",
+          "availableForSale": true,
+          "priceCents": 65000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Mint"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_pose_4",
+          "title": "Yellow",
+          "availableForSale": true,
+          "priceCents": 65000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Yellow"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_pose_5",
+          "title": "Midnight",
+          "availableForSale": true,
+          "priceCents": 65000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Midnight"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_pose_6",
+          "title": "Orange",
+          "availableForSale": true,
+          "priceCents": 65000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Orange"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_pose_7",
+          "title": "Merlot",
+          "availableForSale": true,
+          "priceCents": 65000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Merlot"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_pose_8",
+          "title": "Cream",
+          "availableForSale": true,
+          "priceCents": 65000,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Cream"
+            }
+          ],
+          "imageId": null
+        }
+      ],
+      "images": [
+        {
+          "id": "img_pose_0",
+          "src": "http://127.0.0.1:3199/photos/pose/posegallery/1.jpg?photo=pose-0",
+          "alt": "Posé in Squarage",
+          "width": 1536,
+          "height": 2318,
+          "role": "photo",
+          "variantId": "var_pose_0",
+          "optionValues": [
+            "Squarage"
+          ]
+        },
+        {
+          "id": "img_pose_1",
+          "src": "http://127.0.0.1:3199/photos/pose/posegallery/2.jpg?photo=pose-1",
+          "alt": "Posé in Rosé",
+          "width": 1536,
+          "height": 2318,
+          "role": "photo",
+          "variantId": "var_pose_1",
+          "optionValues": [
+            "Rosé"
+          ]
+        },
+        {
+          "id": "img_pose_2",
+          "src": "http://127.0.0.1:3199/photos/pose/posegallery/3.jpg?photo=pose-2",
+          "alt": "Posé in Sky",
+          "width": 1536,
+          "height": 2318,
+          "role": "photo",
+          "variantId": "var_pose_2",
+          "optionValues": [
+            "Sky"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "prod_1Mt0tabouret",
+      "handle": "mateo-tabouret",
+      "title": "Tabouret",
+      "description": "Tabouret, the Mateo chair. Made to order in Los Angeles.",
+      "productType": "Chair",
+      "tags": [
+        "pose",
+        "chair"
+      ],
+      "createdAt": "2026-11-02T18:00:00.000Z",
+      "updatedAt": "2026-12-14T21:30:00.000Z",
+      "availableForSale": true,
+      "collections": [
+        {
+          "handle": "pose",
+          "title": "Posé"
+        }
+      ],
+      "sizeText": "",
+      "options": [
+        {
+          "id": "opt_tabouret_color",
+          "name": "Color",
+          "values": [
+            "Squarage",
+            "Rosé",
+            "Sky",
+            "Mint",
+            "Yellow",
+            "Midnight",
+            "Orange",
+            "Merlot",
+            "Cream"
+          ]
+        }
+      ],
+      "variants": [
+        {
+          "id": "var_tabouret_0",
+          "title": "Squarage",
+          "availableForSale": true,
+          "priceCents": 42500,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Squarage"
+            }
+          ],
+          "imageId": "img_tabouret_0"
+        },
+        {
+          "id": "var_tabouret_1",
+          "title": "Rosé",
+          "availableForSale": true,
+          "priceCents": 42500,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Rosé"
+            }
+          ],
+          "imageId": "img_tabouret_1"
+        },
+        {
+          "id": "var_tabouret_2",
+          "title": "Sky",
+          "availableForSale": true,
+          "priceCents": 42500,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Sky"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_tabouret_3",
+          "title": "Mint",
+          "availableForSale": true,
+          "priceCents": 42500,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Mint"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_tabouret_4",
+          "title": "Yellow",
+          "availableForSale": true,
+          "priceCents": 42500,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Yellow"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_tabouret_5",
+          "title": "Midnight",
+          "availableForSale": true,
+          "priceCents": 42500,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Midnight"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_tabouret_6",
+          "title": "Orange",
+          "availableForSale": true,
+          "priceCents": 42500,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Orange"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_tabouret_7",
+          "title": "Merlot",
+          "availableForSale": false,
+          "priceCents": 42500,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Merlot"
+            }
+          ],
+          "imageId": null
+        },
+        {
+          "id": "var_tabouret_8",
+          "title": "Cream",
+          "availableForSale": true,
+          "priceCents": 42500,
+          "selectedOptions": [
+            {
+              "name": "Color",
+              "value": "Cream"
+            }
+          ],
+          "imageId": null
+        }
+      ],
+      "images": [
+        {
+          "id": "img_tabouret_0",
+          "src": "http://127.0.0.1:3199/photos/pose/posegallery/4.jpg?photo=tabouret-0",
+          "alt": "Tabouret in Squarage",
+          "width": 1536,
+          "height": 2318,
+          "role": "photo",
+          "variantId": "var_tabouret_0",
+          "optionValues": [
+            "Squarage"
+          ]
+        },
+        {
+          "id": "img_tabouret_1",
+          "src": "http://127.0.0.1:3199/photos/pose/posegallery/5.jpg?photo=tabouret-1",
+          "alt": "Tabouret in Rosé",
+          "width": 1376,
+          "height": 2075,
+          "role": "photo",
+          "variantId": "var_tabouret_1",
+          "optionValues": [
+            "Rosé"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "prod_5Ts0sample",
+      "handle": "tile-sample-set",
+      "title": "Tile Sample Set",
+      "description": "The seven tile colours on one board.",
+      "productType": "Sample",
+      "tags": [],
+      "createdAt": "2026-11-02T18:00:00.000Z",
+      "updatedAt": "2026-11-02T18:00:00.000Z",
+      "availableForSale": true,
+      "collections": [],
+      "sizeText": "",
+      "options": [],
+      "variants": [
+        {
+          "id": "var_sample_default",
+          "title": "Default Title",
+          "availableForSale": true,
+          "priceCents": 2500,
+          "selectedOptions": [],
+          "imageId": null
+        }
+      ],
+      "images": [
+        {
+          "id": "img_sample_0",
+          "src": "http://127.0.0.1:3199/photos/collection-tables.jpg?photo=sample-board",
+          "alt": "",
+          "width": 1200,
+          "height": 1200,
+          "role": "photo",
+          "variantId": null,
+          "optionValues": []
+        }
+      ]
+    }
+  ]
+}
