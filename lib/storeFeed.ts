@@ -57,6 +57,69 @@ export type Catalog = {
 
 type FeedImage = FeedProduct['images'][number]
 
+// --- Shape check (ruling 8: a feed that does not match the shape, or has no products, is a
+// failure and never replaces a good one). Returns the first problem, or null when it is fine.
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const isString = (v: unknown): v is string => typeof v === 'string'
+const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every(isString)
+
+function fieldProblems(value: unknown, at: string, fields: Record<string, (v: unknown) => boolean>): string | null {
+  if (!isObject(value)) return `${at} is not an object`
+  for (const [key, ok] of Object.entries(fields)) {
+    if (!ok(value[key])) return `${at}.${key} is missing or has the wrong type`
+  }
+  return null
+}
+
+function listProblem(value: unknown, at: string, each: (item: unknown, at: string) => string | null): string | null {
+  if (!Array.isArray(value)) return `${at} is not an array`
+  for (let i = 0; i < value.length; i++) {
+    const problem = each(value[i], `${at}[${i}]`)
+    if (problem) return problem
+  }
+  return null
+}
+
+const stringOrNull = (v: unknown) => v === null || isString(v)
+
+function productProblem(product: unknown, at: string): string | null {
+  return fieldProblems(product, at, {
+    id: isString, handle: (v) => isString(v) && v.length > 0, title: isString, description: isString,
+    productType: isString, tags: isStringArray, createdAt: isString, updatedAt: isString,
+    availableForSale: (v) => typeof v === 'boolean', sizeText: isString,
+    collections: Array.isArray, options: Array.isArray, images: Array.isArray,
+    variants: (v) => Array.isArray(v) && v.length > 0,
+  })
+    ?? listProblem((product as FeedProduct).collections, `${at}.collections`, (c, cat) =>
+      fieldProblems(c, cat, { handle: isString, title: isString }))
+    ?? listProblem((product as FeedProduct).options, `${at}.options`, (o, oat) =>
+      fieldProblems(o, oat, { id: isString, name: isString, values: isStringArray }))
+    ?? listProblem((product as FeedProduct).variants, `${at}.variants`, (v, vat) =>
+      fieldProblems(v, vat, {
+        id: (x) => isString(x) && x.length > 0, title: isString, availableForSale: (x) => typeof x === 'boolean',
+        priceCents: (x) => Number.isInteger(x) && (x as number) >= 0, imageId: stringOrNull,
+        selectedOptions: (x) => Array.isArray(x) && x.every((o) => isObject(o) && isString(o.name) && isString(o.value)),
+      }))
+    ?? listProblem((product as FeedProduct).images, `${at}.images`, (img, iat) =>
+      fieldProblems(img, iat, {
+        id: isString, src: (x) => isString(x) && /^https?:\/\//.test(x), alt: isString,
+        width: (x) => typeof x === 'number' && Number.isFinite(x), height: (x) => typeof x === 'number' && Number.isFinite(x),
+        role: (x) => x === 'photo' || x === 'dimensions', variantId: stringOrNull, optionValues: isStringArray,
+      }))
+}
+
+export function feedProblem(feed: unknown): string | null {
+  return fieldProblems(feed, 'feed', {
+    version: (v) => v === 1,
+    collections: Array.isArray,
+    products: (v) => Array.isArray(v) && v.length > 0,
+  })
+    ?? listProblem((feed as StoreFeed).collections, 'feed.collections', (c, at) =>
+      fieldProblems(c, at, { handle: isString, title: isString, productHandles: isStringArray }))
+    ?? listProblem((feed as StoreFeed).products, 'feed.products', productProblem)
+}
+
 // Today's pages find the dimension drawing, a Warped finish or size photo and a Tiled colour
 // photo by searching altText (and only when it is empty, the file name). So altText is, joined
 // by single spaces and skipping empties: "dimensions" for the drawing, each option value the

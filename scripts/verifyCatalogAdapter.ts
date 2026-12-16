@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   adaptFeed,
+  feedProblem,
   legacyAltText,
   productsInCollection,
   minPrices,
@@ -202,6 +203,28 @@ check('an unknown collection is empty', productsInCollection(catalog, 'nope').le
   const src = readFileSync(join(__dirname, '../lib/storeFeed.ts'), 'utf8')
   check('the adapter never parses an id', !/gid:\/\/|\.split\(['"]\/['"]\)|parseInt\(|Number\(\s*\w*[iI]d\b/.test(src))
   check('the adapter does not fetch', !/\bfetch\(/.test(src))
+}
+
+// --- The shape check (ruling 8): what is not a good feed never replaces one ---
+check('the fixture is a good feed', feedProblem(feed) === null, String(feedProblem(feed)))
+{
+  const bad = (mutate: (f: any) => void) => { const f = JSON.parse(feedCopy); mutate(f); return feedProblem(f) }
+  const cases: Array<[string, string | null]> = [
+    ['not an object', feedProblem('nope')],
+    ['null', feedProblem(null)],
+    ['wrong version', bad((f) => { f.version = 2 })],
+    ['no products', bad((f) => { f.products = [] })],
+    ['products not an array', bad((f) => { f.products = {} })],
+    ['a product without a handle', bad((f) => { delete f.products[1].handle })],
+    ['a product with no variants', bad((f) => { f.products[0].variants = [] })],
+    ['a price in dollars, not whole cents', bad((f) => { f.products[0].variants[0].priceCents = 12.5 })],
+    ['a price as a string', bad((f) => { f.products[0].variants[0].priceCents = '1200' })],
+    ['an image with a relative src', bad((f) => { f.products[0].images[0].src = '/images/x.png' })],
+    ['an unknown image role', bad((f) => { f.products[0].images[0].role = 'drawing' })],
+    ['optionValues not strings', bad((f) => { f.products[0].images[0].optionValues = [1] })],
+    ['a collection without productHandles', bad((f) => { delete f.collections[0].productHandles })],
+  ]
+  for (const [name, problem] of cases) check(`shape check refuses: ${name}`, problem !== null)
 }
 
 // Type-level: a record is a SerializedProduct with collections.
