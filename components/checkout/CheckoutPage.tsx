@@ -482,6 +482,7 @@ export default function CheckoutPage() {
     offersStale,
     busy: busy || paying,
     total,
+    declined: payError !== null,
   })
 
   const focusFirstProblem = () => {

@@ -139,6 +139,7 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('pay: offers stale', !v({ offersStale: true }).enabled)
   check('pay: no option chosen (session.shipping null)', !v({ shippingChosen: false }).enabled)
   check('pay: canConfirm false', !v({ canConfirm: false }).enabled)
+  check('pay: after a decline the reason says to change the card', v({ canConfirm: false, declined: true }).reason === 'Change your card details to try again.')
   check('pay: busy', !v({ busy: true }).enabled)
   check('pay: no_rates hides the button', !v({ shipping: 'no_rates' }).show)
   check('pay: a refused address gives the reason', !v({ shipping: 'refused' }).enabled && /verify this address/.test(v({ shipping: 'refused' }).reason ?? ''))

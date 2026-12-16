@@ -16,6 +16,7 @@ import {
   statusWire,
 } from '../lib/checkout'
 import { isSameOrigin, readJsonBody } from '../lib/requestGuards'
+import { catalogSource } from '../lib/catalog'
 
 let checks = 0
 let failures = 0
@@ -180,6 +181,27 @@ async function bodies() {
   check('body: another content type is 415', !text.ok && text.status === 415)
   const bad = await readJsonBody(post('{nope'), 100)
   check('body: broken json is 400', !bad.ok && bad.status === 400)
+}
+
+// Shopify mode (the switch unset): every route answers 404 and every page sends the visitor away
+{
+  const read = (f: string) => readFileSync(join(__dirname, '..', f), 'utf8')
+  const saved = process.env.NEXT_PUBLIC_CATALOG_SOURCE
+  delete process.env.NEXT_PUBLIC_CATALOG_SOURCE
+  const unset = catalogSource()
+  process.env.NEXT_PUBLIC_CATALOG_SOURCE = 'shopify'
+  const shopify = catalogSource()
+  if (saved === undefined) delete process.env.NEXT_PUBLIC_CATALOG_SOURCE
+  else process.env.NEXT_PUBLIC_CATALOG_SOURCE = saved
+  check('the switch unset or shopify is shopify', unset === 'shopify' && shopify === 'shopify')
+  check('the guard answers 404 unless the switch is admin, before any other work', /catalogSource\(\) !== 'admin'\) return \{ response: notFound\(\) \}/.test(read('lib/checkoutGuard.ts')))
+  for (const route of ['app/api/checkout/route.ts', 'app/api/checkout/[id]/shipping/route.ts', 'app/api/checkout/status/[token]/route.ts']) {
+    const src = read(route)
+    check(`${route} opens with the guard, before it reads anything`, /openAndLimited/.test(src) && src.indexOf('openAndLimited') < Math.min(...['postedJson', 'params', 'adminStart(', 'adminShipping(', 'adminStatus('].map((w) => (src.indexOf(w, src.indexOf('openAndLimited') + 1) === -1 ? 1e9 : src.indexOf(w, src.indexOf('openAndLimited') + 1)))))
+  }
+  for (const page of ['app/checkout/page.tsx', 'app/checkout/done/page.tsx', 'app/order/[token]/page.tsx']) {
+    check(`${page} redirects to /products unless admin`, /catalogSource\(\) !== 'admin'\) redirect\('\/products'\)/.test(read(page)))
+  }
 }
 
 // the pure files stay pure

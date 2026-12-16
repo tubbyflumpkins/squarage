@@ -280,6 +280,8 @@ export type PayInput = {
   /** A server update, an email update or a payment is in flight. */
   busy: boolean
   total: string | null
+  /** The last payment attempt was refused: Stripe keeps Pay off until the card fields change. */
+  declined?: boolean
 }
 
 export type PayView = { show: boolean; enabled: boolean; label: string; reason: string | null }
@@ -299,7 +301,7 @@ export function payView(i: PayInput): PayView {
   }
   if (i.busy) return off('One moment.')
   // Stripe's canConfirm is also false until the card fields are complete
-  if (!i.canConfirm) return off('Enter your card details to pay.')
+  if (!i.canConfirm) return off(i.declined ? 'Change your card details to try again.' : 'Enter your card details to pay.')
   return { show: true, enabled: true, label, reason: null }
 }
 
