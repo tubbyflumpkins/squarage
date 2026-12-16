@@ -1,6 +1,7 @@
 // Server only: reads admin's store feed (GET <ADMIN_STORE_URL>/api/store/catalog with the
 // bearer secret) and keeps the adapted catalog in Next's data cache for 60 seconds. The
 // browser never calls admin; it reads this through /api/catalog.
+import 'server-only'
 import { unstable_cache } from 'next/cache'
 import { adaptFeed, type Catalog, type StoreFeed } from '@/lib/storeFeed'
 
