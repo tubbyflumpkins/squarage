@@ -20,7 +20,7 @@ import {
 
 const TIMEOUT_MS = 8_000
 
-type Called = { status: number; json: unknown } | null
+type Called = { status: number; json: unknown; isJson: boolean } | null
 
 async function call(path: string, init: { method: 'GET' | 'POST'; body?: unknown; clientIp?: string | null }, label: string): Promise<Called> {
   const origin = process.env.ADMIN_STORE_URL
@@ -48,7 +48,7 @@ async function call(path: string, init: { method: 'GET' | 'POST'; body?: unknown
     } catch {
       // an answer with no JSON body is judged by its status alone
     }
-    return { status: response.status, json }
+    return { status: response.status, json, isJson: (response.headers.get('content-type') ?? '').includes('json') }
   } catch (error) {
     // The error's class only: a message can quote the address it tried
     console.error(`[checkout] ${label}: the call failed (${error instanceof Error ? error.name : 'unknown'})`)
@@ -87,7 +87,9 @@ export async function adminStatus(token: string): Promise<StatusResult> {
   if (!STATUS_TOKEN.test(token)) return { kind: 'not_found' }
   const called = await call(`/api/store/order/${token}`, { method: 'GET' }, 'status')
   if (!called) return { kind: 'retry' }
-  const result = parseStatusAnswer(called.status, called.json)
+  // A 404 is "no such order" only when admin itself says so, in JSON. A page-not-found from the
+  // server (HTML: the route is not there, or the server is mid-restart) is no answer at all.
+  const result = called.status === 404 && !called.isJson ? ({ kind: 'retry' } as const) : parseStatusAnswer(called.status, called.json)
   unparsed('status', called, result.kind)
   return result
 }

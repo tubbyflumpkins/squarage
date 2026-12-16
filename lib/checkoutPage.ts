@@ -298,7 +298,8 @@ export function payView(i: PayInput): PayView {
     if (!i.shippingChosen) return off('Choose a delivery option.')
   }
   if (i.busy) return off('One moment.')
-  if (!i.canConfirm) return off('Finishing your details.')
+  // Stripe's canConfirm is also false until the card fields are complete
+  if (!i.canConfirm) return off('Enter your card details to pay.')
   return { show: true, enabled: true, label, reason: null }
 }
 
