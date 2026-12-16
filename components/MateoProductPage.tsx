@@ -377,7 +377,7 @@ export default function MateoProductPage({ products }: MateoProductPageProps) {
       {selectedVariant && (
         <StickyAddToCart
           product={{ title: selectedProduct.title, images: selectedProduct.images }}
-          selectedVariant={selectedVariant}
+          selectedVariant={{ ...selectedVariant, title: selectedColorName ?? selectedVariant.title }}
           onAddToCart={handleAddToCart}
           variantLabel="Color"
           isVisible={showStickyCart}
