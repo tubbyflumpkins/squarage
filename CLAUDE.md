@@ -47,7 +47,7 @@
 |----------|---------|
 | `NEXT_PUBLIC_SHOPIFY_DOMAIN` | Shopify store domain |
 | `NEXT_PUBLIC_SHOPIFY_STOREFRONT_ACCESS_TOKEN` | Shopify Storefront API token |
-| `NEXT_PUBLIC_GA_MEASUREMENT_ID` | Not read as an id (GA's id is fixed in `ConsentAwareAnalytics.tsx`); set to EMPTY it turns GA and Clarity off |
+| `NEXT_PUBLIC_GA_MEASUREMENT_ID` | Not read as an id (GA's id is fixed in `ConsentAwareAnalytics.tsx`); set to EMPTY it turns GA and Clarity off. Production must never hold it as an empty string |
 | `NEXT_PUBLIC_ADMIN_API_URL` | Admin API URL |
 | `NEXT_PUBLIC_EMAIL_API_KEY` | Email service API key |
 | `SMTP_USER` / `SMTP_PASS` | Zoho SMTP credentials |

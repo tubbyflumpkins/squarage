@@ -11,7 +11,7 @@ description: Full project structure for the Squarage site — routes, components
 | Route | Description |
 |-------|-------------|
 | `/` | Homepage (static hero, marquee banner, collections, the shelf designer hero + Get in Touch, about) |
-| `/products` | All products grid (server-rendered catalog, ISR 10 min — Shopify edits can take ~10 min to appear). Featured order: Posé → Warped → Tiled; the 3 Mateo chair cards auto-cycle their color images (random start/order, 1.2s, pauses offscreen; touch swaps the single base image instead of mounting the crossfade stack) |
+| `/products` | All products grid (server-rendered catalog, ISR 10 min with Shopify, so an edit can take ~10 min to appear; with `NEXT_PUBLIC_CATALOG_SOURCE=admin` the feed's 60 s cache lowers the page's revalidate to 60 s). Featured order: Posé → Warped → Tiled; the 3 Mateo chair cards auto-cycle their color images (random start/order, 1.2s, pauses offscreen; touch swaps the single base image instead of mounting the crossfade stack) |
 | `/products/[handle]` | Product page (ProductPage default, WarpedProductPage by `warped` collection, MateoProductPage for the virtual `mateo-chair` handle — backed by 3 Shopify products; the real handles `mateo-pose`/`mateo-tabouret`/`mateo-diner` 308-redirect to `/products/mateo-chair?style=…`) |
 | `/collections/tiled` | Tiled collection (CarroHeroSection hero) |
 | `/collections/warped` | Warped collection |
@@ -39,9 +39,10 @@ description: Full project structure for the Squarage site — routes, components
 app/                          # Next.js App Router
   layout.tsx                  # Root layout (SimplePreloader, providers, nav, footer, site metadata)
   page.tsx                    # Homepage
-  products/                   # page.tsx = server component fetching Shopify catalog (revalidate 600)
+  products/                   # page.tsx = server component reading the catalog through lib/catalog.ts
+                              #   (revalidate 600; 60 in admin mode, from the feed's cache)
   collections/                # tiled, warped (+ designer), pose
-  api/                        # contact, quote, meta-events
+  api/                        # contact, quote, meta-events, catalog (admin mode only)
 
 components/
   Navigation.tsx              # Main nav + mobile menu (z-[9980..10005])

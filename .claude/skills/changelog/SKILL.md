@@ -5,6 +5,16 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-15 — Product data behind a switch: Shopify or the new admin
+
+The studio is leaving Shopify for its own admin app. First step, on the local branch `storefront` (not shipped): where product data comes from is now a switch, so the site can run exactly as before or read admin's store feed.
+
+- **`NEXT_PUBLIC_CATALOG_SOURCE`**: `shopify` (default, unset) or `admin`, one name for server and browser, inlined at build. Every catalog read goes through `lib/catalog.ts` (`catalogApi`); with `shopify` each makes the same Shopify call as before (`lib/shopify.ts` is untouched). That is the rollback.
+- **Admin's feed** (`GET <ADMIN_STORE_URL>/api/store/catalog`, bearer `ADMIN_STORE_SECRET`, server only): checked for shape and adapted by the pure `lib/storeFeed.ts` to the `SerializedProduct` the pages read, with a legacy `altText` (`dimensions`, option values, alt) so the pages' image rules work unchanged. `lib/storeFeedServer.ts` (`server-only`) caches it 60 s, keeps the last good feed when admin fails, holds off 30 s after a failure and logs `[store-feed]`. The browser reads `/api/catalog`, never admin, and refreshes it after a minute.
+- **Local test run**: `npx tsx scripts/mockStoreFeed.ts` (sample feed on 127.0.0.1:3199) and `ADMIN_STORE_URL=http://127.0.0.1:3199 npm run dev:storefront`, which also blanks the Meta pixel id, the CAPI token and the GA id so nothing real is sent. An explicitly empty `NEXT_PUBLIC_GA_MEASUREMENT_ID` turns GA and Clarity off.
+- **Photos**: `next.config.js` allows `ADMIN_STORE_URL` and `ADMIN_PHOTO_ORIGIN` for `next/image` when set (a malformed one is ignored in Shopify mode).
+- Checked: `scripts/verifyCatalogAdapter.ts` (the mapping table, the page rules, the shape check), lint, both builds; in a headless browser against the mock feed.
+
 ## 2026-11-07 — The shelf designer lives on the homepage
 
 Dylan reopened the parked homepage project ("Tonight is that point in the future"). The three October versions (A swap, B feature band, C split row, on branch `homepage-redesign`) came back behind a Current · A · B · C pill at `/?v=`; he liked none of them and described a fourth, built live: today's layout kept, and `/custom`'s two sections folded in under "Want a Custom Piece?" in place of its Start Designing button. Three rounds of phone colours followed (yellow hero, then green lower band, then cream under the collections' yellow bar) before he dropped the title on phones altogether: "That's the one."
