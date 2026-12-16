@@ -43,10 +43,10 @@ function SheetViewer({ sheet, camera }: { sheet: SharedSheet; camera: SharedInvo
 
 /**
  * An invoice Dylan has prepared for one customer: materials bought for them, as a list of lines
- * with one Shopify checkout. The Shelf Builder's grid, as on a shelf link: the lines and their
+ * with one checkout (Shopify's, or this site's /checkout). The Shelf Builder's grid, as on a shelf link: the lines and their
  * total on the left, the sheets in the middle (drag to rotate), a title bar ("Baltic Birch
  * Plywood prepared for …", the customer's email under it) and Dylan's notes on the right, and
- * Pay Now where the builder has Get Quote. Sales tax is Shopify's, added at checkout.
+ * Pay Now where the builder has Get Quote. Sales tax is added at checkout.
  */
 export default function SharedInvoiceView({ share, option }: { share: SharedDesign; option: SharedInvoiceOption }) {
   const { design, price, shipping } = option

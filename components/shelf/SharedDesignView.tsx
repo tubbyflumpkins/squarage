@@ -86,8 +86,8 @@ function ShelfViewer({ option, unit }: { option: SharedShelfOption; unit: 'in' |
  * where the builder has Get Quote. A link can carry several options: they are buttons over the
  * viewer (labs' wireframe on each), the shelf, the numbers, the title and the price follow the
  * one picked, the notes are shared, and the pay box says which option it is for. The design,
- * prices and notes come from labs (lib/sharedDesign.ts); Place Order opens the Shopify checkout
- * labs created for that option. An invoice link renders SharedInvoiceView instead.
+ * prices and notes come from labs (lib/sharedDesign.ts); Place Order goes to that option's
+ * checkout (Shopify's, or this site's /checkout). An invoice link renders SharedInvoiceView instead.
  */
 export default function SharedDesignView({ share, initialOption }: { share: SharedShelfLink; initialOption?: number }) {
   const { options } = share
