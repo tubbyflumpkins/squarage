@@ -48,6 +48,8 @@ export type FeedProduct = {
   }>
 }
 
+// A product with no options (contract ruling 1) has `options: []` and one variant titled
+// 'Default Title' with `selectedOptions: []`; the adapter passes both through as given.
 export type ProductRecord = SerializedProduct & { collections: Array<{ handle: string; title: string }> }
 
 export type Catalog = {

@@ -227,6 +227,15 @@ check('the fixture is a good feed', feedProblem(feed) === null, String(feedProbl
   for (const [name, problem] of cases) check(`shape check refuses: ${name}`, problem !== null)
 }
 
+// --- A product with no options (ruling 1): options [], one variant 'Default Title' with selectedOptions [] ---
+{
+  const fp = feed.products.find((p) => p.options.length === 0)!
+  const p = byHandle(fp.handle)
+  check('no-options product: one variant titled Default Title with selectedOptions []',
+    fp.variants.length === 1 && fp.variants[0].title === 'Default Title' && fp.variants[0].selectedOptions.length === 0
+    && p.variants.length === 1 && p.variants[0].title === 'Default Title' && same(p.variants[0].selectedOptions, []) && same(p.options, []))
+}
+
 // Type-level: a record is a SerializedProduct with collections.
 const _typed: ProductRecord = catalog.products[0]
 void _typed
