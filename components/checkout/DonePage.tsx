@@ -50,7 +50,7 @@ export default function DonePage() {
           clearCart() // only now, never on arrival
           try { window.localStorage.removeItem(CHECKOUT_STORAGE_KEY); window.sessionStorage.removeItem(INITIATED_KEY) } catch { /* nothing to clear */ }
           // One purchase event per order (Meta through the server, then Google Analytics), never on the order page
-          if (answer.kind === 'order' && ['paid', 'shipped', 'delivered'].includes(answer.order.state)) void reportPurchase(token, answer.order.number)
+          if (answer.kind === 'order' && ['paid', 'shipped', 'delivered'].includes(answer.order.state)) void reportPurchase(token, answer.order)
         }
         return
       }

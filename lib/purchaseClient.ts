@@ -1,39 +1,42 @@
 'use client'
 
-// The browser's half of the purchase event: once per order, after the done page's poll first shows
-// one. Admin mode only (the done page exists only there). The server route sends Meta's event with
-// admin's own numbers; this file then reports the same order to Google Analytics.
+// The browser's half of the purchase event, run once the done page's poll first shows an order
+// (admin mode only: the done page exists only there). Two channels, each with its own mark in
+// localStorage keyed by the order's number, set only when that channel's send was handed over:
+//   Google Analytics: built here from the status answer the page already holds and sent at once
+//     (waiting briefly for gtag); mark set after gtag was called.
+//   Meta: the server route is asked to send the Conversions API event from admin's own answer;
+//     mark set when the route answered `sent`.
+// A failed Meta call leaves only Meta's mark unset, so a later visit retries Meta and never
+// repeats Google Analytics. Marketing rejected: no Meta call. Analytics rejected: no GA event.
 import { CONSENT_STORAGE_KEY } from '@/lib/cookieCategories'
-import { consentFromBlob, parsePurchaseAnswer, purchaseMarkKey } from '@/lib/purchaseEvent'
+import { buildPurchase, consentFromBlob, purchaseMarkKey, purchasePlan, type PurchaseChannel } from '@/lib/purchaseEvent'
+import type { Order } from '@/lib/checkout'
 
-function readConsent() {
-  try {
-    return consentFromBlob(window.localStorage.getItem(CONSENT_STORAGE_KEY))
-  } catch {
-    return consentFromBlob(null)
-  }
+const GTAG_TRIES = 6
+const GTAG_WAIT_MS = 1000
+
+const readMark = (channel: PurchaseChannel, number: string): boolean | null => {
+  try { return window.localStorage.getItem(purchaseMarkKey(number, channel)) !== null } catch { return null }
+}
+const setMark = (channel: PurchaseChannel, number: string) => {
+  try { window.localStorage.setItem(purchaseMarkKey(number, channel), String(Date.now())) } catch { /* the event was sent; a missing mark is the lesser harm */ }
 }
 
-/**
- * Tell Meta (through the route) and Google Analytics about a paid order, at most once per order.
- * The mark is set before the call, so a reload, Back or a second tab cannot send it twice. It is
- * removed only when nothing could have been sent (no order answer, a failed call), so a later visit
- * may try again. A rejection of marketing means no call at all; of analytics, no GA event.
- */
-export async function reportPurchase(token: string, number: number | string): Promise<void> {
-  if (typeof window === 'undefined') return
-  const consent = readConsent()
-  if (!consent.marketing) return
-  const key = purchaseMarkKey(number)
-  try {
-    if (window.localStorage.getItem(key)) return
-    window.localStorage.setItem(key, String(Date.now()))
-  } catch {
-    return // no storage, no mark, so no event: never risk sending twice
+const inFlight = new Set<string>()
+
+async function sendGa(number: string, params: Record<string, unknown>): Promise<boolean> {
+  for (let i = 0; i < GTAG_TRIES; i++) {
+    if (typeof window.gtag === 'function') {
+      window.gtag('event', 'purchase', params)
+      return true
+    }
+    await new Promise((resolve) => setTimeout(resolve, GTAG_WAIT_MS))
   }
-  const unmark = () => {
-    try { window.localStorage.removeItem(key) } catch { /* nothing to remove */ }
-  }
+  return false // gtag never came (analytics blanked or blocked): give up quietly
+}
+
+async function sendMeta(token: string): Promise<boolean> {
   try {
     const response = await fetch('/api/checkout/purchase', {
       method: 'POST',
@@ -41,11 +44,34 @@ export async function reportPurchase(token: string, number: number | string): Pr
       body: JSON.stringify({ token }),
       cache: 'no-store',
     })
-    const json: unknown = await response.json().catch(() => null)
-    const parsed = response.ok ? parsePurchaseAnswer(json) : null
-    if (!parsed || !('ga' in parsed)) return unmark()
-    if (consent.analytics && typeof window.gtag === 'function') window.gtag('event', 'purchase', parsed.ga)
+    if (!response.ok) return false
+    const json = (await response.json().catch(() => null)) as { sent?: unknown } | null
+    return json?.sent === true
   } catch {
-    unmark()
+    return false
+  }
+}
+
+export async function reportPurchase(token: string, order: Order): Promise<void> {
+  if (typeof window === 'undefined') return
+  const built = buildPurchase(order)
+  if (!built) return
+  const number = built.ga.transaction_id
+  if (inFlight.has(number)) return
+  const metaMark = readMark('meta', number)
+  const gaMark = readMark('ga', number)
+  if (metaMark === null || gaMark === null) return // no storage: never risk sending twice
+  let consent
+  try { consent = consentFromBlob(window.localStorage.getItem(CONSENT_STORAGE_KEY)) } catch { consent = consentFromBlob(null) }
+  const plan = purchasePlan(consent, { meta: metaMark, ga: gaMark })
+  if (!plan.meta && !plan.ga) return
+  inFlight.add(number)
+  try {
+    await Promise.all([
+      plan.ga ? sendGa(number, built.ga).then((ok) => { if (ok) setMark('ga', number) }) : undefined,
+      plan.meta ? sendMeta(token).then((ok) => { if (ok) setMark('meta', number) }) : undefined,
+    ])
+  } finally {
+    inFlight.delete(number)
   }
 }
