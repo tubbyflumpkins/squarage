@@ -2,7 +2,7 @@
 // Analytics get from admin's order answer, and that no token can be in either.
 //
 // Usage: npx tsx scripts/verifyPurchaseEvent.ts
-import { centsToDollars, buildPurchase, purchaseMarkKey, purchaseSourceUrl, parsePurchaseAnswer, consentFromBlob } from '../lib/purchaseEvent'
+import { centsToDollars, buildPurchase, purchaseMarkKey, purchasePlan, purchaseSourceUrl, consentFromBlob } from '../lib/purchaseEvent'
 import type { Order } from '../lib/checkout'
 
 let checks = 0
@@ -64,37 +64,38 @@ check('an unsafe number is refused', buildPurchase(order({ number: 'a b/../c' })
 check('value is the total in dollars', built.capi.customData.value === 515)
 check('currency USD', built.capi.customData.currency === 'USD')
 check('num_items is the sum of quantities', built.capi.customData.num_items === 3)
-check('contents carry quantity and unit price, no id', same(built.capi.customData.contents, [{ quantity: 2, item_price: 499 }, { quantity: 1, item_price: 19.99 }]))
-check('contents have no id key', built.capi.customData.contents.every((c) => !('id' in c)))
-check('custom data holds only the named keys', same(Object.keys(built.capi.customData).sort(), ['contents', 'currency', 'num_items', 'value']))
+check('Meta gets no contents key (no content ids exist)', !('contents' in built.capi.customData) && !JSON.stringify(built.capi).includes('contents'))
+check('custom data holds only value, currency, num_items', same(Object.keys(built.capi.customData).sort(), ['currency', 'num_items', 'value']))
 
-// the answer for the browser
-check('answer number', built.answer.number === '1042')
-check('answer value and currency', built.answer.value === 515 && built.answer.currency === 'USD')
-check('answer tax and shipping in dollars', built.answer.tax === 2.5 && built.answer.shipping === 15)
-check('answer items', same(built.answer.items, [
-  { name: 'Harper Shelf', variant: 'Walnut', quantity: 2, price: 499 },
-  { name: 'Holly Stool', variant: '', quantity: 1, price: 19.99 },
-]))
-check('the answer holds only the named keys', same(Object.keys(built.answer).sort(), ['currency', 'items', 'number', 'shipping', 'tax', 'value']))
-
-// GA parameters
-const ga = parsePurchaseAnswer(JSON.parse(JSON.stringify(built.answer))) as { ga: unknown }
-check('the answer parses back', ga !== null)
-check('ga parameters', same(ga.ga, {
+// Google Analytics' parameters, built from the same order
+check('ga parameters', same(built.ga, {
   transaction_id: '1042', value: 515, currency: 'USD', tax: 2.5, shipping: 15,
   items: [
     { item_name: 'Harper Shelf', item_variant: 'Walnut', quantity: 2, price: 499 },
     { item_name: 'Holly Stool', item_variant: '', quantity: 1, price: 19.99 },
   ],
 }))
-check('a not-yet answer parses to a state', same(parsePurchaseAnswer({ state: 'confirming' }), { state: 'confirming' }))
-check('junk parses to null', parsePurchaseAnswer({ x: 1 }) === null && parsePurchaseAnswer(null) === null && parsePurchaseAnswer('a') === null)
-check('a negative value in an answer is refused', parsePurchaseAnswer({ ...built.answer, value: -1 }) === null)
+check('ga for a string number', buildPurchase(order({ number: 'SQ-77' }))!.ga.transaction_id === 'SQ-77')
 
-// the mark is keyed by the number, never the token
-check('mark key from the number', purchaseMarkKey(1042) === 'squarage_purchase_sent_1042')
-check('mark key holds no token', !purchaseMarkKey('1042').includes(T))
+// one mark per channel, keyed by the number, never the token
+check('meta mark key', purchaseMarkKey(1042, 'meta') === 'squarage_purchase_sent_meta_1042')
+check('ga mark key', purchaseMarkKey('1042', 'ga') === 'squarage_purchase_sent_ga_1042')
+check('the two marks differ', purchaseMarkKey(1, 'meta') !== purchaseMarkKey(1, 'ga'))
+check('mark keys hold no token', !purchaseMarkKey('1042', 'ga').includes(T) && !purchaseMarkKey('1042', 'meta').includes(T))
+
+// the plan: each channel needs its consent and no mark of its own
+const all = { marketing: true, analytics: true }
+const planCases: [string, { marketing: boolean; analytics: boolean }, { meta: boolean; ga: boolean }, { meta: boolean; ga: boolean }][] = [
+  ['fresh visit, all consent', all, { meta: false, ga: false }, { meta: true, ga: true }],
+  ['both marks set: nothing', all, { meta: true, ga: true }, { meta: false, ga: false }],
+  ['Meta failed earlier (only GA marked): Meta retries, GA never repeats', all, { meta: false, ga: true }, { meta: true, ga: false }],
+  ['GA failed earlier (only Meta marked): GA retries, Meta never repeats', all, { meta: true, ga: false }, { meta: false, ga: true }],
+  ['marketing rejected: GA only', { marketing: false, analytics: true }, { meta: false, ga: false }, { meta: false, ga: true }],
+  ['analytics rejected: Meta only', { marketing: true, analytics: false }, { meta: false, ga: false }, { meta: true, ga: false }],
+  ['both rejected: nothing', { marketing: false, analytics: false }, { meta: false, ga: false }, { meta: false, ga: false }],
+  ['marketing rejected, GA marked: nothing', { marketing: false, analytics: true }, { meta: false, ga: true }, { meta: false, ga: false }],
+]
+for (const [name, consent, marks, want] of planCases) check(`plan: ${name}`, same(purchasePlan(consent, marks), want))
 
 // no token in the built event, for any input address
 const addresses = [
