@@ -76,9 +76,7 @@ const nextConfig = {
           },
           {
             key: 'Permissions-Policy',
-            // payment: the site itself and Stripe's frames (the checkout page's card fields, wallets and
-            // 3-D Secure). Everything else in this line is as it was; the site sends no CSP.
-            value: 'camera=(), microphone=(), geolocation=(), payment=(self "https://js.stripe.com" "https://*.js.stripe.com" "https://hooks.stripe.com")',
+            value: 'camera=(), microphone=(), geolocation=(), payment=()',
           },
           {
             key: 'Cross-Origin-Opener-Policy',
@@ -86,6 +84,17 @@ const nextConfig = {
           },
         ],
       },
+      // Admin mode only, and only where the card fields are: `payment` for the site and Stripe's frames.
+      // With the switch unset the header is exactly what it was. (The site sends no CSP.)
+      ...(process.env.NEXT_PUBLIC_CATALOG_SOURCE === 'admin'
+        ? [{
+            source: '/checkout/:path*',
+            headers: [{
+              key: 'Permissions-Policy',
+              value: 'camera=(), microphone=(), geolocation=(), payment=(self "https://js.stripe.com" "https://*.js.stripe.com" "https://hooks.stripe.com")',
+            }],
+          }]
+        : []),
       {
         source: '/fonts/:path*',
         headers: [
