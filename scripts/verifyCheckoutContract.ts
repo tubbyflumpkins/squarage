@@ -18,6 +18,7 @@ import {
 } from '../lib/checkout'
 import { isSameOrigin, readJsonBody } from '../lib/requestGuards'
 import { catalogSource } from '../lib/catalog'
+import * as admin from './fixtures/adminAnswers'
 
 let checks = 0
 let failures = 0
@@ -125,12 +126,6 @@ check('start: never throws', (() => { try { parseStartAnswer(200, { lines: 7 });
   check('status shipped with a shipment', shipped.kind === 'order' && shipped.order.shipments[0].carrier === 'UPS' && shipped.order.shipments[0].trackingUrl === 'https://track.example/1Z999')
   for (const state of ['delivered', 'refunded', 'cancelled']) check(`status ${state}`, parseStatusAnswer(200, { ...order, state }).kind === 'order')
   check('status pickup order has no shipTo', (() => { const r = parseStatusAnswer(200, { ...order, delivery: 'pickup', shipTo: null }); return r.kind === 'order' && r.order.shipTo === null })())
-  // Admin's real order line has no variantId (recorded from its live answer): it must still parse
-  check('status: order lines with no variantId parse (admin sends none)', (() => {
-    const lines = order.lines.map(({ variantId: _omit, ...rest }: { variantId?: string }) => rest)
-    const r = parseStatusAnswer(200, { ...order, lines })
-    return r.kind === 'order' && r.order.lines[0].variantId === null && r.order.lines[0].title === 'The Harper'
-  })())
   check('status local delivery', parseStatusAnswer(200, { ...order, delivery: 'local_delivery' }).kind === 'order')
   check('status: an unknown state is retry', parseStatusAnswer(200, { ...order, state: 'mystery' }).kind === 'retry')
   check('status 500 and 503 are retry', parseStatusAnswer(500, null).kind === 'retry' && parseStatusAnswer(503, { problem: 'retry' }).kind === 'retry')
@@ -188,6 +183,49 @@ async function bodies() {
   check('body: another content type is 415', !text.ok && text.status === 415)
   const bad = await readJsonBody(post('{nope'), 100)
   check('body: broken json is 400', !bad.ok && bad.status === 400)
+}
+
+// admin's own answers (scripts/fixtures/adminAnswers.ts: literals copied from admin's code and tests,
+// plus one recorded from the running admin), read by the site's parsers. A key admin never sends that a
+// parser requires, or a null it sends that a parser refuses, fails here.
+{
+  const orders: [string, unknown][] = [
+    ['paid', admin.ADMIN_ORDER_PAID], ['shipped', admin.ADMIN_ORDER_SHIPPED], ['pickup', admin.ADMIN_ORDER_PICKUP],
+    ['shipment with nulls', admin.ADMIN_ORDER_SHIPMENT_NULLS], ['recorded from the running admin (order #64)', JSON.parse(readFileSync(join(__dirname, 'fixtures/adminOrderRecorded.json'), 'utf8'))],
+  ]
+  for (const [name, body] of orders) {
+    const r = parseStatusAnswer(200, body)
+    check(`admin's ${name} order parses`, r.kind === 'order')
+    if (r.kind === 'order') {
+      const lines = (body as { lines: { title: string; lineCents: number }[] }).lines
+      check(`admin's ${name} order: lines, totals and state survive`, r.order.lines.length === lines.length && r.order.lines.every((l, i) => l.title === lines[i].title && l.lineCents === lines[i].lineCents && l.variantId === null) && r.order.totalCents === (body as { totalCents: number }).totalCents && r.order.state === (body as { state: string }).state)
+    }
+  }
+  const rec = JSON.parse(readFileSync(join(__dirname, 'fixtures/adminOrderRecorded.json'), 'utf8'))
+  check('the recorded order holds no email, name, street, token or secret', !/@|bearer|cs_|[A-Za-z0-9_-]{32}/i.test(JSON.stringify(rec).replace(/https?:\/\/[^"]*/g, '')) && Object.keys(rec).sort().join() === 'delivery,discountCents,lines,number,shipTo,shipments,shippingCents,state,subtotalCents,taxCents,totalCents')
+  const pickup = parseStatusAnswer(200, admin.ADMIN_ORDER_PICKUP)
+  check("admin's pickup order has no shipTo", pickup.kind === 'order' && pickup.order.shipTo === null)
+  check("admin's shipment with nulls reads as empty words", (() => { const r = parseStatusAnswer(200, admin.ADMIN_ORDER_SHIPMENT_NULLS); return r.kind === 'order' && r.order.shipments[0].carrier === '' && r.order.shipments[0].trackingUrl === null })())
+  for (const [name, body, kind] of [['open', admin.ADMIN_STATUS_OPEN, 'open'], ['confirming', admin.ADMIN_STATUS_CONFIRMING, 'confirming'], ['expired', admin.ADMIN_STATUS_EXPIRED, 'expired']] as const) {
+    check(`admin's ${name} answer`, parseStatusAnswer(200, body).kind === kind)
+  }
+  check("admin's JSON not_found is a 404 not_found", parseStatusAnswer(404, admin.ADMIN_NOT_FOUND).kind === 'not_found')
+
+  for (const [name, body] of [['first', admin.ADMIN_START_FIRST], ['pickup', admin.ADMIN_START_PICKUP], ['reload', admin.ADMIN_START_RELOAD]] as const) {
+    const r = parseStartAnswer(200, body)
+    check(`admin's ${name} start answer parses`, r.kind === 'ok')
+    if (r.kind === 'ok') check(`admin's ${name} start: lines keep their variantId and total`, r.data.lines[0].variantId === 'v-walnut' && r.data.lines[0].lineCents === 60_000 && r.data.changes.length === body.changes.length)
+  }
+  const reload = parseStartAnswer(200, admin.ADMIN_START_RELOAD)
+  check("admin's reload start carries the address and the offer", reload.kind === 'ok' && reload.data.shipTo?.address.city === 'Austin' && reload.data.options[0].id === 'shr_1' && reload.data.selectedId === 'shr_1')
+
+  const offers = parseShippingAnswer(200, admin.ADMIN_SHIPPING_OFFERS)
+  check("admin's shipping offers parse", offers.kind === 'offers' && offers.options.length === 1 && offers.selectedId === 'shr_1' && offers.totals.totalCents === 61_500)
+  const unselected = parseShippingAnswer(200, admin.ADMIN_SHIPPING_UNSELECTED)
+  check("admin's unselected shipping offers parse", unselected.kind === 'offers' && unselected.selectedId === null)
+  check("admin's no_rates parses", parseShippingAnswer(200, admin.ADMIN_SHIPPING_NO_RATES).kind === 'no_rates')
+  const replaced = parseShippingAnswer(200, admin.ADMIN_SHIPPING_NO_RATES_REPLACED)
+  check("admin's no_rates with a replaced secret parses", replaced.kind === 'no_rates' && replaced.clientSecret !== null)
 }
 
 // Shopify mode (the switch unset): every route answers 404 and every page sends the visitor away

@@ -1,0 +1,25 @@
+{
+  "state": "paid",
+  "number": 64,
+  "lines": [
+    {
+      "title": "The Shoe Rack",
+      "variantTitle": "Birch / Small",
+      "quantity": 1,
+      "unitCents": 35000,
+      "lineCents": 35000,
+      "imageSrc": "http://127.0.0.1:3100/api/store/photo/b92a4bab-bddf-4a5c-9efc-daa642459b6d"
+    }
+  ],
+  "subtotalCents": 35000,
+  "discountCents": 0,
+  "shippingCents": 1500,
+  "taxCents": 0,
+  "totalCents": 36500,
+  "delivery": "shipping",
+  "shipTo": {
+    "city": "Austin",
+    "state": "TX"
+  },
+  "shipments": []
+}

@@ -20,7 +20,17 @@ function check(name: string, ok: boolean, detail?: string) {
 const root = join(__dirname, '..')
 
 // Shopify mode: the old strings, byte for byte (literals copied from 5da5871)
-check('financing answer in Shopify mode', financingAnswer(false) === 'Yes. You can split payments at checkout through Shop Pay Installments or other listed providers.')
+// The FAQ's old answer is read from the file at 5da5871, not typed here: it appears twice there, and Shopify mode gives exactly it
+{
+  let faq: string | null = null
+  try {
+    faq = execFileSync('git', ['show', '5da5871:components/ProductFAQ.tsx'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {
+    // no history here
+  }
+  check('the FAQ at 5da5871 is readable (this check needs the repository history)', faq !== null)
+  if (faq !== null) check('financing answer in Shopify mode is the one at 5da5871, twice', faq.split(`answer: ${JSON.stringify(financingAnswer(false))}`).length === 3)
+}
 for (const f of ['privacy-policy.md', 'terms-conditions.md', 'return-policy.md', 'shipping-policy.md', 'warranty-policy.md']) {
   const text = readFileSync(join(root, 'public/policies', f), 'utf8')
   check(`${f} is unchanged in Shopify mode`, policyText(text, false) === text)
