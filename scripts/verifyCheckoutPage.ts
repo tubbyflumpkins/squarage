@@ -48,7 +48,7 @@ check('body: optional parts appear when typed', (() => { const b = shippingBody(
 check('key: the same address with other spacing is the same', addressKey(texas) === addressKey({ ...texas, city: ' Austin ', line1: '1  Test St', postal_code: '78701' }))
 check('key: another ZIP is another address', addressKey(texas) !== addressKey({ ...texas, postal_code: '78702' }))
 check('email: valid and not', emailValid('proof@example.test') && !emailValid('proof@') && !emailValid('') && !emailValid('a b@c.de'))
-check('form from a stored shipTo', same(formFromShipTo({ name: 'N', address: { line1: 'L', city: 'C', state: 'ca', postal_code: '90012' } }), { ...emptyAddress(), name: 'N', line1: 'L', city: 'C', state: 'CA', postal_code: '90012' }))
+check('form from a stored shipTo', same(formFromShipTo({ name: 'N', phone: undefined, address: { line1: 'L', line2: undefined, city: 'C', state: 'ca', postal_code: '90012' } }), { ...emptyAddress(), name: 'N', line1: 'L', city: 'C', state: 'CA', postal_code: '90012' }))
 check('admin field names map to the page', same(fieldsFromAdmin(['state', 'postal_code', 'line1']), ['state', 'postal_code', 'line1']) && same(fieldsFromAdmin(['address']), ['address']) && same(fieldsFromAdmin(['weird']), ['address']))
 
 // stored record
