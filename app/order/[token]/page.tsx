@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
+import { tokenPageReferrer } from '@/lib/analyticsAddress'
 import { catalogSource } from '@/lib/catalog'
 import { adminStatus } from '@/lib/checkoutServer'
 import OrderView from '@/components/checkout/OrderView'
@@ -15,7 +16,7 @@ export async function generateMetadata({ params }: { params: Promise<{ token: st
   return {
     title: 'Your Order',
     robots: { index: false, follow: false },
-    referrer: catalogSource() === 'admin' ? 'origin' : undefined,
+    referrer: tokenPageReferrer(),
     alternates: { canonical: `https://www.squarage.com/order/${token}` },
   }
 }

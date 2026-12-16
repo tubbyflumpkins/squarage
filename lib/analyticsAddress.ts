@@ -80,3 +80,24 @@ export function recordingBlocked(address: string, enabled: boolean = scrubbingEn
     return true
   }
 }
+
+/** The referrer policy token pages and the checkout ask for: `origin` in admin mode (never `same-origin`, which would hand the next page this address), nothing otherwise. */
+export function tokenPageReferrer(enabled: boolean = scrubbingEnabled()): 'origin' | undefined {
+  return enabled ? 'origin' : undefined
+}
+
+/**
+ * What Google Analytics is told about this page beyond its defaults: the scrubbed address on a
+ * token page, and the scrubbed referrer when there is one. Nothing at all with the switch unset.
+ */
+export function gaPageParams(href: string, referrer: string, enabled: boolean = scrubbingEnabled()): Record<string, string> {
+  if (!enabled) return {}
+  const out: Record<string, string> = {}
+  if (addressHoldsToken(href, true)) {
+    const safe = safeAnalyticsAddress(href, true)
+    out.page_location = safe
+    out.page_path = safe.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '')
+  }
+  if (referrer !== '') out.page_referrer = safeReferrer(referrer, true)
+  return out
+}

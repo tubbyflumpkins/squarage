@@ -6,6 +6,7 @@ import Footer from '@/components/Footer'
 import CartDrawer from '@/components/CartDrawer'
 import SimplePreloader from '@/components/SimplePreloader'
 import FullLoadExits from '@/components/FullLoadExits'
+import { catalogSource } from '@/lib/catalog'
 
 export default function LayoutWrapper({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
@@ -14,7 +15,7 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
   return (
     <>
       <SimplePreloader />
-      <FullLoadExits />
+      {catalogSource() === 'admin' && <FullLoadExits />}
       <Navigation />
       <CartDrawer />
       {children}

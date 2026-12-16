@@ -1,17 +1,17 @@
 'use client'
 
 import { useEffect } from 'react'
-import { addressHoldsToken } from '@/lib/analyticsAddress'
+import { recordingBlocked } from '@/lib/analyticsAddress'
 import { fullLoadTarget } from '@/lib/fullLoadExit'
 
 /**
- * Admin mode, token pages only: a same-site link click becomes a full page load (capture phase,
+ * Admin mode, on every page where recording is blocked (all of /checkout, /checkout/done, /order/…, and any token page): a same-site link click becomes a full page load (capture phase,
  * before Next's router sees it). See lib/fullLoadExit.ts and lib/analyticsAddress.ts.
  */
 export default function FullLoadExits() {
   useEffect(() => {
     const onClick = (event: MouseEvent) => {
-      if (!addressHoldsToken(window.location.href)) return // true only in admin mode, on a token page
+      if (!recordingBlocked(window.location.href)) return // true only in admin mode, on a checkout, order or token page
       const anchor = event.target instanceof Element ? event.target.closest('a') : null
       const href = fullLoadTarget({
         href: anchor ? anchor.href : null,

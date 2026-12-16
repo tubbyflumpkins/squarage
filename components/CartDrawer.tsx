@@ -4,6 +4,7 @@ import { useCart } from '@/context/CartContext'
 import CartItem from './CartItem'
 import CartSummary from './CartSummary'
 import { useRouter } from 'next/navigation'
+import { recordingBlocked } from '@/lib/analyticsAddress'
 
 export default function CartDrawer() {
   const { state, closeCart } = useCart()
@@ -55,7 +56,9 @@ export default function CartDrawer() {
                 <button
                   onClick={() => {
                     closeCart()
-                    router.push('/easter-egg-game')
+                    // On a checkout, order or token page (admin mode) every exit is a full page load
+                    if (recordingBlocked(window.location.href)) window.location.assign('/easter-egg-game')
+                    else router.push('/easter-egg-game')
                   }}
                   className="bg-squarage-orange font-bold font-neue-haas text-2xl py-4 px-8 text-white hover:bg-squarage-yellow hover:scale-105 transition-all duration-300 relative"
                 >

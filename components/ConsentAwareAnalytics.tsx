@@ -4,7 +4,7 @@ import Script from 'next/script'
 import { useEffect, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { useHasConsent } from '@/context/CookieConsentContext'
-import { addressHoldsToken, recordingBlocked, safeAnalyticsAddress, safeReferrer, scrubbingEnabled } from '@/lib/analyticsAddress'
+import { gaPageParams, recordingBlocked, scrubbingEnabled } from '@/lib/analyticsAddress'
 
 const GA_ID = 'G-ZCYJMQJLE1'
 const CLARITY_ID = 'sy4kv4wk64'
@@ -41,11 +41,9 @@ function ConsentAwareAnalyticsContent() {
   // and Clarity (which reads the address itself and has no way to be handed another) is never
   // loaded on any checkout or order page, token or not. Every way into and out of a token page is
   // a full page load (components/FullLoadExits.tsx), so no document holds a tool with a token.
-  const tokenPage = typeof window !== 'undefined' && addressHoldsToken(window.location.href)
   const noRecording = typeof window !== 'undefined' && recordingBlocked(window.location.href)
-  const referrer = typeof document !== 'undefined' && scrubbingEnabled() ? safeReferrer(document.referrer) : ''
-  const safeHref = typeof window !== 'undefined' ? safeAnalyticsAddress(window.location.href) : ''
-  const safePath = safeHref ? safeHref.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '') : ''
+  const gaExtras = typeof window !== 'undefined' ? gaPageParams(window.location.href, document.referrer) : {}
+  const gaExtraText = Object.entries(gaExtras).map(([k, v]) => `,\n              ${k}: ${JSON.stringify(v)}`).join('')
 
   // Initialize Google Consent Mode
   useEffect(() => {
@@ -95,7 +93,7 @@ function ConsentAwareAnalyticsContent() {
       document.head.appendChild(initScript)
       document.head.appendChild(script)
     }
-  }, [hasAnalyticsConsent, noRecording, pathname])
+  }, [hasAnalyticsConsent, noRecording, scrubbingEnabled() ? pathname : null])
 
   return (
     <>
@@ -115,10 +113,7 @@ function ConsentAwareAnalyticsContent() {
             gtag('js', new Date());
             gtag('config', '${GA_ID}', {
               anonymize_ip: true,
-              cookie_flags: 'SameSite=Lax;Secure'${tokenPage ? `,
-              page_location: ${JSON.stringify(safeHref)},
-              page_path: ${JSON.stringify(safePath)}` : ''}${referrer ? `,
-              page_referrer: ${JSON.stringify(referrer)}` : ''}
+              cookie_flags: 'SameSite=Lax;Secure'${gaExtraText}
             });
           `,
         }}

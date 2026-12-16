@@ -4,7 +4,7 @@
 // Usage: npx tsx scripts/verifyAnalyticsAddress.ts
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { addressHoldsToken as holds, recordingBlocked, safeAnalyticsAddress, safeReferrer } from '../lib/analyticsAddress'
+import { addressHoldsToken as holds, gaPageParams, recordingBlocked, safeAnalyticsAddress, safeReferrer, tokenPageReferrer } from '../lib/analyticsAddress'
 import { fullLoadTarget, type ClickFacts } from '../lib/fullLoadExit'
 
 // Every check below runs in admin mode unless it says otherwise: the functions take the switch as an argument
@@ -46,6 +46,7 @@ const cases: [string, string][] = [
 for (const [input, want] of cases) check(`${input.replace(T, '<token>')} -> ${want}`, safe(input) === want, safe(input))
 
 // addresses with no token come back exactly as given
+const same2 = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const same = ['/', '/products', '/products/the-harper?color=blue', '/checkout', '/checkout?foo=1', '/checkout/done', '/custom', '/custom/', '/collections/warped/designer', '/customer-service?doc=return-policy', `${H}/`, `${H}/products?x=1#a`, '/orders', '/ordering/x', '/customs/x', '/checkout-extra?link=1']
 for (const input of same) check(`unchanged: ${input}`, safe(input) === input, safe(input))
 
@@ -59,7 +60,6 @@ check('an unreadable address gives nothing that could hold a token', safe('http:
 const read = (f: string) => readFileSync(join(__dirname, '..', f), 'utf8')
 check('Meta relay: the browser sends the scrubbed address', /eventSourceUrl:\s*safeAnalyticsAddress\(window\.location\.href\)/.test(read('lib/metaPixel.ts')))
 check('Meta server: event_source_url is scrubbed in one place', /event_source_url:\s*safeAnalyticsAddress\(eventSourceUrl\)/.test(read('lib/metaCapi.ts')))
-check('Google Analytics uses the scrubber', /safeAnalyticsAddress/.test(read('components/ConsentAwareAnalytics.tsx')) && /addressHoldsToken/.test(read('components/ConsentAwareAnalytics.tsx')))
 check('the pixel stays off a token page', /addressHoldsToken/.test(read('lib/metaPixel.ts')) && /addressHoldsToken/.test(read('components/MetaPixel.tsx')))
 check('the pure files use no window or React', !/\bwindow\b|from 'react'/.test(read('lib/analyticsAddress.ts').replace(/\/\/.*$/gm, '')) && !/\bwindow\b|from 'react'/.test(read('lib/fullLoadExit.ts').replace(/\/\/.*$/gm, '')))
 
@@ -101,9 +101,22 @@ check('the pure files use no window or React', !/\bwindow\b|from 'react'/.test(r
 }
 
 // Metadata and wiring
-check('the three token pages ask for the origin only as a referrer, and only in admin mode', ['app/checkout/layout.tsx', 'app/order/[token]/page.tsx', 'app/custom/[token]/page.tsx'].every((f) => /referrer: catalogSource\(\) === 'admin' \? 'origin' : undefined/.test(read(f)) && !/same-origin/.test(read(f).replace(/\/\/.*$/gm, ''))))
-check('GA gets the scrubbed referrer, Clarity is gated by recordingBlocked', /page_referrer/.test(read('components/ConsentAwareAnalytics.tsx')) && /safeReferrer\(document\.referrer\)/.test(read('components/ConsentAwareAnalytics.tsx')) && /!noRecording/.test(read('components/ConsentAwareAnalytics.tsx')))
-check('the full-load exits are mounted for every page', /<FullLoadExits \/>/.test(read('components/LayoutWrapper.tsx')))
+// Behaviour: what the pages ask for and what GA is told
+check('referrer policy: origin in admin mode (never same-origin), nothing otherwise', tokenPageReferrer(true) === 'origin' && tokenPageReferrer(false) === undefined)
+check('the three pages take their referrer policy from it', ['app/checkout/layout.tsx', 'app/order/[token]/page.tsx', 'app/custom/[token]/page.tsx'].every((f) => /referrer: tokenPageReferrer\(\)/.test(read(f))))
+{
+  const g = (href: string, ref: string, on = true) => gaPageParams(href, ref, on)
+  check('GA: a token page gets the scrubbed location and path', same2(g(`${H}/order/${T}`, ''), { page_location: `${H}/order/[order]`, page_path: '/order/[order]' }) && same2(g(`${H}/checkout?link=${T}&option=2`, ''), { page_location: `${H}/checkout?link=[link]&option=2`, page_path: '/checkout?link=[link]&option=2' }))
+  check('GA: a token referrer is scrubbed, an ordinary one passes, none adds nothing', g(`${H}/products`, `${H}/checkout/done?t=${T}`).page_referrer === `${H}/checkout/done` && g(`${H}/products`, 'https://www.google.com/').page_referrer === 'https://www.google.com/' && same2(g(`${H}/products`, ''), {}))
+  check('GA: a token page reached from a token page has both scrubbed and no token anywhere', !JSON.stringify(g(`${H}/checkout/done?t=${T}`, `${H}/checkout?link=${T}`)).includes(T))
+  check('GA: with the switch unset nothing is added for any address or referrer', same2(g(`${H}/order/${T}`, `${H}/custom/${T}`, false), {}))
+  check('GA: a revert of the scrub would show: the params never carry the raw address', !JSON.stringify(g(`${H}/custom/${T}?option=1`, `${H}/order/${T}`)).includes(T))
+}
+check('Clarity is gated by recordingBlocked and the GA config by gaPageParams', /!noRecording/.test(read('components/ConsentAwareAnalytics.tsx')) && /gaPageParams\(window\.location\.href, document\.referrer\)/.test(read('components/ConsentAwareAnalytics.tsx')))
+check('the exits act wherever recording is blocked (plain /checkout too), not only on token pages', /recordingBlocked\(window\.location\.href\)/.test(read('components/FullLoadExits.tsx')) && !/addressHoldsToken\(window/.test(read('components/FullLoadExits.tsx')) && recordingBlocked('/checkout', true) && recordingBlocked('/checkout/', true) && !recordingBlocked('/products', true))
+check('the empty-cart drawer leaves a blocked page by a full load', /recordingBlocked\(window\.location\.href\)\) window\.location\.assign/.test(read('components/CartDrawer.tsx')))
+check('FullLoadExits is mounted only in admin mode', /catalogSource\(\) === 'admin' && <FullLoadExits \/>/.test(read('components/LayoutWrapper.tsx')))
+check('the Clarity effect depends on the path only in admin mode (unset: runs on consent changes only, as at ee08c5a)', /scrubbingEnabled\(\) \? pathname : null/.test(read('components/ConsentAwareAnalytics.tsx')))
 check('Permissions-Policy: payment() everywhere, payment for Stripe only on /checkout in admin mode', /payment=\(\)'/.test(read('next.config.js')) && /source: '\/checkout\/:path\*'/.test(read('next.config.js')) && /NEXT_PUBLIC_CATALOG_SOURCE === 'admin'/.test(read('next.config.js')))
 
 console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
