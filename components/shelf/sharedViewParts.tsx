@@ -1,8 +1,7 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
 import type { PayAction as PayTarget } from '@/lib/sharedDesign'
 import { trackMetaEvent } from '@/lib/metaPixel'
 
@@ -41,12 +40,20 @@ export function ViewerCaption() {
 
 /**
  * The button's work: one InitiateCheckout, then the customer goes where `target` says: Shopify's
- * checkout (a full page load) or this site's /checkout (a route push, same tab). `leaving` keeps
- * a second click from firing a second event. The event never carries the link's token.
+ * checkout or this site's /checkout, each a full page load in the same tab (a full load, so the
+ * analytics tools start /checkout?link=<token> fresh and are handed the scrubbed address; see
+ * lib/analyticsAddress.ts). `leaving` keeps a second click from firing a second event, and is
+ * reset when the page is shown again after Back (the back/forward cache keeps its state). The
+ * event never carries the link's token.
  */
 export function usePayNow(target: PayTarget, price: { amountCents: number; currency: string }, numItems = 1) {
   const [leaving, setLeaving] = useState(false)
-  const router = useRouter()
+  // Back from the checkout: a page restored from the back/forward cache still says "Opening checkout..."
+  useEffect(() => {
+    const onShow = (event: PageTransitionEvent) => { if (event.persisted) setLeaving(false) }
+    window.addEventListener('pageshow', onShow)
+    return () => window.removeEventListener('pageshow', onShow)
+  }, [])
   const payNow = () => {
     if (target.kind === 'none' || leaving) return
     setLeaving(true)
@@ -56,8 +63,7 @@ export function usePayNow(target: PayTarget, price: { amountCents: number; curre
       num_items: numItems,
       content_type: 'product',
     })
-    if (target.kind === 'site') router.push(target.href)
-    else window.location.href = target.href
+    window.location.assign(target.href)
   }
   return { leaving, payNow }
 }
