@@ -2,6 +2,7 @@
 
 import { useCart } from '@/context/CartContext'
 import { trackMetaEvent } from '@/lib/metaPixel'
+import { catalogSource } from '@/lib/catalog'
 
 export default function CartSummary() {
   const { state } = useCart()
@@ -38,7 +39,8 @@ export default function CartSummary() {
 
       // Hand off to Shopify checkout. Drop the stored id so a returning
       // customer starts a fresh cart instead of resuming a completed one.
-      localStorage.removeItem('shopify_checkout_id')
+      // (Admin mode: the cart stays until a paid order clears it; /checkout is next.)
+      if (catalogSource() !== 'admin') localStorage.removeItem('shopify_checkout_id')
       window.location.href = state.checkoutUrl
     }
   }
@@ -67,8 +69,8 @@ export default function CartSummary() {
         Checkout
       </button>
       
-      {/* Test Mode Notice */}
-      {process.env.NODE_ENV === 'development' && (
+      {/* Test Mode Notice (Shopify's test card; not for the admin-mode checkout) */}
+      {process.env.NODE_ENV === 'development' && catalogSource() !== 'admin' && (
         <div className="mt-4 p-3 bg-squarage-yellow bg-opacity-20 rounded">
           <p className="text-xs font-neue-haas text-white">
             <strong>Test Mode:</strong> Use card 4111 1111 1111 1111

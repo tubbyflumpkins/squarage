@@ -3,6 +3,8 @@
 import React, { createContext, useContext, useReducer, useEffect, ReactNode } from 'react'
 import { shopifyApi } from '@/lib/shopify'
 import { trackMetaEvent } from '@/lib/metaPixel'
+import { catalogSource } from '@/lib/catalog'
+import { AdminCartProvider } from '@/context/AdminCartProvider'
 
 // Cart types
 interface CartLineItem {
@@ -111,7 +113,7 @@ function cartReducer(state: CartState, action: CartAction): CartState {
 }
 
 // Cart context
-interface CartContextType {
+export interface CartContextType {
   state: CartState
   addToCart: (variantId: string, quantity?: number) => Promise<void>
   updateCartItem: (lineItemId: string, quantity: number) => Promise<void>
@@ -122,14 +124,22 @@ interface CartContextType {
   closeCart: () => void
 }
 
-const CartContext = createContext<CartContextType | undefined>(undefined)
+export const CartContext = createContext<CartContextType | undefined>(undefined)
 
 // Cart provider
 interface CartProviderProps {
   children: ReactNode
 }
 
+// The switch: with NEXT_PUBLIC_CATALOG_SOURCE=admin the cart lives in the browser
+// (AdminCartProvider) and never calls Shopify; otherwise it is the Shopify cart below, as it
+// has always been. The variable is inlined at build, so server and browser pick the same one.
 export function CartProvider({ children }: CartProviderProps) {
+  if (catalogSource() === 'admin') return <AdminCartProvider>{children}</AdminCartProvider>
+  return <ShopifyCartProvider>{children}</ShopifyCartProvider>
+}
+
+function ShopifyCartProvider({ children }: CartProviderProps) {
   const [state, dispatch] = useReducer(cartReducer, initialState)
 
   // Initialize checkout on mount
