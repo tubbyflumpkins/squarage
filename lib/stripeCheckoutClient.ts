@@ -44,8 +44,8 @@ export function stripeFor(publishableKey: string): Promise<Stripe | null> {
 }
 
 // The site's own look: cream and white, the green, Neue Haas, 12px corners, thin gray lines.
-// (Fonts: Stripe takes a file only from an https:// or data: address, and the frame fetches it
-// across origins, so the face is offered only on an https page; elsewhere the frame falls back.)
+// The card fields use the font stack below: Stripe's frame is another origin and /fonts is not
+// served with CORS headers, so the site's own face would not load there. No `fonts` are offered.
 function appearance(): Appearance {
   return {
     theme: 'flat',
@@ -66,11 +66,6 @@ function appearance(): Appearance {
   }
 }
 
-function fonts() {
-  if (typeof window === 'undefined' || window.location.protocol !== 'https:') return []
-  return [{ family: 'neue-haas-grotesk', src: `url(${window.location.origin}/fonts/neue-haas-grotesk-display-pro-cufonfonts/NeueHaasDisplayRoman.woff2)`, weight: '400' }]
-}
-
 /**
  * The one checkout object for this client secret: the existing one, or a new one made now.
  * `email` seeds the new object only (after a reload or a new secret the SDK starts with none);
@@ -81,7 +76,7 @@ export function checkoutEntry(stripe: Stripe, clientSecret: string, email: strin
   if (existing) return existing
   const checkout = stripe.initCheckoutElementsSdk({
     clientSecret,
-    elementsOptions: { appearance: appearance(), fonts: fonts() },
+    elementsOptions: { appearance: appearance() },
     ...(email ? { defaultValues: { email } } : {}),
   })
   const entry: CheckoutEntry = { checkout, loaded: checkout.loadActions(), session: null, listeners: new Set() }
@@ -120,5 +115,5 @@ export function dropEntry(clientSecret: string): void {
   }
 }
 
-/** For the checks: how many objects are held. */
-export const heldEntries = () => entries.size
+/** Whether an object is already held for this secret (a Back navigation remounts the page onto it). */
+export const hasEntry = (clientSecret: string) => entries.has(clientSecret)

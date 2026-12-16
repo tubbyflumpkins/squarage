@@ -19,6 +19,8 @@ import {
 export const CHECKOUT_STORAGE_KEY = 'squarage_checkout_v1'
 /** sessionStorage: the done page leaves one line for /checkout to show once (the payment did not finish). */
 export const CHECKOUT_NOTICE_KEY = 'squarage_checkout_notice'
+/** sessionStorage: InitiateCheckout fired for this checkout (cleared when the order is paid or the cart is emptied). */
+export const INITIATED_KEY = 'squarage_checkout_initiated'
 export const OPEN_NOTICE = 'That payment did not finish. Your cart is still here.'
 
 // --- what the browser stores: the checkout id, the email, when the checkout ends -----------------
@@ -225,7 +227,8 @@ export function pageReducer(state: PageState, event: PageEvent): PageState {
       }
       if (result.kind === 'closed') return { ...state, phase: 'closed', closedToken: result.statusToken }
       if (result.kind === 'empty') return { ...state, phase: 'empty', start: null, clientSecret: null }
-      return { ...state, phase: 'unavailable' }
+      // Mid-page (an order is showing) a failed call keeps the page; only a first load gives up
+      return state.start ? state : { ...state, phase: 'unavailable' }
     }
     case 'working':
       return { ...state, shipping: 'working', refused: [] }

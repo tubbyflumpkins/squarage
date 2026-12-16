@@ -24,6 +24,11 @@ import type { Delivery, ShippingResult, StartResult } from '@/lib/checkout'
 import {
   ADDRESS_REFUSED,
   CHECKOUT_NOTICE_KEY,
+  DELIVERY_FAILED,
+  INITIATED_KEY,
+  cartDiffers,
+  offersStale as pricedForOtherAddress,
+  payGate,
   CHECKOUT_STORAGE_KEY,
   OPEN_NOTICE,
   FIELD_MESSAGES,
@@ -37,6 +42,7 @@ import {
   formFromShipTo,
   initialState,
   inactiveMessage,
+  SHOP_UNREACHABLE,
   pageReducer,
   parseStoredCheckout,
   payView,
@@ -48,7 +54,7 @@ import {
   type FieldKey,
 } from '@/lib/checkoutPage'
 import { getStatus, postShipping, postStart, type StartRequest } from '@/lib/checkoutClient'
-import { checkoutEntry, dropEntry, mountPayment, stripeFor, type CheckoutEntry } from '@/lib/stripeCheckoutClient'
+import { checkoutEntry, dropEntry, hasEntry, mountPayment, stripeFor, type CheckoutEntry } from '@/lib/stripeCheckoutClient'
 import { secureCheckoutLabel } from '@/lib/catalog'
 import { Segmented } from '@/components/shelf/designer/controls'
 import { StateSelect, Step, TextField, focusRing } from './fields'
@@ -58,13 +64,14 @@ const DEBOUNCE_MS = 600
 /** A start call after a lost session may repeat this many times before the page gives up and says so. */
 const MAX_RESTARTS = 2
 
-// InitiateCheckout fires once per page load, when the customer arrives with something to buy.
+// InitiateCheckout fires once per checkout (a sessionStorage mark), when the customer arrives with something to buy.
 let arrivalTracked = false
+const SHIPPING_RETRY_DELAYS = [3000, 8000]
 
 type Actions = StripeCheckoutLoadActionsSuccess
 
 export default function CheckoutPage() {
-  const { removeFromCart, updateCartItem, clearCart } = useCart()
+  const { state: cartState, removeFromCart, updateCartItem } = useCart()
   const [ps, dispatch] = useReducer(pageReducer, undefined, () => initialState('ship'))
   const [form, setForm] = useState<AddressForm>(emptyAddress())
   const [email, setEmail] = useState('')
@@ -94,7 +101,9 @@ export default function CheckoutPage() {
   const addressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const restarts = useRef(0)
   const payingRef = useRef(false)
-  const contactSentRef = useRef('')
+  const syncing = useRef(false)
+  const lastSyncSig = useRef('')
+  const shippingRetries = useRef(0)
   const fieldRefs = useRef<Partial<Record<FieldKey, HTMLElement | null>>>({})
   const setField = (key: FieldKey) => (el: HTMLElement | null) => { fieldRefs.current[key] = el }
   psRef.current = ps
@@ -116,6 +125,7 @@ export default function CheckoutPage() {
     checkoutIdRef.current = null
     expiresAtRef.current = null
     try {
+      window.sessionStorage.removeItem(INITIATED_KEY)
       window.localStorage.removeItem(CHECKOUT_STORAGE_KEY)
     } catch {
       // nothing to forget
@@ -161,15 +171,16 @@ export default function CheckoutPage() {
   const titlesBefore = useRef(new Map<string, string>())
 
   /** What a start answer does: the page's state, the browser's cart, the stored id, the Stripe object's fate. */
-  const applyStart = useCallback((result: StartResult) => {
+  const applyStart = useCallback((result: StartResult): boolean => {
     const before = psRef.current.clientSecret
     dispatch({ type: 'start', result, titleOf: (id) => (id ? titlesBefore.current.get(id) ?? null : null) })
     if (result.kind === 'empty') forgetCheckout()
     if (result.kind === 'closed' && result.statusToken) {
-      window.location.assign(`/checkout/done?t=${encodeURIComponent(result.statusToken)}`)
-      return
+      window.location.replace(`/checkout/done?t=${encodeURIComponent(result.statusToken)}`)
+      return false
     }
-    if (result.kind !== 'ok') return
+    if (result.kind !== 'ok') return false
+    restarts.current = 0
     const d = result.data
     checkoutIdRef.current = d.checkoutId
     expiresAtRef.current = d.expiresAt
@@ -203,8 +214,11 @@ export default function CheckoutPage() {
     }
     for (const line of d.lines) if (line.variantId) titlesBefore.current.set(line.variantId, line.title)
 
-    if (!arrivalTracked && d.lines.length > 0) {
+    let marked = false
+    try { marked = window.sessionStorage.getItem(INITIATED_KEY) === '1' } catch { /* no mark: fire once per page load */ }
+    if (!arrivalTracked && !marked && d.lines.length > 0) {
       arrivalTracked = true
+      try { window.sessionStorage.setItem(INITIATED_KEY, '1') } catch { /* the module flag still holds for this load */ }
       trackMetaEvent('InitiateCheckout', {
         value: d.subtotalCents / 100,
         currency: 'USD',
@@ -214,6 +228,7 @@ export default function CheckoutPage() {
         contents: d.lines.flatMap((l) => (l.variantId ? [{ id: l.variantId, quantity: l.quantity, item_price: l.unitCents / 100 }] : [])),
       })
     }
+    return true
   }, [forgetCheckout, persist, removeFromCart, updateCartItem])
 
   // First load
@@ -228,7 +243,9 @@ export default function CheckoutPage() {
       } catch {
         // the notice is a courtesy
       }
-      const stored = parseStoredCheckout(window.localStorage.getItem(CHECKOUT_STORAGE_KEY), Date.now())
+      let raw: string | null = null
+      try { raw = window.localStorage.getItem(CHECKOUT_STORAGE_KEY) } catch { /* storage blocked */ }
+      const stored = parseStoredCheckout(raw, Date.now())
       checkoutIdRef.current = stored.checkoutId
       expiresAtRef.current = stored.expiresAt
       if (stored.email) { emailRef.current = stored.email; setEmail(stored.email) }
@@ -264,7 +281,7 @@ export default function CheckoutPage() {
     if (token) {
       const status = await getStatus(token)
       if (status.kind === 'order' || status.kind === 'confirming') {
-        window.location.assign(`/checkout/done?t=${encodeURIComponent(token)}`)
+        window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
         return
       }
     }
@@ -293,6 +310,7 @@ export default function CheckoutPage() {
       const stripe = await stripeFor(publishableKey)
       if (!stripe || cancelled) return
       const seed = isEmail(emailRef.current.trim()) ? emailRef.current.trim() : null
+      const existed = hasEntry(secret)
       entry = checkoutEntry(stripe, secret, seed)
       entryRef.current = entry
       entry.listeners.add(onChange)
@@ -304,6 +322,12 @@ export default function CheckoutPage() {
         return
       }
       actionsRef.current = loaded.actions
+      if (existed) {
+        // A kept object (Back by client navigation) may be older than the session: one no-op server
+        // update through Stripe's wrapper makes the SDK read the session again before Pay can show.
+        try { await loaded.actions.runServerUpdate(async () => null) } catch { /* the next update repairs it */ }
+        if (cancelled) return
+      }
       const current = loaded.actions.getSession()
       setSession(current)
       if (seed && current.email === seed) setEmailSynced(seed)
@@ -323,13 +347,19 @@ export default function CheckoutPage() {
     if (!actions) return { value: await call(), stale: false }
     let value: T | undefined
     let ran = false
-    const outcome = await actions.runServerUpdate(async () => {
-      value = await call()
-      ran = true
-      return null
-    })
+    let stale = false
+    try {
+      const outcome = await actions.runServerUpdate(async () => {
+        value = await call()
+        ran = true
+        return null
+      })
+      stale = outcome.type === 'error' && inactiveMessage(outcome.error.message)
+    } catch (error) {
+      console.error('[checkout] a server update was refused', error instanceof Error ? error.name : 'unknown')
+    }
     if (!ran) value = await call() // the SDK did not run our function (it refused): ask directly
-    return { value: value as T, stale: outcome.type === 'error' && inactiveMessage(outcome.error.message) }
+    return { value: value as T, stale }
   }
 
   const postAddress = useCallback(async (force = false) => {
@@ -361,6 +391,13 @@ export default function CheckoutPage() {
       const result = got.result
       const act = afterShipping(result)
       const before = psRef.current.clientSecret
+      if (act.do === 'retry' && shippingRetries.current < SHIPPING_RETRY_DELAYS.length) {
+        // A failure is retried twice on its own, with a pause; the page keeps saying it is looking
+        const wait = SHIPPING_RETRY_DELAYS[shippingRetries.current++]
+        setTimeout(() => void postAddress(true), wait)
+        return
+      }
+      if (act.do !== 'retry') shippingRetries.current = 0
       dispatch({ type: 'shipping', result })
       if (result.kind === 'offers' || result.kind === 'no_rates' || result.kind === 'address') {
         postedKeyRef.current = key
@@ -377,10 +414,17 @@ export default function CheckoutPage() {
         return
       }
       if (act.do === 'restart' || stale) {
+        // The session can no longer be updated: start again (same checkout id). A new client secret
+        // means a new object; the effect below posts the address on it, inside the wrapper, once it
+        // is ready. Nothing is posted here on a session that has no object yet.
         const again = await postStart(await buildStart(psRef.current.delivery))
-        applyStart(again)
-        if (again.kind === 'ok') { postedKeyRef.current = null; setPostedKey(null); force = true; continue }
-        return
+        const ok = applyStart(again)
+        postedKeyRef.current = null
+        setPostedKey(null)
+        if (!ok) { dispatch({ type: 'shipping', result: { kind: 'retry' } }); return }
+        if (secretChanged(before, again.kind === 'ok' ? again.data.clientSecret : null)) return
+        force = true // the same session came back: post the address on it again
+        continue
       }
       if (act.do === 'closed') { await recover(); return }
       if (act.do === 'startAgain') { applyStart(await postStart(await buildStart(psRef.current.delivery))); return }
@@ -417,7 +461,7 @@ export default function CheckoutPage() {
   const addressChanged = (next: AddressForm) => {
     formRef.current = next
     setForm(next)
-    dispatch({ type: 'addressEdited' })
+    shippingRetries.current = 0
     if (addressTimer.current) clearTimeout(addressTimer.current)
     addressTimer.current = null
     if (addressComplete(next) && addressKey(next) !== postedKeyRef.current) {
@@ -439,12 +483,14 @@ export default function CheckoutPage() {
   // --- delivery or pickup: the start call again, with the same checkout id ---
   const changeDelivery = async (next: Delivery) => {
     if (next === psRef.current.delivery || busy) return
+    // A pending address post belongs to the delivery being left
+    if (addressTimer.current) { clearTimeout(addressTimer.current); addressTimer.current = null }
     setBusy(true)
     setPayError(null)
     try {
       const request = await buildStart(next)
       const done = await throughSession(() => postStart(request))
-      applyStart(done.value)
+      if (!applyStart(done.value) && done.value.kind === 'retry') setPayError(SHOP_UNREACHABLE)
       postedKeyRef.current = null
       setPostedKey(null)
     } finally {
@@ -463,7 +509,7 @@ export default function CheckoutPage() {
   }
 
   // --- Pay ---
-  const offersStale = delivery === 'ship' && addressComplete(form) && postedKey !== addressKey(form)
+  const offersStale = delivery === 'ship' && pricedForOtherAddress(form, postedKey)
   const contactProblems: FieldKey[] = [
     ...(emailOk ? [] : (['email'] as FieldKey[])),
     ...addressProblems(form).filter((k) => k === 'name' || k === 'phone'),
@@ -502,20 +548,21 @@ export default function CheckoutPage() {
     payingRef.current = true
     setPaying(true)
     setPayError(null)
+    let leaving = false
     try {
-      if (delivery === 'pickup') {
-        // A pickup has no address call: the name and phone reach admin through the start call
-        const request = await buildStart('pickup')
-        const sent = JSON.stringify(request.contact)
-        if (sent !== contactSentRef.current) {
-          const done = await throughSession(() => postStart(request))
-          if (done.value.kind === 'ok') contactSentRef.current = sent
-          if (done.value.kind === 'ok' && secretChanged(psRef.current.clientSecret, done.value.data.clientSecret)) {
-            applyStart(done.value)
-            setPayError('We updated your checkout. Check the details and pay again.')
-            return
-          }
-        }
+      // First the start call, through the wrapper: the name and phone reach admin (a pickup has no
+      // address call) and the order is priced again from the catalog as it is now. Pay confirms only
+      // an order the customer has already seen: anything else is shown, and Pay is pressed again.
+      const request = await buildStart(delivery)
+      const done = await throughSession(() => postStart(request))
+      const shown = psRef.current.start
+      const gate = payGate(shown ? { lines: shown.lines, subtotalCents: shown.subtotalCents } : null, done.value, psRef.current.clientSecret)
+      if (gate.do === 'closed') { applyStart(done.value); leaving = !!gate.statusToken; if (!gate.statusToken) setPayError('This checkout is already paid.'); return }
+      if (gate.do === 'empty') { applyStart(done.value); return }
+      if (gate.do === 'stop') {
+        if (gate.apply) applyStart(done.value)
+        setPayError(gate.message)
+        return
       }
       let result
       try {
@@ -531,13 +578,54 @@ export default function CheckoutPage() {
         setPayError(result.error.message || 'The payment did not go through. Try again or use another card.')
         return
       }
-      // Paid, or being confirmed: the done page asks admin (the address says nothing)
-      window.location.assign(`/checkout/done?t=${encodeURIComponent(token)}`)
+      // Paid, or being confirmed: the done page asks admin (the address says nothing). Pay stays off while the page leaves.
+      leaving = true
+      window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
     } finally {
-      payingRef.current = false
-      setPaying(false)
+      payingRef.current = leaving
+      if (!leaving) setPaying(false)
     }
   }
+
+  // A decline's words go when the customer fixes the card (Stripe turns canConfirm back on)
+  useEffect(() => {
+    if (session?.canConfirm && !paying) setPayError((e) => (e && !e.startsWith('Your order') && !e.startsWith('We updated') ? null : e))
+  }, [session?.canConfirm, paying])
+
+  // --- the cart changed while the page is open (the drawer, another tab, a return to this tab) ---
+  const syncCart = useCallback(async () => {
+    const current = psRef.current
+    if (!current.start || current.phase !== 'ready' || syncing.current || payingRef.current) return
+    const stored = storedLines()
+    if (!cartDiffers(stored, current.start.lines)) return
+    const sig = JSON.stringify(stored)
+    if (sig === lastSyncSig.current) return
+    lastSyncSig.current = sig
+    syncing.current = true
+    setBusy(true)
+    try {
+      const request = await buildStart(current.delivery)
+      const done = await throughSession(() => postStart(request))
+      if (!applyStart(done.value) && done.value.kind === 'retry') setPayError(SHOP_UNREACHABLE)
+    } finally {
+      syncing.current = false
+      setBusy(false)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [applyStart, buildStart])
+  useEffect(() => { void syncCart() }, [cartState.lineItems, syncCart])
+  useEffect(() => {
+    const onChange = () => void syncCart()
+    const onStorage = (event: StorageEvent) => { if (event.key === CART_STORAGE_KEY || event.key === null) onChange() }
+    window.addEventListener('storage', onStorage)
+    window.addEventListener('focus', onChange)
+    document.addEventListener('visibilitychange', onChange)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener('focus', onChange)
+      document.removeEventListener('visibilitychange', onChange)
+    }
+  }, [syncCart])
 
   // --- what shows ---
   const fieldError = (key: FieldKey, problems: FieldKey[]): string | null => {
@@ -650,9 +738,14 @@ export default function CheckoutPage() {
             </Step>
           )}
 
-          {delivery === 'ship' && (ps.shipping === 'working' || showChoice) && (
+          {delivery === 'ship' && (ps.shipping === 'working' || ps.shipping === 'failed' || showChoice) && (
             <Step title="Delivery choice" id="step-choice">
-              {ps.shipping === 'working' || offersStale ? (
+              {ps.shipping === 'failed' ? (
+                <div role="alert">
+                  <p className="font-neue-haas text-base text-squarage-black">{DELIVERY_FAILED}</p>
+                  <button type="button" onClick={() => { shippingRetries.current = 0; void postAddress(true) }} className={`mt-3 rounded-full border border-gray-300 bg-white px-5 py-2 font-neue-haas text-base font-medium text-squarage-black hover:border-gray-400 ${focusRing}`}>Try again</button>
+                </div>
+              ) : ps.shipping === 'working' || offersStale ? (
                 <p aria-live="polite" className="font-neue-haas text-base text-squarage-black/70">Finding delivery options...</p>
               ) : (
                 <DeliveryChoice offers={ps.offers} chosenId={chosenId} onPick={(id) => void pick(id)} error={pickError} />
