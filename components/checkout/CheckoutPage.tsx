@@ -212,6 +212,14 @@ export default function CheckoutPage() {
       formRef.current = filled
       setForm(filled)
     }
+    // Offers that came with the answer were priced for the address admin stored: they belong to it
+    if (d.shipTo && d.options.length > 0) {
+      const priced = formFromShipTo(d.shipTo, emptyAddress())
+      if (addressComplete(priced)) {
+        postedKeyRef.current = addressKey(priced)
+        setPostedKey(postedKeyRef.current)
+      }
+    }
     for (const line of d.lines) if (line.variantId) titlesBefore.current.set(line.variantId, line.title)
 
     let marked = false
