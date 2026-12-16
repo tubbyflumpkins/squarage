@@ -34,6 +34,8 @@ export async function generateMetadata({ params }: SharedDesignPageProps): Promi
     title,
     description,
     robots: { index: false, follow: false },
+    // The token is in the address: no referrer to other sites
+    referrer: 'same-origin',
     // app/custom/layout.tsx canonicalises to /custom, which this page is not
     alternates: { canonical: `https://www.squarage.com/custom/${token}` },
     openGraph: { title, description, images: ['/images/og/home.jpg'] },

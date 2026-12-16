@@ -31,6 +31,9 @@ const cases: [string, string][] = [
   [`/order/${T}`, '/order/[order]'],
   [`/order/${T}/`, '/order/[order]'],
   [`/order/${T}?x=1#top`, '/order/[order]'],
+  [`/custom/${T}`, '/custom/[link]'],
+  [`/custom/${T}?option=3`, '/custom/[link]'],
+  [`${H}/custom/${T}?option=3`, `${H}/custom/[link]`],
   [`${H}/checkout/done?t=${T}`, `${H}/checkout/done`],
   [`${H}/order/${T}`, `${H}/order/[order]`],
   [`http://127.0.0.1:3000/checkout?link=${T}&option=1`, 'http://127.0.0.1:3000/checkout?link=[link]&option=1'],
@@ -43,6 +46,7 @@ for (const input of same) check(`unchanged: ${input}`, safe(input) === input, sa
 
 check('no token survives any scrubbed address', cases.every(([input]) => !safe(input).includes(T)))
 check('a scrubbed address is stable', cases.every(([input]) => safe(safe(input)) === safe(input)))
+check('addressHoldsToken: a token page', addressHoldsToken(`/order/${T}`) && addressHoldsToken(`/checkout/done?t=${T}`) && addressHoldsToken(`/custom/${T}`) && addressHoldsToken(`/checkout?link=${T}`))
 check('addressHoldsToken: an ordinary page', !addressHoldsToken('/products') && !addressHoldsToken('/checkout') && !addressHoldsToken('/checkout/done'))
 check('an unreadable address gives nothing that could hold a token', safe('http://[bad') === '/')
 

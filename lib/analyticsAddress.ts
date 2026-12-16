@@ -8,6 +8,7 @@
 //   /checkout?link=<token>&option=<n>  ->  /checkout?link=[link]&option=<n>
 //   /checkout/done?t=<token>           ->  /checkout/done
 //   /order/<token>                     ->  /order/[order]
+//   /custom/<token> (and ?option=)     ->  /custom/[link]
 //
 // Every other address comes back exactly as it was given. A full address keeps its origin; a path
 // stays a path.
@@ -26,6 +27,7 @@ function scrubbed(pathname: string, search: URLSearchParams): string | null {
   }
   if (path === '/checkout/done') return search.size === 0 ? null : '/checkout/done'
   if (/^\/order\/[^/]+/.test(path)) return `/order/${ORDER_PLACEHOLDER}`
+  if (/^\/custom\/[^/]+/.test(path)) return `/custom/${LINK_PLACEHOLDER}`
   return null
 }
 
