@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { ChevronDownIcon } from '@heroicons/react/24/outline'
+import { financingAnswer } from '@/lib/storeWording'
 
 interface FAQItem {
   question: string
@@ -46,7 +47,7 @@ export default function ProductFAQ({ productType = 'tiled' }: ProductFAQProps) {
     },
     {
       question: "Do you offer financing?",
-      answer: "Yes. You can split payments at checkout through Shop Pay Installments or other listed providers."
+      answer: financingAnswer()
     }
   ] : productType === 'tiled' ? [
     {
@@ -79,7 +80,7 @@ export default function ProductFAQ({ productType = 'tiled' }: ProductFAQProps) {
     },
     {
       question: "Do you offer financing?",
-      answer: "Yes. You can split payments at checkout through Shop Pay Installments or other listed providers."
+      answer: financingAnswer()
     }
   ] : [
     {

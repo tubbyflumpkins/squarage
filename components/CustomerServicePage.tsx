@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { ChevronDownIcon } from '@heroicons/react/24/outline'
 import { policyDocuments, markdownToHtml, PolicyDocument } from '@/lib/policies'
+import { policyText } from '@/lib/storeWording'
 
 interface LoadedDocument extends PolicyDocument {
   content: string
@@ -26,7 +27,7 @@ export default function CustomerServicePage() {
         try {
           const response = await fetch(`/policies/${doc.filename}`)
           if (response.ok) {
-            const markdown = await response.text()
+            const markdown = policyText(await response.text())
             const htmlContent = markdownToHtml(markdown)
             loadedDocs.push({
               ...doc,
