@@ -32,6 +32,13 @@ export function secureCheckoutLabel(): string {
   return catalogSource() === 'admin' ? 'Secure checkout' : 'Secure checkout powered by Shopify'
 }
 
+/** The grids' empty-state line. Shopify mode keeps today's words, which name Shopify. */
+export function emptyProductsMessage(): string {
+  return catalogSource() === 'admin'
+    ? 'Products are on their way. Check back soon.'
+    : "Products coming soon! We're currently setting up our Shopify integration."
+}
+
 /**
  * Whether there is a catalog to read. For Shopify this is the exact check the callers made
  * inline before (both public Shopify variables set).

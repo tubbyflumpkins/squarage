@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { catalogApi, isCatalogConfigured, type CatalogProduct as Product } from '@/lib/catalog'
+import { catalogApi, isCatalogConfigured, type CatalogProduct as Product, emptyProductsMessage } from '@/lib/catalog'
 import ProductGrid from '@/components/ProductGrid'
 import MobileCollectionPreloader from '@/components/MobileCollectionPreloader'
 import CustomDesignCard from '@/components/ui/CustomDesignCard'
@@ -97,7 +97,7 @@ export default function WarpedProductsSection() {
         <ProductGrid
           products={products}
           loading={loading}
-          emptyMessage="Products coming soon! We&apos;re currently setting up our Shopify integration."
+          emptyMessage={emptyProductsMessage()}
           selectedFinish={selectedFinish}
         >
           <CustomDesignCard finish={selectedFinish as 'Walnut' | 'Oak' | 'Birch'} />
