@@ -2,7 +2,7 @@
 
 import dynamic from 'next/dynamic'
 import { useBoomerangRotation } from '@/hooks/useBoomerangRotation'
-import { formatMoney, invoiceSubtotalCents, lineTotalCents, type SharedDesign, type SharedInvoiceOption, type SharedSheet } from '@/lib/sharedDesign'
+import { formatMoney, invoiceSubtotalCents, payAction, lineTotalCents, type SharedDesign, type SharedInvoiceOption, type SharedSheet } from '@/lib/sharedDesign'
 import { Divider, MobilePayBar, PayAction, SectionLabel, SpecRow, usePayNow, ViewerCaption } from './sharedViewParts'
 
 const RenderedSheetView = dynamic(
@@ -52,7 +52,8 @@ export default function SharedInvoiceView({ share, option }: { share: SharedDesi
   const { design, price, shipping } = option
   const { items, sheet } = design
   const subtotal = invoiceSubtotalCents(items)
-  const { leaving, payNow } = usePayNow(option.checkoutUrl, price, items.reduce((n, item) => n + item.quantity, 0))
+  const target = payAction(share, option)
+  const { leaving, payNow } = usePayNow(target, price, items.reduce((n, item) => n + item.quantity, 0))
 
   const title = `${design.title} prepared for ${share.customerName}`
 
@@ -68,7 +69,9 @@ export default function SharedInvoiceView({ share, option }: { share: SharedDesi
 
   const notes = (
     <p className="text-[16px] leading-relaxed tracking-[0.01em] text-squarage-black/80 whitespace-pre-line break-words">
-      {share.notes || 'Pay Now opens a secure checkout. Sales tax is added there.'}
+      {share.notes || (share.checkout === 'site'
+        ? 'Pay Now opens a secure checkout. Sales tax is added at checkout.'
+        : 'Pay Now opens a secure checkout. Sales tax is added there.')}
     </p>
   )
 
@@ -104,7 +107,7 @@ export default function SharedInvoiceView({ share, option }: { share: SharedDesi
   const action = (size: 'desktop' | 'mobile') => (
     <PayAction
       paid={share.status === 'paid'}
-      checkoutUrl={option.checkoutUrl}
+      target={target}
       leaving={leaving}
       onPay={payNow}
       label="Pay Now"

@@ -2,11 +2,13 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import type { PayAction as PayTarget } from '@/lib/sharedDesign'
 import { trackMetaEvent } from '@/lib/metaPixel'
 
 // The pieces the two kinds of customer link page share: a shelf link (SharedDesignView) and an
 // invoice link (SharedInvoiceView) use the Shelf Builder's grid, the same section headings and
-// rows, and the same pay box with Shopify's checkout behind its button.
+// rows, and the same pay box with a checkout (Shopify's, or this site's) behind its button.
 
 export function SectionLabel({ children }: { children: React.ReactNode }) {
   return (
@@ -38,13 +40,15 @@ export function ViewerCaption() {
 }
 
 /**
- * The button's work: one InitiateCheckout, then the customer goes to the option's Shopify
- * checkout. `leaving` keeps a second click from firing a second event.
+ * The button's work: one InitiateCheckout, then the customer goes where `target` says: Shopify's
+ * checkout (a full page load) or this site's /checkout (a route push, same tab). `leaving` keeps
+ * a second click from firing a second event. The event never carries the link's token.
  */
-export function usePayNow(checkoutUrl: string | null, price: { amountCents: number; currency: string }, numItems = 1) {
+export function usePayNow(target: PayTarget, price: { amountCents: number; currency: string }, numItems = 1) {
   const [leaving, setLeaving] = useState(false)
+  const router = useRouter()
   const payNow = () => {
-    if (!checkoutUrl || leaving) return
+    if (target.kind === 'none' || leaving) return
     setLeaving(true)
     trackMetaEvent('InitiateCheckout', {
       value: price.amountCents / 100,
@@ -52,7 +56,8 @@ export function usePayNow(checkoutUrl: string | null, price: { amountCents: numb
       num_items: numItems,
       content_type: 'product',
     })
-    window.location.href = checkoutUrl
+    if (target.kind === 'site') router.push(target.href)
+    else window.location.href = target.href
   }
   return { leaving, payNow }
 }
@@ -61,7 +66,7 @@ const PAY_BUTTON_CLASS = 'w-full bg-squarage-orange text-white font-bold font-ne
 
 interface PayActionProps {
   paid: boolean
-  checkoutUrl: string | null
+  target: PayTarget
   leaving: boolean
   onPay: () => void
   /** The desktop button's text, and the mobile bar's (which carries the price). */
@@ -73,7 +78,7 @@ interface PayActionProps {
 }
 
 /** The pay box's three states: paid, no checkout yet, or the button. */
-export function PayAction({ paid, checkoutUrl, leaving, onPay, label, mobileLabel, size, paidNote }: PayActionProps) {
+export function PayAction({ paid, target, leaving, onPay, label, mobileLabel, size, paidNote }: PayActionProps) {
   if (paid) {
     return (
       <div className={size === 'desktop' ? 'mt-5' : ''}>
@@ -82,7 +87,7 @@ export function PayAction({ paid, checkoutUrl, leaving, onPay, label, mobileLabe
       </div>
     )
   }
-  if (!checkoutUrl) {
+  if (target.kind === 'none') {
     return (
       <p className={`text-[15px] leading-snug text-squarage-black/80 ${size === 'desktop' ? 'mt-5' : ''}`}>
         Checkout is not ready yet. <Link href="/contact" className="underline text-squarage-green">Get in touch</Link> and we will sort it out.
