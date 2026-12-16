@@ -4,6 +4,7 @@
 // a high-quality hashed match key.
 
 import { createHash } from 'crypto'
+import { safeAnalyticsAddress } from '@/lib/analyticsAddress'
 import { NextRequest } from 'next/server'
 import { clientIp } from './email'
 import { CONSENT_STORAGE_KEY, CONSENT_VERSION } from './cookieCategories'
@@ -89,7 +90,7 @@ export async function sendMetaCapiEvent({
         event_name: eventName,
         event_time: Math.floor(Date.now() / 1000),
         event_id: eventId,
-        event_source_url: eventSourceUrl,
+        event_source_url: safeAnalyticsAddress(eventSourceUrl),
         action_source: 'website',
         user_data: userData,
         ...(customData && Object.keys(customData).length > 0 ? { custom_data: customData } : {}),

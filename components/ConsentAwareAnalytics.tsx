@@ -2,7 +2,9 @@
 
 import Script from 'next/script'
 import { useEffect, useState } from 'react'
+import { usePathname } from 'next/navigation'
 import { useHasConsent } from '@/context/CookieConsentContext'
+import { addressHoldsToken, safeAnalyticsAddress } from '@/lib/analyticsAddress'
 
 const GA_ID = 'G-ZCYJMQJLE1'
 const CLARITY_ID = 'sy4kv4wk64'
@@ -31,6 +33,15 @@ function ConsentAwareAnalyticsContent() {
   const hasAnalyticsConsent = useHasConsent('analytics')
   const hasMarketingConsent = useHasConsent('marketing')
   const hasFunctionalConsent = useHasConsent('functional')
+  const pathname = usePathname()
+
+  // A page whose address holds a token (an order, a done page, a custom link, a link's checkout):
+  // Google Analytics is given the scrubbed address instead of reading the real one, and Clarity
+  // (which reads the address itself and has no way to be handed another) is not loaded there.
+  // Every way into such a page is a full page load, so a tool loaded earlier never sees one.
+  const tokenPage = typeof window !== 'undefined' && addressHoldsToken(window.location.href)
+  const safeHref = typeof window !== 'undefined' ? safeAnalyticsAddress(window.location.href) : ''
+  const safePath = safeHref ? safeHref.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '') : ''
 
   // Initialize Google Consent Mode
   useEffect(() => {
@@ -62,7 +73,7 @@ function ConsentAwareAnalyticsContent() {
 
   // Initialize Microsoft Clarity when consent is granted
   useEffect(() => {
-    if (hasAnalyticsConsent && typeof window !== 'undefined') {
+    if (hasAnalyticsConsent && typeof window !== 'undefined' && !tokenPage) {
       // Check if Clarity is already initialized
       if ('clarity' in window) return
 
@@ -80,7 +91,7 @@ function ConsentAwareAnalyticsContent() {
       document.head.appendChild(initScript)
       document.head.appendChild(script)
     }
-  }, [hasAnalyticsConsent])
+  }, [hasAnalyticsConsent, tokenPage, pathname])
 
   return (
     <>
@@ -100,7 +111,9 @@ function ConsentAwareAnalyticsContent() {
             gtag('js', new Date());
             gtag('config', '${GA_ID}', {
               anonymize_ip: true,
-              cookie_flags: 'SameSite=Lax;Secure'
+              cookie_flags: 'SameSite=Lax;Secure'${tokenPage ? `,
+              page_location: ${JSON.stringify(safeHref)},
+              page_path: ${JSON.stringify(safePath)}` : ''}
             });
           `,
         }}
