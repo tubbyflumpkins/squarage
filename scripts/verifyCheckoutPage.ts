@@ -11,7 +11,7 @@ import {
   PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
   emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
   parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
-  type AddressForm, type PayInput, type PageState,
+  type AddressForm, type PayInput, type PageState, type ChargeFacts,
 } from '../lib/checkoutPage'
 
 let checks = 0
@@ -184,20 +184,29 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   const shown = { lines: [line('v1', 2, 50000), line('v2', 1, 10000)], subtotalCents: 110000 }
   const answer = (extra: Record<string, unknown> = {}) => parseStartAnswer(200, startJson({ lines: [line('v1', 2, 50000), line('v2', 1, 10000)], subtotalCents: 110000, ...extra }))
   const secret = 'cs_test_A_secret_A'
-  check('gate: unchanged order confirms', same(payGate(shown, answer(), secret), { do: 'confirm' }))
-  check('gate: the same lines in another order confirm', payGate(shown, answer({ lines: [line('v2', 1, 10000), line('v1', 2, 50000)] }), secret).do === 'confirm')
-  check('gate: a price change stops (named in changes)', (() => { const g = payGate(shown, answer({ changes: [{ variantId: 'v1', reason: 'price' }] }), secret); return g.do === 'stop' && g.apply && g.message === 'Your order changed. Check the total and pay again.' })())
-  check('gate: a changed unit price with no change named still stops', payGate(shown, answer({ lines: [line('v1', 2, 51000), line('v2', 1, 10000)], subtotalCents: 112000 }), secret).do === 'stop')
-  check('gate: an item gone stops', payGate(shown, answer({ lines: [line('v1', 2, 50000)], subtotalCents: 100000, changes: [{ variantId: 'v2', reason: 'gone' }] }), secret).do === 'stop')
-  check('gate: lines that differ stop', payGate(shown, answer({ lines: [line('v1', 3, 50000), line('v2', 1, 10000)], subtotalCents: 160000 }), secret).do === 'stop')
-  check('gate: a different subtotal stops', payGate(shown, answer({ subtotalCents: 1 }), secret).do === 'stop')
-  check('gate: a new client secret stops with its own words', (() => { const g = payGate(shown, answer({ clientSecret: 'cs_test_B_secret_B' }), secret); return g.do === 'stop' && g.message === 'We updated your checkout. Check the details and pay again.' })())
-  check('gate: retry stops and applies nothing', (() => { const g = payGate(shown, parseStartAnswer(503, {}), secret); return g.do === 'stop' && !g.apply && g.message === 'We could not reach the shop. Try again.' })())
-  check('gate: invalid stops too', payGate(shown, parseStartAnswer(422, { problem: 'invalid' }), secret).do === 'stop')
-  check('gate: closed goes to the closed view with its token', same(payGate(shown, parseStartAnswer(409, { problem: 'closed', statusToken: TOKEN }), secret), { do: 'closed', statusToken: TOKEN }))
-  check('gate: empty ends the checkout', payGate(shown, parseStartAnswer(422, { problem: 'empty' }), secret).do === 'empty')
-  check('gate: nothing shown yet never confirms', payGate(null, answer(), secret).do === 'stop')
-  check('only an unchanged answer confirms', (['ok-changed', 'retry', 'closed', 'empty'] as const).every((k) => payGate(shown, k === 'ok-changed' ? answer({ subtotalCents: 5 }) : k === 'retry' ? parseStartAnswer(500, null) : k === 'closed' ? parseStartAnswer(409, { problem: 'closed' }) : parseStartAnswer(422, { problem: 'empty' }), secret).do !== 'confirm'))
+  // The captured facts at the press: the order, the secret, the session's total and the chosen option; `after` is the session read once the start call has gone through it
+  const gate = (order: typeof shown | null, result: ReturnType<typeof parseStartAnswer>, secretNow: string | null, charge: ChargeFacts = { totalCents: 111500, optionId: 'shr_1' }, after: ChargeFacts = charge) => payGate({ order, secret: secretNow, ...charge }, result, after)
+  check('gate: unchanged order confirms', same(gate(shown, answer(), secret), { do: 'confirm' }))
+  check('gate: the same lines in another order confirm', gate(shown, answer({ lines: [line('v2', 1, 10000), line('v1', 2, 50000)] }), secret).do === 'confirm')
+  check('gate: a price change stops (named in changes)', (() => { const g = gate(shown, answer({ changes: [{ variantId: 'v1', reason: 'price' }] }), secret); return g.do === 'stop' && g.apply && g.message === 'Your order changed. Check the total and pay again.' })())
+  check('gate: a changed unit price with no change named still stops', gate(shown, answer({ lines: [line('v1', 2, 51000), line('v2', 1, 10000)], subtotalCents: 112000 }), secret).do === 'stop')
+  check('gate: an item gone stops', gate(shown, answer({ lines: [line('v1', 2, 50000)], subtotalCents: 100000, changes: [{ variantId: 'v2', reason: 'gone' }] }), secret).do === 'stop')
+  check('gate: lines that differ stop', gate(shown, answer({ lines: [line('v1', 3, 50000), line('v2', 1, 10000)], subtotalCents: 160000 }), secret).do === 'stop')
+  check('gate: a different subtotal stops', gate(shown, answer({ subtotalCents: 1 }), secret).do === 'stop')
+  check('gate: a new client secret stops with its own words', (() => { const g = gate(shown, answer({ clientSecret: 'cs_test_B_secret_B' }), secret); return g.do === 'stop' && g.message === 'We updated your checkout. Check the details and pay again.' })())
+  check('gate: retry stops and applies nothing', (() => { const g = gate(shown, parseStartAnswer(503, {}), secret); return g.do === 'stop' && !g.apply && g.message === 'We could not reach the shop. Try again.' })())
+  check('gate: invalid stops too', gate(shown, parseStartAnswer(422, { problem: 'invalid' }), secret).do === 'stop')
+  check('gate: closed goes to the closed view with its token', same(gate(shown, parseStartAnswer(409, { problem: 'closed', statusToken: TOKEN }), secret), { do: 'closed', statusToken: TOKEN }))
+  check('gate: empty ends the checkout', gate(shown, parseStartAnswer(422, { problem: 'empty' }), secret).do === 'empty')
+  check('gate: the total moved with the lines unchanged (a repaired session) stops', (() => { const g = gate(shown, answer(), secret, { totalCents: 111500, optionId: 'shr_1' }, { totalCents: 121500, optionId: 'shr_1' }); return g.do === 'stop' && g.message === 'Your order changed. Check the total and pay again.' })())
+  check('gate: the chosen delivery option moved with the total the same stops', gate(shown, answer(), secret, { totalCents: 111500, optionId: 'shr_1' }, { totalCents: 111500, optionId: 'shr_2' }).do === 'stop')
+  check('gate: an option appearing or vanishing stops (delivery to pickup shape, or the reverse)', gate(shown, answer(), secret, { totalCents: 111500, optionId: null }, { totalCents: 111500, optionId: 'shr_1' }).do === 'stop' && gate(shown, answer(), secret, { totalCents: 111500, optionId: 'shr_1' }, { totalCents: 111500, optionId: null }).do === 'stop')
+  check('gate: a pickup (no option) unchanged confirms', gate(shown, answer(), secret, { totalCents: 110000, optionId: null }, { totalCents: 110000, optionId: null }).do === 'confirm')
+  check('gate: an unreadable total before or after never confirms', gate(shown, answer(), secret, { totalCents: null, optionId: 'shr_1' }, { totalCents: null, optionId: 'shr_1' }).do === 'stop' && gate(shown, answer(), secret, { totalCents: 111500, optionId: 'shr_1' }, { totalCents: null, optionId: 'shr_1' }).do === 'stop')
+  check('gate: a cart sync that landed while Pay\'s start was in flight (answer newer than the captured order) stops', gate(shown, answer({ lines: [line('v1', 3, 50000), line('v2', 1, 10000)], subtotalCents: 160000 }), secret).do === 'stop')
+  check('gate: only the captured order counts, never a later one: an answer equal to a LATER order but not the captured one stops', gate({ lines: [line('v1', 2, 50000)], subtotalCents: 100000 }, answer(), secret).do === 'stop')
+  check('gate: nothing shown yet never confirms', gate(null, answer(), secret).do === 'stop')
+  check('only an unchanged answer confirms', (['ok-changed', 'retry', 'closed', 'empty'] as const).every((k) => gate(shown, k === 'ok-changed' ? answer({ subtotalCents: 5 }) : k === 'retry' ? parseStartAnswer(500, null) : k === 'closed' ? parseStartAnswer(409, { problem: 'closed' }) : parseStartAnswer(422, { problem: 'empty' }), secret).do !== 'confirm'))
   check('swallowed press: a changed order after a press in the window is announced', swallowedPressNotice(shown, { lines: [line('v1', 3, 50000), line('v2', 1, 10000)], subtotalCents: 160000 }, 1000, 5000) === 'Your order changed. Check the total and pay again.')
   check('swallowed press: no press, an old press, an unchanged order or a missing order say nothing', swallowedPressNotice(shown, { ...shown, subtotalCents: 1 }, null, 5000) === null && swallowedPressNotice(shown, { ...shown, subtotalCents: 1 }, 1000, 1000 + PRESS_WINDOW_MS + 1) === null && swallowedPressNotice(shown, shown, 1000, 2000) === null && swallowedPressNotice(null, shown, 1000, 2000) === null)
   check('cart vs shown: equal, quantity, added, removed', !cartDiffers([{ variantId: 'v1', quantity: 2 }], [{ variantId: 'v1', quantity: 2 }]) && cartDiffers([{ variantId: 'v1', quantity: 3 }], [{ variantId: 'v1', quantity: 2 }]) && cartDiffers([{ variantId: 'v1', quantity: 2 }, { variantId: 'v2', quantity: 1 }], [{ variantId: 'v1', quantity: 2 }]) && cartDiffers([], [{ variantId: 'v1', quantity: 2 }]))

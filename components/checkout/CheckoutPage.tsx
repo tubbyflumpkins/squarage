@@ -30,6 +30,7 @@ import {
   offersStale as pricedForOtherAddress,
   swallowedPressNotice,
   payGate,
+  type Captured,
   CHECKOUT_STORAGE_KEY,
   OPEN_NOTICE,
   FIELD_MESSAGES,
@@ -568,10 +569,24 @@ export default function CheckoutPage() {
       // First the start call, through the wrapper: the name and phone reach admin (a pickup has no
       // address call) and the order is priced again from the catalog as it is now. Pay confirms only
       // an order the customer has already seen: anything else is shown, and Pay is pressed again.
+      // Captured NOW, before any await: what the customer is looking at (the order, the session's total
+      // and the chosen delivery option). Nothing below reads "what the page shows" again.
+      const shownNow = psRef.current.start
+      const sessionNow = entryRef.current?.session ?? actions.getSession()
+      const captured: Captured = {
+        order: shownNow ? { lines: shownNow.lines, subtotalCents: shownNow.subtotalCents } : null,
+        secret: psRef.current.clientSecret,
+        totalCents: sessionNow?.total?.total?.minorUnitsAmount ?? null,
+        optionId: sessionNow?.shipping?.shippingOption.id ?? null,
+      }
       const request = await buildStart(delivery)
       const done = await throughSession(() => postStart(request))
-      const shown = psRef.current.start
-      const gate = payGate(shown ? { lines: shown.lines, subtotalCents: shown.subtotalCents } : null, done.value, psRef.current.clientSecret)
+      // What Stripe will charge, read again from the session once the start call has gone through it
+      const sessionAfter = actions.getSession()
+      const gate = payGate(captured, done.value, {
+        totalCents: sessionAfter?.total?.total?.minorUnitsAmount ?? null,
+        optionId: sessionAfter?.shipping?.shippingOption.id ?? null,
+      })
       if (gate.do === 'closed') { applyStart(done.value); leaving = !!gate.statusToken; if (!gate.statusToken) setPayError('This checkout is already paid.'); return }
       if (gate.do === 'empty') { applyStart(done.value); return }
       if (gate.do === 'stop') {

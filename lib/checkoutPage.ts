@@ -345,13 +345,22 @@ export type PayGate =
  * order is checked against the catalog as it is now). Only an answer that leaves the order exactly
  * as the customer saw it goes on to confirm().
  */
-export function payGate(shown: ShownOrder | null, result: StartResult, secretNow: string | null): PayGate {
+export type ChargeFacts = { totalCents: number | null; optionId: string | null }
+/** Everything the customer was shown at the moment of the press, read before any await. */
+export type Captured = { order: ShownOrder | null; secret: string | null } & ChargeFacts
+
+export function payGate(captured: Captured, result: StartResult, after: ChargeFacts): PayGate {
   if (result.kind === 'closed') return { do: 'closed', statusToken: result.statusToken }
   if (result.kind === 'empty') return { do: 'empty' }
   if (result.kind !== 'ok') return { do: 'stop', message: SHOP_UNREACHABLE, apply: false }
   const d = result.data
-  if (secretChanged(secretNow, d.clientSecret)) return { do: 'stop', message: CHECKOUT_UPDATED, apply: true }
-  if (d.changes.length > 0 || !shown || !sameOrder(shown, d)) return { do: 'stop', message: ORDER_CHANGED, apply: true }
+  if (secretChanged(captured.secret, d.clientSecret)) return { do: 'stop', message: CHECKOUT_UPDATED, apply: true }
+  if (d.changes.length > 0 || !captured.order || !sameOrder(captured.order, d)) return { do: 'stop', message: ORDER_CHANGED, apply: true }
+  // What Stripe will charge: the total and the chosen delivery option as the session reads them now,
+  // against what the customer saw at the press. A repaired session can move either with the lines unchanged.
+  if (captured.totalCents === null || after.totalCents === null || captured.totalCents !== after.totalCents || captured.optionId !== after.optionId) {
+    return { do: 'stop', message: ORDER_CHANGED, apply: true }
+  }
   return { do: 'confirm' }
 }
 
