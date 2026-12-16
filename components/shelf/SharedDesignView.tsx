@@ -1,6 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
+import { scrubbingEnabled } from '@/lib/analyticsAddress'
 import dynamic from 'next/dynamic'
 import { useBoomerangRotation } from '@/hooks/useBoomerangRotation'
 import { formatMoney, payAction, SHARED_PRODUCT_NAMES, SHARED_VARIANT_LABELS, type SharedShelfLink, type SharedShelfOption } from '@/lib/sharedDesign'
@@ -105,10 +106,13 @@ export default function SharedDesignView({ share, initialOption }: { share: Shar
   const target = payAction(share, option)
   const { leaving, payNow } = usePayNow(target, price)
 
-  // Keep the pick in the URL, so a refresh (or the link forwarded to a partner) opens on it
+  // Keep the pick in the URL, so a refresh (or the link forwarded to a partner) opens on it.
+  // Admin mode: not on this page. A same-document address change is what Google Analytics' history page
+  // view fires on, and it would send the link's token as `dl` and `dr` (the address it replaces), so the
+  // pick is held in the page only. With the switch unset this is exactly as it was.
   const selectOption = (n: number) => {
     setSelectedNumber(n)
-    window.history.replaceState(null, '', `?option=${n}`)
+    if (!scrubbingEnabled()) window.history.replaceState(null, '', `?option=${n}`)
   }
 
   const dim = (inches: number) => (dimUnit === 'in' ? `${+inches.toFixed(1)}"` : `${Math.round(inches * 2.54)} cm`)
