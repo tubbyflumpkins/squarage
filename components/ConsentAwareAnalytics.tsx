@@ -43,7 +43,7 @@ function ConsentAwareAnalyticsContent() {
   // a full page load (components/FullLoadExits.tsx), so no document holds a tool with a token.
   const noRecording = typeof window !== 'undefined' && recordingBlocked(window.location.href)
   const gaExtras = typeof window !== 'undefined' ? gaPageParams(window.location.href, document.referrer) : {}
-  const gaExtraText = Object.entries(gaExtras).map(([k, v]) => `,\n              ${k}: ${JSON.stringify(v)}`).join('')
+  const gaExtraText = Object.entries(gaExtras).map(([k, v]) => `,\n              ${k}: ${JSON.stringify(v).replace(/</g, '\\u003c')}`).join('')
 
   // Initialize Google Consent Mode
   useEffect(() => {
