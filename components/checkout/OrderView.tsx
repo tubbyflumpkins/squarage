@@ -1,4 +1,3 @@
-import Link from 'next/link'
 import type { Order } from '@/lib/checkout'
 import { deliveryWords, lineMoney, orderStateWords } from '@/lib/checkoutPage'
 import FastProductImage from '@/components/FastProductImage'
@@ -69,7 +68,8 @@ export default function OrderView({ order, orderHref, heading }: { order: Order;
 
       {orderHref && (
         <p className="mt-8">
-          <Link href={orderHref} className="font-neue-haas text-lg text-squarage-green underline">View this order any time</Link>
+          {/* A plain link: a full page load, so the analytics tools start the order page fresh (scrubbed address) */}
+          <a href={orderHref} className="font-neue-haas text-lg text-squarage-green underline">View this order any time</a>
         </p>
       )}
     </div>
