@@ -14,6 +14,7 @@ import {
   startRequestSchema,
   startWire,
   statusWire,
+  STATUS_TOKEN,
 } from '../lib/checkout'
 import { isSameOrigin, readJsonBody } from '../lib/requestGuards'
 import { catalogSource } from '../lib/catalog'
@@ -195,10 +196,19 @@ async function bodies() {
   else process.env.NEXT_PUBLIC_CATALOG_SOURCE = saved
   check('the switch unset or shopify is shopify', unset === 'shopify' && shopify === 'shopify')
   check('the guard answers 404 unless the switch is admin, before any other work', /catalogSource\(\) !== 'admin'\) return \{ response: notFound\(\) \}/.test(read('lib/checkoutGuard.ts')))
-  for (const route of ['app/api/checkout/route.ts', 'app/api/checkout/[id]/shipping/route.ts', 'app/api/checkout/status/[token]/route.ts']) {
+  for (const route of ['app/api/checkout/route.ts', 'app/api/checkout/[id]/shipping/route.ts', 'app/api/checkout/status/[token]/route.ts', 'app/api/checkout/purchase/route.ts']) {
     const src = read(route)
     check(`${route} opens with the guard, before it reads anything`, /openAndLimited/.test(src) && src.indexOf('openAndLimited') < Math.min(...['postedJson', 'params', 'adminStart(', 'adminShipping(', 'adminStatus('].map((w) => (src.indexOf(w, src.indexOf('openAndLimited') + 1) === -1 ? 1e9 : src.indexOf(w, src.indexOf('openAndLimited') + 1)))))
   }
+  // A malformed status token is "not found" with no call to admin: on the done page, the order page and the status/purchase routes
+  for (const bad of ['..', 't=..', '', 'short', `${'a'.repeat(31)}.`, `${'a'.repeat(33)}`, `${'a'.repeat(31)}/`, `${'a'.repeat(31)}\n`, ` ${'a'.repeat(31)}`]) {
+    check(`"${bad}" is not a status token`, !STATUS_TOKEN.test(bad))
+  }
+  check('adminStatus refuses a malformed token before it calls', /if \(!STATUS_TOKEN\.test\(token\)\) return \{ kind: 'not_found' \}[\s\S]*call\(`\/api\/store\/order/.test(read('lib/checkoutServer.ts')))
+  check('the status route tests the token before asking', /STATUS_TOKEN\.test\(token\)\) return notFound\(\)[\s\S]*adminStatus\(/.test(read('app/api/checkout/status/[token]/route.ts')))
+  check('the purchase route tests the token before asking', /STATUS_TOKEN\.test\([^)]*\)\) return notFound\(\)[\s\S]*adminStatus\(/.test(read('app/api/checkout/purchase/route.ts')))
+  check('the done page reads a token only when it matches, else asks nothing', /t && STATUS_TOKEN\.test\(t\) \? t : null/.test(read('components/checkout/DonePage.tsx')) && /if \(!token\) return/.test(read('components/checkout/DonePage.tsx')))
+  check('the order page gets its token checked inside adminStatus (not_found is a 404)', /adminStatus\(token\)/.test(read('app/order/[token]/page.tsx')) && /notFound\(\)/.test(read('app/order/[token]/page.tsx')))
   for (const page of ['app/checkout/page.tsx', 'app/checkout/done/page.tsx', 'app/order/[token]/page.tsx']) {
     check(`${page} redirects to /products unless admin`, /catalogSource\(\) !== 'admin'\) redirect\('\/products'\)/.test(read(page)))
   }
