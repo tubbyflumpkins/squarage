@@ -17,6 +17,9 @@ import {
 } from '@/lib/checkout'
 
 export const CHECKOUT_STORAGE_KEY = 'squarage_checkout_v1'
+/** sessionStorage: the done page leaves one line for /checkout to show once (the payment did not finish). */
+export const CHECKOUT_NOTICE_KEY = 'squarage_checkout_notice'
+export const OPEN_NOTICE = 'That payment did not finish. Your cart is still here.'
 
 // --- what the browser stores: the checkout id, the email, when the checkout ends -----------------
 
