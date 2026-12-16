@@ -387,7 +387,7 @@ export default function ProductPage({ product }: ProductPageProps) {
         }}
         selectedVariant={selectedVariant}
         onAddToCart={handleAddToCart}
-        variantLabel="Color"
+        variantLabel={hasNoOptions ? null : 'Color'}
         isVisible={showStickyCart}
       />
 

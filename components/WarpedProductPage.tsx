@@ -290,7 +290,7 @@ export default function WarpedProductPage({ product }: WarpedProductPageProps) {
         product={product}
         selectedVariant={selectedVariant}
         onAddToCart={handleAddToCart}
-        variantLabel="Finish"
+        variantLabel={Array.isArray(product.options) && product.options.length === 0 ? null : 'Finish'}
         isVisible={showStickyCart}
       />
 

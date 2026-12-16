@@ -19,7 +19,7 @@ interface StickyAddToCartProps {
     }
   }
   onAddToCart: () => Promise<void>
-  variantLabel: string // "Color" for Tiled, "Finish" for Warped
+  variantLabel: string | null // "Color" for Tiled, "Finish" for Warped; null when the product has no options to label
   isVisible: boolean
 }
 
@@ -63,9 +63,11 @@ export default function StickyAddToCart({
             <p className="text-sm font-medium font-neue-haas text-squarage-black truncate">
               {product.title}
             </p>
-            <p className="text-xs font-neue-haas text-gray-600">
-              {variantLabel}: {selectedVariant.title}
-            </p>
+            {variantLabel && (
+              <p className="text-xs font-neue-haas text-gray-600">
+                {variantLabel}: {selectedVariant.title}
+              </p>
+            )}
           </div>
         </div>
         <div className="flex items-center gap-3">
@@ -101,7 +103,7 @@ export default function StickyAddToCart({
                   {product.title}
                 </h3>
                 <p className="text-base font-neue-haas text-gray-600">
-                  {variantLabel}: {selectedVariant.title} • {formatPrice(selectedVariant.price.amount, selectedVariant.price.currencyCode)}
+                  {variantLabel ? `${variantLabel}: ${selectedVariant.title} • ` : ''}{formatPrice(selectedVariant.price.amount, selectedVariant.price.currencyCode)}
                 </p>
               </div>
             </div>
