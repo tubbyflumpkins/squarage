@@ -5,6 +5,10 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-16 — The website checkout (admin mode)
+
+On `storefront` (not shipped). `/checkout` (Stripe's card fields in the site's own page), `/checkout/done`, `/order/[token]`, three server routes under `/api/checkout`, and one new dependency, `@stripe/stripe-js` (pure loader). Also: `Permissions-Policy` now allows `payment` for the site and Stripe's frames (the only header change); a scrubber keeps status tokens and a custom link's token out of Meta, GA and Clarity (changes Shopify-mode behaviour on `/custom/<token>` on purpose: the address reaches analytics as `/custom/[link]`, the Meta pixel and Clarity are not loaded on a link page); Pay Now on a link page leaves by a full page load and is re-enabled after Back. With the switch unset nothing else changes.
+
 ## 2026-12-15 — The cart in admin mode lives in the browser
 
 On `storefront` (not shipped). With `NEXT_PUBLIC_CATALOG_SOURCE=admin`, `CartProvider` renders `AdminCartProvider` instead of the Shopify cart; `useCart()` and the line shape the drawer reads are the same. localStorage `squarage_cart_v1` holds only variant ids and quantities (1 to 99); the drawer shows each line resolved against the catalog, drops a line no longer for sale with "Something in your cart is no longer available. We took it out.", keeps stored lines and shows the error when the catalog cannot be read, and follows other tabs. Checkout URL is `/checkout` (page not built yet); the cart is cleared only by `clearCart()`. The product pages say "Secure checkout" without Shopify's name. The rules are pure in `lib/cart.ts` (`scripts/verifyCart.ts`). Also fixed: `import 'server-only'` had broken every build because client components reached the feed reader; server code now imports `catalogApi` from `lib/catalogServer.ts`. With `shopify` nothing changes.
