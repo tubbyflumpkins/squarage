@@ -31,6 +31,7 @@ import {
   swallowedPressNotice,
   payGate,
   type Captured,
+  chargeFacts,
   CHECKOUT_STORAGE_KEY,
   OPEN_NOTICE,
   FIELD_MESSAGES,
@@ -605,21 +606,16 @@ export default function CheckoutPage() {
       // Captured NOW, before any await: what the customer is looking at (the order, the session's total
       // and the chosen delivery option). Nothing below reads "what the page shows" again.
       const shownNow = psRef.current.start
-      const sessionNow = entryRef.current?.session ?? actions.getSession()
       const captured: Captured = {
         order: shownNow ? { lines: shownNow.lines, subtotalCents: shownNow.subtotalCents } : null,
         secret: psRef.current.clientSecret,
-        totalCents: sessionNow?.total?.total?.minorUnitsAmount ?? null,
-        optionId: sessionNow?.shipping?.shippingOption.id ?? null,
+        // The live session, read the same way as after the update below (never the page's cached copy)
+        ...chargeFacts(actions.getSession()),
       }
       const request = await buildStart(delivery)
       const done = await throughSession(() => postStart(request))
       // What Stripe will charge, read again from the session once the start call has gone through it
-      const sessionAfter = actions.getSession()
-      const gate = payGate(captured, done.value, {
-        totalCents: sessionAfter?.total?.total?.minorUnitsAmount ?? null,
-        optionId: sessionAfter?.shipping?.shippingOption.id ?? null,
-      })
+      const gate = payGate(captured, done.value, chargeFacts(actions.getSession()))
       if (gate.do === 'closed') { applyStart(done.value); leaving = !!gate.statusToken; if (!gate.statusToken) setPayError('This checkout is already paid.'); return }
       if (gate.do === 'empty') { applyStart(done.value); return }
       if (gate.do === 'stop') {

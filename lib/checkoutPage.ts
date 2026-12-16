@@ -346,14 +346,29 @@ export type PayGate =
   | { do: 'empty' }
 
 /**
+ * What Stripe will charge, before tax: the session's total minus its exclusive tax, and the chosen
+ * delivery option. Tax moving alone (a pickup's tax appears only once the card's ZIP is typed) is not
+ * a change the customer needs to confirm; the goods, the shipping and the option are.
+ */
+export type ChargeFacts = { preTaxCents: number | null; optionId: string | null }
+
+type SessionLike = { total?: { total?: { minorUnitsAmount?: number }; taxExclusive?: { minorUnitsAmount?: number } } | null; shipping?: { shippingOption?: { id?: string } } | null } | null | undefined
+
+/** The charge facts of a session as `actions.getSession()` reads it. A missing tax field is no tax; a missing total is unknown (null), never NaN. */
+export function chargeFacts(session: SessionLike): ChargeFacts {
+  const total = session?.total?.total?.minorUnitsAmount
+  const tax = session?.total?.taxExclusive?.minorUnitsAmount ?? 0
+  const pre = typeof total === 'number' && Number.isFinite(total) && Number.isFinite(tax) ? total - tax : null
+  return { preTaxCents: pre, optionId: session?.shipping?.shippingOption?.id ?? null }
+}
+/** Everything the customer was shown at the moment of the press, read before any await. */
+export type Captured = { order: ShownOrder | null; secret: string | null } & ChargeFacts
+
+/**
  * What Pay does with the start call it makes first (so the name and phone reach admin and the
  * order is checked against the catalog as it is now). Only an answer that leaves the order exactly
  * as the customer saw it goes on to confirm().
  */
-export type ChargeFacts = { totalCents: number | null; optionId: string | null }
-/** Everything the customer was shown at the moment of the press, read before any await. */
-export type Captured = { order: ShownOrder | null; secret: string | null } & ChargeFacts
-
 export function payGate(captured: Captured, result: StartResult, after: ChargeFacts): PayGate {
   if (result.kind === 'closed') return { do: 'closed', statusToken: result.statusToken }
   if (result.kind === 'empty') return { do: 'empty' }
@@ -361,9 +376,9 @@ export function payGate(captured: Captured, result: StartResult, after: ChargeFa
   const d = result.data
   if (secretChanged(captured.secret, d.clientSecret)) return { do: 'stop', message: CHECKOUT_UPDATED, apply: true }
   if (d.changes.length > 0 || !captured.order || !sameOrder(captured.order, d)) return { do: 'stop', message: ORDER_CHANGED, apply: true }
-  // What Stripe will charge: the total and the chosen delivery option as the session reads them now,
+  // What Stripe will charge before tax, and the chosen option, as the session reads them now,
   // against what the customer saw at the press. A repaired session can move either with the lines unchanged.
-  if (captured.totalCents === null || after.totalCents === null || captured.totalCents !== after.totalCents || captured.optionId !== after.optionId) {
+  if (captured.preTaxCents === null || after.preTaxCents === null || captured.preTaxCents !== after.preTaxCents || captured.optionId !== after.optionId) {
     return { do: 'stop', message: ORDER_CHANGED, apply: true }
   }
   return { do: 'confirm' }
