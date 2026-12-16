@@ -27,6 +27,11 @@ export function catalogSource(): CatalogSource {
   return process.env.NEXT_PUBLIC_CATALOG_SOURCE === 'admin' ? 'admin' : 'shopify'
 }
 
+/** The product pages' checkout line: Shopify is named only while checkout is Shopify's. */
+export function secureCheckoutLabel(): string {
+  return catalogSource() === 'admin' ? 'Secure checkout' : 'Secure checkout powered by Shopify'
+}
+
 /**
  * Whether there is a catalog to read. For Shopify this is the exact check the callers made
  * inline before (both public Shopify variables set).

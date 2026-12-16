@@ -9,6 +9,7 @@ import { formatPrice } from '@/lib/formatPrice'
 import { useStickyCartVisibility } from '@/lib/useStickyCartVisibility'
 import { SerializedProduct } from '@/lib/productTypes'
 import { useMetaViewContent } from '@/lib/metaPixel'
+import { secureCheckoutLabel } from '@/lib/catalog'
 import FastProductImage from '@/components/FastProductImage'
 import ProductFAQ from '@/components/ProductFAQ'
 import ShippingEstimator from '@/components/ShippingEstimator'
@@ -530,7 +531,7 @@ export default function ProductPage({ product }: ProductPageProps) {
                 <div className="mt-3 flex items-center justify-center gap-3 text-xs text-gray-500 font-neue-haas">
                   <div className="flex items-center gap-1">
                     <CreditCardIcon className="w-3.5 h-3.5" />
-                    <span>Secure checkout powered by Shopify</span>
+                    <span>{secureCheckoutLabel()}</span>
                   </div>
                   <span>•</span>
                   <div className="flex items-center gap-1">
@@ -725,7 +726,7 @@ export default function ProductPage({ product }: ProductPageProps) {
                   <div className="mt-3 flex items-center justify-center gap-3 text-xs text-gray-500 font-neue-haas">
                     <div className="flex items-center gap-1">
                       <CreditCardIcon className="w-3.5 h-3.5" />
-                      <span>Secure checkout powered by Shopify</span>
+                      <span>{secureCheckoutLabel()}</span>
                     </div>
                     <span>•</span>
                     <div className="flex items-center gap-1">
