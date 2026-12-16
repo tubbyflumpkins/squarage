@@ -194,6 +194,8 @@ export default function CheckoutPage() {
       return false
     }
     if (result.kind !== 'ok') return false
+    // The shop answered: that one notice has no more to say (the "order changed" notice is not cleared here)
+    setPayError((current) => (current === SHOP_UNREACHABLE ? null : current))
     const d = result.data
     checkoutIdRef.current = d.checkoutId
     expiresAtRef.current = d.expiresAt
@@ -840,7 +842,8 @@ export default function CheckoutPage() {
           {delivery === 'ship' && ps.shipping === 'no_rates' && (
             <Step title="Delivery choice" id="step-choice">
               <p role="alert" className="font-neue-haas text-base text-squarage-black">
-                We couldn&apos;t price shipping to this address. <Link href="/contact" className="text-squarage-green underline">Contact us.</Link>
+                We couldn&apos;t price shipping to this address.{' '}
+                <Link href="/contact" target="_blank" rel="noopener" className="text-squarage-green underline">Contact us<span className="sr-only"> (opens in a new tab)</span></Link>.
               </p>
             </Step>
           )}
