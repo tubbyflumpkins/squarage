@@ -774,6 +774,9 @@ export default function CheckoutPage() {
           {showPayment && (
             <Step title="Payment" id="step-payment">
               <div ref={setContainer} className="min-h-[120px]" />
+              {/* Stripe's own badge (served from /public, never hotlinked), unaltered, fixed size so nothing shifts */}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/images/powered-by-stripe.svg" alt="Powered by Stripe" width={115} height={26} loading="lazy" decoding="async" className="mx-auto mt-4 block h-[22px] w-[97px] md:mx-0 md:h-[26px] md:w-[115px]" />
             </Step>
           )}
 
