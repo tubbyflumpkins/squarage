@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { parseStartAnswer, parseShippingAnswer, type StartData } from '../lib/checkout'
 import {
   POLL_GIVE_UP_MS,
-  PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
+  shortStamp, PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
   emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
   parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
   type AddressForm, type PayInput, type PageState, type ChargeFacts,
@@ -139,6 +139,12 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   b = pageReducer(b, { type: 'busy', on: false })
   check('busy: all finished', b.busy === 0)
   check('busy: a stray finish never goes below zero', pageReducer(b, { type: 'busy', on: false }).busy === 0)
+}
+
+// The InitiateCheckout mark is per checkout
+{
+  const a = shortStamp('123e4567-e89b-42d3-a456-426614174000'), b = shortStamp('123e4567-e89b-42d3-a456-426614174001')
+  check('mark: stable for one checkout, different for another, and never the id itself', a === shortStamp('123e4567-e89b-42d3-a456-426614174000') && a !== b && !a.includes('123e4567') && a.length <= 8)
 }
 
 // Pay

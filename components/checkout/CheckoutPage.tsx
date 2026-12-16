@@ -50,6 +50,7 @@ import {
   payView,
   secretChanged,
   serializeStoredCheckout,
+  shortStamp,
   shippingBody,
   totalRows,
   type AddressForm,
@@ -232,11 +233,12 @@ export default function CheckoutPage() {
     }
     for (const line of d.lines) if (line.variantId) titlesBefore.current.set(line.variantId, line.title)
 
+    const stamp = shortStamp(d.checkoutId)
     let marked = false
-    try { marked = window.sessionStorage.getItem(INITIATED_KEY) === '1' } catch { /* no mark: fire once per page load */ }
+    try { marked = window.sessionStorage.getItem(INITIATED_KEY) === stamp } catch { /* no mark: fire once per page load */ }
     if (!arrivalTracked && !marked && d.lines.length > 0) {
       arrivalTracked = true
-      try { window.sessionStorage.setItem(INITIATED_KEY, '1') } catch { /* the module flag still holds for this load */ }
+      try { window.sessionStorage.setItem(INITIATED_KEY, stamp) } catch { /* the module flag still holds for this load */ }
       trackMetaEvent('InitiateCheckout', {
         value: d.subtotalCents / 100,
         currency: 'USD',

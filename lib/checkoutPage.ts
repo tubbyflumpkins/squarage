@@ -484,3 +484,10 @@ export function deliveryWords(delivery: 'shipping' | 'local_delivery' | 'pickup'
   const where = shipTo ? ` to ${shipTo.city}, ${shipTo.state}` : ''
   return delivery === 'local_delivery' ? `Local delivery${where}` : `Shipping${where}`
 }
+
+/** A short, stable stamp of an id (not the id): the InitiateCheckout mark is keyed to the checkout without storing its id in a new place. */
+export function shortStamp(id: string): string {
+  let h = 5381
+  for (let i = 0; i < id.length; i++) h = ((h * 33) ^ id.charCodeAt(i)) >>> 0
+  return h.toString(36)
+}
