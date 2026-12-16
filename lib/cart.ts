@@ -194,6 +194,8 @@ export function tryAddLine(
   variantId: string,
   quantity = 1
 ): { cart: StoredCart; added: boolean; notice: string | null } {
+  // A blank id or a quantity that is not 1..99 is not a cap problem: nothing to add, no message
+  if (!cleanVariantId(variantId) || !cleanQuantity(quantity)) return { cart, added: false, notice: null }
   const next = addLine(cart, variantId, quantity)
   if (storedQuantity(next) !== storedQuantity(cart) || next.lines.length !== cart.lines.length) {
     return { cart: next, added: true, notice: null }

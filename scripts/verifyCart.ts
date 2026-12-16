@@ -181,11 +181,12 @@ for (const [name, raw, quantity] of badInputs) {
   // Catalog unreadable: null, or an empty list, keeps the cart and reconciles nothing.
   check('a catalog that could not be read (null) is unreadable', resolveCart(stored, null).kind === 'unreadable')
   check('an empty catalog is unreadable, never a reason to drop every line', resolveCart(stored, []).kind === 'unreadable')
-  check('the stored cart object is not changed by resolving', same(stored.lines.map((l) => l.variantId), [BLUE, MERLOT_TABOURET]))
 
+  const before = JSON.stringify(stored)
   const first = resolveCart(stored, products)
   check('a readable catalog gives lines, the dropped ids and the notice once',
     first.kind === 'ok' && same(first.droppedIds, [MERLOT_TABOURET]) && first.notice === UNAVAILABLE_NOTICE && first.lines.length === 1)
+  check('resolving does not change the stored cart', JSON.stringify(stored) === before)
   const cleaned = dropVariants(stored, first.kind === 'ok' ? first.droppedIds : [])
   const second = resolveCart(cleaned, products)
   check('after the drop is written the notice does not show again',
@@ -214,6 +215,10 @@ for (const [name, raw, quantity] of badInputs) {
   check('raising a line in a full cart still works', more.added && more.notice === null && more.cart.lines.find((l) => l.variantId === 'v3')!.quantity === 3)
   const atMax = tryAddLine(addLine(emptyCart(), BLUE, 99), BLUE)
   check('a line already at 99 is not raised and says so', !atMax.added && atMax.notice === CART_MAX_NOTICE)
+  for (const [label, id, qty] of [['zero', BLUE, 0], ['NaN', BLUE, NaN], ['negative', BLUE, -1], ['blank id', '', 1]] as const) {
+    const r = tryAddLine(full, id, qty)
+    check(`a ${label} add is not added and gives no cap message`, !r.added && r.notice === null && r.cart === full)
+  }
   const ok = tryAddLine(emptyCart(), BLUE, 2)
   check('a normal add reports added', ok.added && ok.notice === null && ok.cart.lines[0].quantity === 2)
   check('the cart notices have no em dash', !CART_FULL_NOTICE.includes('\u2014') && !CART_MAX_NOTICE.includes('\u2014'))
