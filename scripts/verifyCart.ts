@@ -223,6 +223,17 @@ for (const [name, raw, quantity] of badInputs) {
   check('a normal add reports added', ok.added && ok.notice === null && ok.cart.lines[0].quantity === 2)
   check('the cart notices have no em dash', !CART_FULL_NOTICE.includes('\u2014') && !CART_MAX_NOTICE.includes('\u2014'))
 }
+{
+  // A Mateo colour reads as the list spells it, whichever way the data does; other products are left as they are.
+  const tab = JSON.parse(JSON.stringify(products.find((p) => p.handle === 'mateo-tabouret')))
+  tab.variants[1].title = 'Rose'
+  const line = reconcile(addLine(emptyCart(), tab.variants[1].id), [tab]).lines[0]
+  check('a Mateo variant titled Rose shows as Rosé in the cart line', line.variant.title === 'Rosé', line?.variant.title)
+  const harper = JSON.parse(JSON.stringify(products.find((p) => p.handle === 'harper-side-table')))
+  harper.variants[0].title = 'Rose'
+  check('a non-Mateo variant titled Rose is left as it is',
+    reconcile(addLine(emptyCart(), harper.variants[0].id), [harper]).lines[0].variant.title === 'Rose')
+}
 check('the notice is in the site voice, no em dash',
   UNAVAILABLE_NOTICE === 'Something in your cart is no longer available. We took it out.' && !UNAVAILABLE_NOTICE.includes('—'))
 {

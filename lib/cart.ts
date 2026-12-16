@@ -5,6 +5,8 @@
 // What is stored is only { version: 1, lines: [{ variantId, quantity }] }: never a price, a
 // title or a photo. Everything shown is resolved against the catalog at the time.
 import type { ProductRecord } from '@/lib/storeFeed'
+import { POSE_FINISHES, sameColorName } from '@/lib/poseColors'
+import { mateoStyleForHandle } from '@/lib/mateoProducts'
 
 export const CART_STORAGE_KEY = 'squarage_cart_v1'
 export const MIN_QUANTITY = 1
@@ -130,6 +132,12 @@ function lineImage(product: ProductRecord, variant: VariantRecord): CartLine['va
   return photo ? { src: photo.src, altText: photo.altText } : null
 }
 
+// A Mateo colour is shown as the colour list spells it ("Rosé"), whichever way the data does.
+function displayVariantTitle(product: ProductRecord, title: string): string {
+  if (!mateoStyleForHandle(product.handle)) return title
+  return POSE_FINISHES.find((f) => sameColorName(f.name, title))?.name ?? title
+}
+
 export function toCartLine(product: ProductRecord, variant: VariantRecord, quantity: number): CartLine {
   return {
     id: variant.id,
@@ -137,7 +145,7 @@ export function toCartLine(product: ProductRecord, variant: VariantRecord, quant
     title: product.title,
     variant: {
       id: variant.id,
-      title: variant.title,
+      title: displayVariantTitle(product, variant.title),
       price: { amount: variant.price.amount, currencyCode: variant.price.currencyCode },
       image: lineImage(product, variant),
       product: { title: product.title, handle: product.handle },
