@@ -327,6 +327,7 @@ export default function CheckoutPage() {
     forgetStripe(key)
     if (n > 1) { setPaymentFailed(true); return }
     if (withRecover) await recover()
+    else await new Promise((resolve) => setTimeout(resolve, 2000)) // a transient failure gets a moment before the second try
     if (!isCancelled()) setLoadTick((t) => t + 1)
   }, [recover])
 
