@@ -27,6 +27,9 @@ const isSharedDesignPath = (pathname: string | null) => /^\/custom\/[^/]+/.test(
 
 // The shelf designer is a working tool: the popup landing mid-design covers the model and the
 // controls. It waits until the customer has left the designer.
+// Checkout, its done page and an order page: a customer paying or checking an order is not offered a newsletter.
+const isCheckoutPath = (pathname: string | null) => /^\/(checkout|order)(\/|$)/.test(pathname ?? '')
+
 const isDesignerPath = (pathname: string | null) => (pathname ?? '').startsWith('/collections/warped/designer')
 
 export function EmailCaptureProvider({ children }: { children: ReactNode }) {
@@ -134,7 +137,7 @@ export function EmailCaptureProvider({ children }: { children: ReactNode }) {
 
   return (
     <EmailCaptureContext.Provider value={{
-      showPopup: showPopup && !isSharedDesignPath(pathname) && !isDesignerPath(pathname),
+      showPopup: showPopup && !isSharedDesignPath(pathname) && !isDesignerPath(pathname) && !isCheckoutPath(pathname),
       closePopup,
       submitEmail,
       isDismissed,

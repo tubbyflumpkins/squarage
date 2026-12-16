@@ -19,6 +19,12 @@ export default function CartSummary() {
   
   const handleCheckout = () => {
     if (state.checkoutUrl) {
+      // Admin mode: /checkout fires InitiateCheckout itself when the customer arrives, so a click
+      // here only goes there (firing now would count the same checkout twice).
+      if (catalogSource() === 'admin') {
+        window.location.href = state.checkoutUrl
+        return
+      }
       // Meta Pixel InitiateCheckout — the CAPI half uses a keepalive fetch so
       // it survives the redirect. Line items are in the raw Buy SDK shape.
       const contents = state.lineItems
