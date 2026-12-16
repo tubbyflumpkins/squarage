@@ -79,7 +79,7 @@ check('answer items', same(built.answer.items, [
 check('the answer holds only the named keys', same(Object.keys(built.answer).sort(), ['currency', 'items', 'number', 'shipping', 'tax', 'value']))
 
 // GA parameters
-const ga = parsePurchaseAnswer(JSON.parse(JSON.stringify(built.answer)))!
+const ga = parsePurchaseAnswer(JSON.parse(JSON.stringify(built.answer))) as { ga: unknown }
 check('the answer parses back', ga !== null)
 check('ga parameters', same(ga.ga, {
   transaction_id: '1042', value: 515, currency: 'USD', tax: 2.5, shipping: 15,

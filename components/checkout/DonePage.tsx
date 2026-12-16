@@ -13,6 +13,7 @@ import { useCart } from '@/context/CartContext'
 import { STATUS_TOKEN, type Order } from '@/lib/checkout'
 import { CHECKOUT_NOTICE_KEY, CHECKOUT_STORAGE_KEY, INITIATED_KEY, doneView, pollDelayMs, type DoneView } from '@/lib/checkoutPage'
 import { getStatus } from '@/lib/checkoutClient'
+import { reportPurchase } from '@/lib/purchaseClient'
 import OrderView from './OrderView'
 
 type Seen = { kind: string; order?: Order }
@@ -48,6 +49,8 @@ export default function DonePage() {
           cleared.current = true
           clearCart() // only now, never on arrival
           try { window.localStorage.removeItem(CHECKOUT_STORAGE_KEY); window.sessionStorage.removeItem(INITIATED_KEY) } catch { /* nothing to clear */ }
+          // One purchase event per order (Meta through the server, then Google Analytics), never on the order page
+          if (answer.kind === 'order' && ['paid', 'shipped', 'delivered'].includes(answer.order.state)) void reportPurchase(token, answer.order.number)
         }
         return
       }
