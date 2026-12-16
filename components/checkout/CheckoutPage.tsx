@@ -603,7 +603,7 @@ export default function CheckoutPage() {
       // First the start call, through the wrapper: the name and phone reach admin (a pickup has no
       // address call) and the order is priced again from the catalog as it is now. Pay confirms only
       // an order the customer has already seen: anything else is shown, and Pay is pressed again.
-      // Captured NOW, before any await: what the customer is looking at (the order, the session's total
+      // Captured NOW, before any await: what the customer is looking at (the order, the pre-tax amount
       // and the chosen delivery option). Nothing below reads "what the page shows" again.
       const shownNow = psRef.current.start
       const captured: Captured = {
