@@ -1,0 +1,184 @@
+// Checks for the checkout page's own logic (lib/checkoutPage.ts): address rules, stored record,
+// what answers do to the page, when Pay is enabled and why not, the totals' words, the done
+// page's asking. Includes a recorded answer with several delivery offers.
+//
+// Usage: npx tsx scripts/verifyCheckoutPage.ts
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { parseStartAnswer, parseShippingAnswer, type StartData } from '../lib/checkout'
+import {
+  POLL_GIVE_UP_MS,
+  addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
+  emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
+  parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
+  type AddressForm, type PayInput, type PageState,
+} from '../lib/checkoutPage'
+
+let checks = 0
+let failures = 0
+function check(name: string, ok: boolean, detail?: string) {
+  checks++
+  if (!ok) {
+    failures++
+    console.log(`  FAIL ${name}${detail ? `: ${detail}` : ''}`)
+  }
+}
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+const TOKEN = 'abcdefghijklmnopqrstuvwxyz012345'
+const texas: AddressForm = { name: 'Stripe proof: Test Customer', phone: '', line1: '1 Test St', line2: '', city: 'Austin', state: 'TX', postal_code: '78701' }
+
+// address
+check('the Texas test address is complete', addressComplete(texas))
+check('empty form: name, line1, city, state, zip are missing', same(addressProblems(emptyAddress()), ['name', 'line1', 'city', 'state', 'postal_code']))
+check('state: a territory is refused', addressProblems({ ...texas, state: 'PR' }).includes('state'))
+check('state: a military code is refused', addressProblems({ ...texas, state: 'AE' }).includes('state'))
+check('state: DC is allowed', addressComplete({ ...texas, state: 'DC' }))
+check('state: lower case is fine', addressComplete({ ...texas, state: 'tx' }))
+for (const zip of ['7870', '787011', 'abcde', '78701-12']) check(`zip ${zip} refused`, addressProblems({ ...texas, postal_code: zip }).includes('postal_code'))
+for (const zip of ['78701', '78701-1234', '787011234']) check(`zip ${zip} accepted`, !addressProblems({ ...texas, postal_code: zip }).includes('postal_code'))
+check('phone: optional', addressComplete({ ...texas, phone: '' }))
+check('phone: 7+ digits with marks', addressComplete({ ...texas, phone: '(512) 555-0100' }))
+check('phone: too short refused', addressProblems({ ...texas, phone: '555' }).includes('phone'))
+check('line2 may be empty', addressComplete({ ...texas, line2: '' }))
+check('control characters refused', addressProblems({ ...texas, line1: 'a\u0007b' }).includes('line1') && addressProblems({ ...texas, city: 'Au​stin' }).includes('city'))
+check('spaces only is empty', addressProblems({ ...texas, city: '   ' }).includes('city'))
+check('body: tidy, upper-case state, country US', same(shippingBody({ ...texas, name: '  Stripe   proof ', state: 'tx' }), { name: 'Stripe proof', address: { line1: '1 Test St', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } }))
+check('body: optional parts appear when typed', (() => { const b = shippingBody({ ...texas, phone: '5125550100', line2: 'Apt 2' }); return b.phone === '5125550100' && b.address.line2 === 'Apt 2' })())
+check('key: the same address with other spacing is the same', addressKey(texas) === addressKey({ ...texas, city: ' Austin ', line1: '1  Test St', postal_code: '78701' }))
+check('key: another ZIP is another address', addressKey(texas) !== addressKey({ ...texas, postal_code: '78702' }))
+check('email: valid and not', emailValid('proof@example.test') && !emailValid('proof@') && !emailValid('') && !emailValid('a b@c.de'))
+check('form from a stored shipTo', same(formFromShipTo({ name: 'N', address: { line1: 'L', city: 'C', state: 'ca', postal_code: '90012' } }), { ...emptyAddress(), name: 'N', line1: 'L', city: 'C', state: 'CA', postal_code: '90012' }))
+check('admin field names map to the page', same(fieldsFromAdmin(['state', 'postal_code', 'line1']), ['state', 'postal_code', 'line1']) && same(fieldsFromAdmin(['address']), ['address']) && same(fieldsFromAdmin(['weird']), ['address']))
+
+// stored record
+{
+  const now = 1_800_000_000_000
+  const raw = serializeStoredCheckout({ checkoutId: 'abc', email: 'proof@example.test', expiresAt: now + 1000 })
+  check('stored: only three keys are written', same(Object.keys(JSON.parse(raw)).sort(), ['checkoutId', 'email', 'expiresAt']))
+  check('stored: round trip', same(parseStoredCheckout(raw, now), { checkoutId: 'abc', email: 'proof@example.test', expiresAt: now + 1000 }))
+  check('stored: past its expiry is nothing', same(parseStoredCheckout(raw, now + 2000), { checkoutId: null, email: '', expiresAt: null }))
+  for (const bad of [null, undefined, '', '{', '[]', 'null', '7', '{"checkoutId":5,"email":9}']) check(`stored: ${JSON.stringify(bad)} gives an empty record`, (() => { const r = parseStoredCheckout(bad as string, now); return r.checkoutId === null && r.email === '' })())
+  check('stored: stray keys are not kept', !('clientSecret' in (parseStoredCheckout(JSON.stringify({ checkoutId: 'a', email: '', expiresAt: now + 5, clientSecret: 'x' }), now) as object)))
+}
+
+// answers to page state
+const startJson = (extra: Record<string, unknown> = {}) => ({
+  checkoutId: '123e4567-e89b-42d3-a456-426614174000', statusToken: TOKEN, clientSecret: 'cs_test_A_secret_A', publishableKey: 'pk_test_x',
+  expiresAt: '2026-12-16T18:00:00Z', delivery: 'ship', subtotalCents: 100000, changes: [], shipping: { mode: 'calculated' }, shipTo: null, options: [], selectedId: null,
+  lines: [{ variantId: 'v1', title: 'The Harper', variantTitle: 'Blue', quantity: 2, unitCents: 50000, lineCents: 100000, imageSrc: null }],
+  ...extra,
+})
+const titleOf = (id: string | null) => ({ v9: 'The Holly', v1: 'The Harper' } as Record<string, string>)[id ?? ''] ?? null
+const started = (extra?: Record<string, unknown>): PageState => pageReducer(initialState(), { type: 'start', result: parseStartAnswer(200, startJson(extra)), titleOf })
+{
+  const s = started()
+  check('start ok: ready, lines frozen, secret held', s.phase === 'ready' && s.start?.lines.length === 1 && s.clientSecret === 'cs_test_A_secret_A' && s.shipping === 'idle')
+  const gone = started({ changes: [{ variantId: 'v9', reason: 'gone' }, { variantId: 'v1', reason: 'price' }] })
+  check('notices: gone and price', same(gone.notices, ['The Holly is no longer available. We removed it.', 'The price of The Harper changed.']))
+  check('notices: quantity', same(changeNotices([{ variantId: 'v1', reason: 'quantity' }], titleOf), ['We changed the quantity of The Harper.']))
+  check('notices: an unknown item is named plainly', changeNotices([{ variantId: 'zz', reason: 'gone' }], titleOf)[0] === 'An item is no longer available. We removed it.')
+  check('start with no lines left is empty', started({ lines: [], subtotalCents: 0 }).phase === 'empty')
+  check('start 422 empty: the cart is empty', pageReducer(initialState(), { type: 'start', result: parseStartAnswer(422, { problem: 'empty' }), titleOf }).phase === 'empty')
+  const closed = pageReducer(initialState(), { type: 'start', result: parseStartAnswer(409, { problem: 'closed', statusToken: TOKEN }), titleOf })
+  check('start closed: the order is shown by its token', closed.phase === 'closed' && closed.closedToken === TOKEN)
+  check('start retry: unavailable', pageReducer(initialState(), { type: 'start', result: parseStartAnswer(503, {}), titleOf }).phase === 'unavailable')
+  const reload = started({ shipTo: { name: 'N', address: { line1: 'a', city: 'b', state: 'TX', postal_code: '78701' } }, options: [{ id: 'shr_1', kind: 'carrier', label: 'Standard shipping (test)', amountCents: 1500 }], selectedId: 'shr_1' })
+  check('reload: offers and the chosen one come back', reload.shipping === 'offers' && reload.offers.length === 1 && reload.selectedId === 'shr_1')
+  const shipTo = (reload.start as StartData).shipTo
+  check('reload: the form is filled from shipTo', shipTo !== null && addressComplete({ ...formFromShipTo(shipTo), name: 'N' }))
+  const pickup = started({ delivery: 'pickup', shipping: { mode: 'pickup' } })
+  check('pickup start sets the delivery', pickup.delivery === 'pickup')
+
+  // shipping answers, with several offers
+  const many = parseShippingAnswer(200, {
+    options: [
+      { id: 'shr_a', kind: 'local_delivery', label: 'Local delivery', amountCents: 0, minDays: 1, maxDays: 2 },
+      { id: 'shr_b', kind: 'carrier', label: 'UPS Ground', amountCents: 6200, minDays: 3, maxDays: 5 },
+      { id: 'shr_c', kind: 'freight', label: 'Freight', amountCents: 14800 },
+    ],
+    selectedId: 'shr_a', totals: { subtotalCents: 100000, shippingCents: 0, taxCents: 0, totalCents: 100000 },
+  })
+  const withOffers = pageReducer(pageReducer(s, { type: 'working' }), { type: 'shipping', result: many })
+  check('several offers: all shown, the first selected', withOffers.shipping === 'offers' && withOffers.offers.length === 3 && withOffers.selectedId === 'shr_a')
+  check('picking an offer changes the selection only', pageReducer(withOffers, { type: 'picked', id: 'shr_b' }).selectedId === 'shr_b' && pageReducer(withOffers, { type: 'picked', id: 'shr_b' }).offers.length === 3)
+  check('an address change clears the offers and the choice', (() => { const r = pageReducer(withOffers, { type: 'addressEdited' }); return r.shipping === 'idle' && r.offers.length === 0 && r.selectedId === null })())
+  check('a new answer re-selects the first', pageReducer(pageReducer(withOffers, { type: 'picked', id: 'shr_c' }), { type: 'shipping', result: many }).selectedId === 'shr_a')
+  check('offer labels: free and priced', offerPrice(0) === 'Free' && offerPrice(1500) === '$15.00' && offerPrice(14800) === '$148.00')
+  check('offer days: range, one day, none, upper only', offerDays({ minDays: 3, maxDays: 5 }) === '3 to 5 business days' && offerDays({ minDays: 1, maxDays: 1 }) === '1 business day' && offerDays({}) === null && offerDays({ maxDays: 4 }) === '4 business days')
+
+  const noRates = pageReducer(s, { type: 'shipping', result: parseShippingAnswer(200, { options: [], problem: 'no_rates' }) })
+  check('no_rates: no offers, the secret is kept', noRates.shipping === 'no_rates' && noRates.clientSecret === 'cs_test_A_secret_A')
+  const newSecret = pageReducer(s, { type: 'shipping', result: parseShippingAnswer(200, { options: [], problem: 'no_rates', clientSecret: 'cs_test_B_secret_B' }) })
+  check('no_rates with a new secret: held, and the page sees it changed', newSecret.clientSecret === 'cs_test_B_secret_B' && secretChanged(s.clientSecret, newSecret.clientSecret) && !secretChanged(s.clientSecret, s.clientSecret) && !secretChanged('a', null))
+  const refused = pageReducer(s, { type: 'shipping', result: parseShippingAnswer(422, { problem: 'address', fields: ['state'] }) })
+  check('address 422 marks the fields', refused.shipping === 'refused' && same(refused.refused, ['state']))
+  const block = pageReducer(s, { type: 'shipping', result: parseShippingAnswer(422, { problem: 'address', fields: ['address'] }) })
+  check('address 422 on the whole block', same(block.refused, ['address']))
+  check('after a refusal, the next pricing clears the marks', pageReducer(block, { type: 'working' }).refused.length === 0)
+  check('afterShipping: each answer', afterShipping(many).do === 'show' && afterShipping({ kind: 'expired' }).do === 'restart' && afterShipping({ kind: 'closed' }).do === 'closed' && afterShipping({ kind: 'pickup' }).do === 'startAgain' && afterShipping({ kind: 'retry' }).do === 'retry' && afterShipping({ kind: 'no_rates', clientSecret: null }).do === 'show' && afterShipping({ kind: 'address', fields: [] }).do === 'show')
+  check('expired shipping leaves the state for the page to restart', pageReducer(withOffers, { type: 'shipping', result: { kind: 'expired' } }).shipping === 'idle')
+
+  // the browser cart after admin froze the lines
+  const data = (started({ changes: [{ variantId: 'v9', reason: 'gone' }, { variantId: 'v1', reason: 'quantity' }], lines: [{ variantId: 'v1', title: 't', variantTitle: '', quantity: 99, unitCents: 1, lineCents: 99, imageSrc: null }] }).start) as StartData
+  check('cart: gone removed, a clamped quantity follows', same(cartAfterStart([{ variantId: 'v9', quantity: 1 }, { variantId: 'v1', quantity: 150 }], data), [{ variantId: 'v1', quantity: 99 }]))
+  const noChange = (started().start) as StartData
+  check('cart: unchanged lines stay', same(cartAfterStart([{ variantId: 'v1', quantity: 2 }], noChange), [{ variantId: 'v1', quantity: 2 }]))
+}
+
+// Pay
+{
+  const base: PayInput = { delivery: 'ship', ready: true, canConfirm: true, shippingChosen: true, contactOk: true, addressOk: true, shipping: 'offers', offersStale: false, busy: false, total: '$1,015.00' }
+  const v = (o: Partial<PayInput>) => payView({ ...base, ...o })
+  check('pay: everything ready is enabled with the total', v({}).enabled && v({}).label === 'Pay $1,015.00' && v({}).reason === null)
+  check('pay: no total yet says only Pay', v({ total: null }).label === 'Pay')
+  check('pay: not loaded', !v({ ready: false }).enabled)
+  check('pay: no contact', !v({ contactOk: false }).enabled && /name and email/.test(v({ contactOk: false }).reason ?? ''))
+  check('pay: no address says why, in the brief\'s words', !v({ addressOk: false }).enabled && v({ addressOk: false }).reason === 'Enter your address to see delivery options.')
+  check('pay: pricing in flight', !v({ shipping: 'working' }).enabled)
+  check('pay: offers stale', !v({ offersStale: true }).enabled)
+  check('pay: no option chosen (session.shipping null)', !v({ shippingChosen: false }).enabled)
+  check('pay: canConfirm false', !v({ canConfirm: false }).enabled)
+  check('pay: busy', !v({ busy: true }).enabled)
+  check('pay: no_rates hides the button', !v({ shipping: 'no_rates' }).show)
+  check('pay: a refused address gives the reason', !v({ shipping: 'refused' }).enabled && /verify this address/.test(v({ shipping: 'refused' }).reason ?? ''))
+  check('pay: pickup needs no address or option', v({ delivery: 'pickup', addressOk: false, shippingChosen: false, shipping: 'idle' }).enabled)
+  check('pay: pickup still needs contact and canConfirm', !v({ delivery: 'pickup', contactOk: false }).enabled && !v({ delivery: 'pickup', canConfirm: false }).enabled)
+  check('pay: every disabled state has a reason', ([{ ready: false }, { contactOk: false }, { addressOk: false }, { shipping: 'working' }, { offersStale: true }, { shippingChosen: false }, { canConfirm: false }, { busy: true }] as Partial<PayInput>[]).every((o) => v(o).reason))
+}
+
+// totals
+{
+  const m = (amount: string, minor: number) => ({ amount, minorUnitsAmount: minor })
+  const session = (shipMinor: number, taxStatus = 'ready') => ({ total: { subtotal: m('$1,000.00', 100000), shippingRate: m(`$${(shipMinor / 100).toFixed(2)}`, shipMinor), taxExclusive: m('$0.00', 0), total: m('$1,015.00', 101500) }, tax: { status: taxStatus } })
+  check('totals: before an address', same(totalRows(session(0, 'requires_shipping_address'), 'ship', false).map((r) => r.value), ['$1,000.00', 'Enter your address', 'Calculated at the next step', '$1,015.00']))
+  check('totals: with a chosen offer, Stripe\'s own strings', same(totalRows(session(1500), 'ship', true).map((r) => r.value), ['$1,000.00', '$15.00', '$0.00', '$1,015.00']))
+  check('totals: a free offer says Free', totalRows(session(0), 'ship', true)[1].value === 'Free')
+  check('totals: pickup', totalRows(session(0), 'pickup', false)[1].value === 'Free pickup')
+  check('totals: pickup tax waits for the card ZIP', totalRows(session(0, 'requires_billing_address'), 'pickup', false)[2].value === 'Calculated at the next step' && totalRows(session(0, 'ready'), 'pickup', false)[2].value === '$0.00')
+  check('totals: the last row is strong', totalRows(session(0), 'pickup', false)[3].strong === true)
+  check('totals: no session, no rows', totalRows(null, 'ship', false).length === 0)
+}
+
+// done page
+{
+  check('poll: 1 s first, growing, capped at 5 s', pollDelayMs(0) === 1000 && pollDelayMs(1) > 1000 && pollDelayMs(100) === 5000 && [...Array(30).keys()].every((n) => pollDelayMs(n) >= pollDelayMs(n - 1 < 0 ? 0 : n - 1) && pollDelayMs(n) <= 5000))
+  check('done: no answer yet is confirming', doneView(null, 0).kind === 'confirming')
+  check('done: confirming stays confirming for two minutes', doneView({ kind: 'confirming' }, POLL_GIVE_UP_MS - 1).kind === 'confirming')
+  check('done: then the "taking longer" line', doneView({ kind: 'confirming' }, POLL_GIVE_UP_MS).kind === 'slow')
+  check('done: a failed ask (retry) does not end the loop', doneView({ kind: 'retry' }, 5000).kind === 'confirming' && doneView(null, 5000).kind === 'confirming')
+  check('done: paid, open, expired, missing', doneView({ kind: 'order' }, 0).kind === 'paid' && doneView({ kind: 'open' }, 0).kind === 'open' && doneView({ kind: 'expired' }, 0).kind === 'expired' && doneView({ kind: 'not_found' }, 0).kind === 'missing')
+  check('done: an order beats a long wait', doneView({ kind: 'order' }, POLL_GIVE_UP_MS * 2).kind === 'paid')
+  check('order words', orderStateWords('paid') === 'Paid. We are building it.' && orderStateWords('shipped') === 'Shipped' && orderStateWords('delivered') === 'Delivered' && orderStateWords('refunded') === 'Refunded' && orderStateWords('cancelled') === 'Cancelled')
+  check('delivery words', deliveryWords('pickup', null) === 'Pick up in Los Angeles' && deliveryWords('shipping', { city: 'Austin', state: 'TX' }) === 'Shipping to Austin, TX' && deliveryWords('local_delivery', { city: 'Los Angeles', state: 'CA' }) === 'Local delivery to Los Angeles, CA')
+}
+
+// copy rule: no em dashes in customer-facing words
+{
+  const src = readFileSync(join(__dirname, '../lib/checkoutPage.ts'), 'utf8')
+  check('copy: no em dash in the page logic', !src.includes('—'))
+  check('lib/checkoutPage.ts uses no window, localStorage, React or process.env', !/\bwindow\b|localStorage|from 'react'|process\.env/.test(src.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')))
+}
+
+console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
+process.exit(failures === 0 ? 0 : 1)

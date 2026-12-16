@@ -1,0 +1,392 @@
+// The checkout page's logic that is not Stripe: pure, no React, no window, no network. The
+// component (components/checkout/CheckoutPage.tsx) is thin glue over this. Checked by
+// scripts/verifyCheckoutPage.ts.
+//
+// Money on the page comes from Stripe's session, through the checkout object: this file only
+// chooses which words to put beside a figure Stripe gave, never adds one.
+import {
+  US_STATES,
+  type Delivery,
+  type LineChange,
+  type Offer,
+  type ShipTo,
+  type ShippingRequest,
+  type ShippingResult,
+  type StartData,
+  type StartResult,
+} from '@/lib/checkout'
+
+export const CHECKOUT_STORAGE_KEY = 'squarage_checkout_v1'
+
+// --- what the browser stores: the checkout id, the email, when the checkout ends -----------------
+
+export type StoredCheckout = { checkoutId: string | null; email: string; expiresAt: number | null }
+
+export const emptyStored = (): StoredCheckout => ({ checkoutId: null, email: '', expiresAt: null })
+
+/** Reads the stored record. Anything unreadable, or past its expiry, is nothing. Never throws. */
+export function parseStoredCheckout(raw: string | null | undefined, now: number): StoredCheckout {
+  if (typeof raw !== 'string' || raw === '') return emptyStored()
+  let data: unknown
+  try {
+    data = JSON.parse(raw)
+  } catch {
+    return emptyStored()
+  }
+  if (typeof data !== 'object' || data === null) return emptyStored()
+  const { checkoutId, email, expiresAt } = data as Record<string, unknown>
+  const id = typeof checkoutId === 'string' && checkoutId.length > 0 && checkoutId.length <= 255 ? checkoutId : null
+  const at = typeof expiresAt === 'number' && Number.isFinite(expiresAt) ? expiresAt : null
+  if (at !== null && at <= now) return emptyStored() // the checkout ended: its id and email go with it
+  return { checkoutId: id, email: typeof email === 'string' ? email.slice(0, 320) : '', expiresAt: at }
+}
+
+/** Only these three keys are ever written. */
+export function serializeStoredCheckout(stored: StoredCheckout): string {
+  return JSON.stringify({ checkoutId: stored.checkoutId, email: stored.email, expiresAt: stored.expiresAt })
+}
+
+// --- the form ------------------------------------------------------------------------------------
+
+export type AddressForm = { name: string; phone: string; line1: string; line2: string; city: string; state: string; postal_code: string }
+export const emptyAddress = (): AddressForm => ({ name: '', phone: '', line1: '', line2: '', city: '', state: '', postal_code: '' })
+
+export type FieldKey = 'email' | 'name' | 'phone' | 'line1' | 'line2' | 'city' | 'state' | 'postal_code' | 'address'
+
+const STATE_CODES = new Set(US_STATES.map(([code]) => code))
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const ZIP = /^\d{5}(?:-?\d{4})?$/
+const PHONE = /^[0-9+()\-. ]{7,30}$/
+/** Control and zero-width characters belong in no address field (admin refuses them too). */
+const UNSEEN = /[\p{Cc}​-‍⁠﻿]/u
+
+const tidy = (value: string) => value.replace(/\s+/g, ' ').trim()
+const textOk = (value: string, max: number) => !UNSEEN.test(value) && tidy(value).length >= 1 && tidy(value).length <= max
+
+export const emailValid = (email: string) => email.length <= 320 && EMAIL.test(email.trim())
+
+/** The fields admin would refuse, by the same rule: name, line 1, city, a state of the 50 and DC, a 5 or 9 digit ZIP; a phone only if typed. */
+export function addressProblems(form: AddressForm): FieldKey[] {
+  const bad: FieldKey[] = []
+  if (!textOk(form.name, 200)) bad.push('name')
+  const phone = form.phone.trim()
+  if (phone !== '' && !(PHONE.test(phone) && (phone.match(/\d/g)?.length ?? 0) >= 7)) bad.push('phone')
+  if (!textOk(form.line1, 200)) bad.push('line1')
+  if (form.line2.trim() !== '' && !textOk(form.line2, 200)) bad.push('line2')
+  if (!textOk(form.city, 100)) bad.push('city')
+  if (!STATE_CODES.has(form.state.trim().toUpperCase())) bad.push('state')
+  if (!ZIP.test(form.postal_code.trim())) bad.push('postal_code')
+  return bad
+}
+
+/** Ready to send for pricing. A shipping call is made only when this is true, never per keystroke. */
+export const addressComplete = (form: AddressForm) => addressProblems(form).length === 0
+
+/** The request body for admin's shipping call. Call only when addressComplete. */
+export function shippingBody(form: AddressForm): ShippingRequest {
+  return {
+    name: tidy(form.name),
+    ...(form.phone.trim() ? { phone: form.phone.trim() } : {}),
+    address: {
+      line1: tidy(form.line1),
+      ...(form.line2.trim() ? { line2: tidy(form.line2) } : {}),
+      city: tidy(form.city),
+      state: form.state.trim().toUpperCase(),
+      postal_code: form.postal_code.trim(),
+      country: 'US',
+    },
+  }
+}
+
+/** A comparison key: the same address typed again (or with other spacing) is not a change. */
+export function addressKey(form: AddressForm): string {
+  const b = shippingBody(form)
+  return JSON.stringify([b.name, b.phone ?? '', b.address.line1, b.address.line2 ?? '', b.address.city, b.address.state, b.address.postal_code.replace('-', '')])
+}
+
+/** The form fields filled from the address admin stored (a reload). */
+export function formFromShipTo(shipTo: ShipTo, previous: AddressForm = emptyAddress()): AddressForm {
+  return {
+    ...previous,
+    name: shipTo.name,
+    phone: shipTo.phone ?? '',
+    line1: shipTo.address.line1,
+    line2: shipTo.address.line2 ?? '',
+    city: shipTo.address.city,
+    state: shipTo.address.state.toUpperCase(),
+    postal_code: shipTo.address.postal_code,
+  }
+}
+
+const ADMIN_FIELD: Record<string, FieldKey> = {
+  name: 'name', phone: 'phone', line1: 'line1', line2: 'line2', city: 'city', state: 'state', postal_code: 'postal_code', address: 'address',
+}
+/** The fields admin named in a 422, as this page's keys. A name it does not know marks the whole address. */
+export function fieldsFromAdmin(fields: string[]): FieldKey[] {
+  const out = new Set<FieldKey>()
+  for (const f of fields) out.add(ADMIN_FIELD[f] ?? 'address')
+  return [...out]
+}
+
+export const FIELD_MESSAGES: Record<FieldKey, string> = {
+  email: 'Enter a valid email.',
+  name: 'Enter your full name.',
+  phone: 'Enter a phone number, or leave it empty.',
+  line1: 'Enter your street address.',
+  line2: 'Check this line.',
+  city: 'Enter your city.',
+  state: 'Choose your state.',
+  postal_code: 'Enter a 5 digit ZIP code.',
+  address: "We couldn't verify this address. Check it and try again.",
+}
+
+export const ADDRESS_REFUSED = FIELD_MESSAGES.address
+
+// --- what the answers do to the page ----------------------------------------------------------------
+
+/** What the notice above the order says for each change. `titleOf` gives the name of an item the page showed before. */
+export function changeNotices(changes: LineChange[], titleOf: (variantId: string | null) => string | null): string[] {
+  const out: string[] = []
+  for (const change of changes) {
+    const title = titleOf(change.variantId) ?? 'An item'
+    if (change.reason === 'gone') out.push(`${title} is no longer available. We removed it.`)
+    else if (change.reason === 'price') out.push(`The price of ${title} changed.`)
+    else out.push(`We changed the quantity of ${title}.`)
+  }
+  return out
+}
+
+/** The browser's cart after admin froze the lines: gone variants out, quantities as frozen. The prices are not stored. */
+export function cartAfterStart(storedLines: { variantId: string; quantity: number }[], data: StartData): { variantId: string; quantity: number }[] {
+  const frozen = new Map(data.lines.filter((l) => l.variantId).map((l) => [l.variantId as string, l.quantity]))
+  const gone = new Set(data.changes.filter((c) => c.reason === 'gone' && c.variantId).map((c) => c.variantId as string))
+  const next: { variantId: string; quantity: number }[] = []
+  for (const line of storedLines) {
+    if (gone.has(line.variantId)) continue
+    const quantity = frozen.get(line.variantId)
+    if (quantity !== undefined) next.push({ variantId: line.variantId, quantity })
+    else if (data.changes.length === 0) next.push(line) // no change named: leave the line be
+  }
+  return next
+}
+
+export type Phase = 'loading' | 'ready' | 'empty' | 'closed' | 'unavailable'
+export type ShippingStatus = 'idle' | 'working' | 'offers' | 'no_rates' | 'refused'
+
+export type PageState = {
+  phase: Phase
+  closedToken: string | null
+  delivery: Delivery
+  start: StartData | null
+  clientSecret: string | null
+  notices: string[]
+  shipping: ShippingStatus
+  offers: Offer[]
+  selectedId: string | null
+  /** Fields admin refused in its last answer. */
+  refused: FieldKey[]
+}
+
+export const initialState = (delivery: Delivery = 'ship'): PageState => ({
+  phase: 'loading', closedToken: null, delivery, start: null, clientSecret: null, notices: [], shipping: 'idle', offers: [], selectedId: null, refused: [],
+})
+
+export type PageEvent =
+  | { type: 'start'; result: StartResult; titleOf: (variantId: string | null) => string | null }
+  | { type: 'working' }
+  | { type: 'shipping'; result: ShippingResult }
+  | { type: 'picked'; id: string }
+  | { type: 'addressEdited' }
+
+/** What a start answer does to the page: the frozen order, a notice for each change, the offers a reload brings back. */
+export function pageReducer(state: PageState, event: PageEvent): PageState {
+  switch (event.type) {
+    case 'start': {
+      const { result } = event
+      if (result.kind === 'ok') {
+        const d = result.data
+        return {
+          ...state,
+          phase: d.lines.length === 0 ? 'empty' : 'ready',
+          closedToken: null,
+          delivery: d.delivery,
+          start: d,
+          clientSecret: d.clientSecret,
+          notices: changeNotices(d.changes, event.titleOf),
+          shipping: d.options.length > 0 ? 'offers' : 'idle',
+          offers: d.options,
+          selectedId: d.selectedId,
+          refused: [],
+        }
+      }
+      if (result.kind === 'closed') return { ...state, phase: 'closed', closedToken: result.statusToken }
+      if (result.kind === 'empty') return { ...state, phase: 'empty', start: null, clientSecret: null }
+      return { ...state, phase: 'unavailable' }
+    }
+    case 'working':
+      return { ...state, shipping: 'working', refused: [] }
+    case 'shipping': {
+      const r = event.result
+      if (r.kind === 'offers') return { ...state, shipping: 'offers', offers: r.options, selectedId: r.selectedId, refused: [] }
+      if (r.kind === 'no_rates') return { ...state, shipping: 'no_rates', offers: [], selectedId: null, clientSecret: r.clientSecret ?? state.clientSecret, refused: [] }
+      if (r.kind === 'address') return { ...state, shipping: 'refused', offers: [], selectedId: null, refused: fieldsFromAdmin(r.fields) }
+      return { ...state, shipping: 'idle' } // expired, closed, pickup, retry: the page decides (afterShipping)
+    }
+    case 'picked':
+      return { ...state, selectedId: event.id }
+    case 'addressEdited':
+      // The offers were priced for another address; their ids stop working at the next update
+      return state.shipping === 'idle' ? state : { ...state, shipping: 'idle', offers: [], selectedId: null }
+  }
+}
+
+export type AfterShipping =
+  | { do: 'show' } // offers, no_rates or a refused address: the state already says it
+  | { do: 'restart' } // the session can no longer be updated: start again with the same checkout id, then post the address again
+  | { do: 'closed' } // paid already: ask the status route
+  | { do: 'retry' } // a failure: say so, allow another try
+  | { do: 'startAgain' } // the checkout took the other shape: the delivery choice raced
+
+export function afterShipping(result: ShippingResult): AfterShipping {
+  switch (result.kind) {
+    case 'offers': case 'no_rates': case 'address': return { do: 'show' }
+    case 'expired': return { do: 'restart' }
+    case 'closed': return { do: 'closed' }
+    case 'pickup': return { do: 'startAgain' }
+    default: return { do: 'retry' }
+  }
+}
+
+/** True when the page must make a new Stripe checkout object: the client secret changed. */
+export const secretChanged = (before: string | null, after: string | null) => after !== null && after !== before
+
+// --- Pay ------------------------------------------------------------------------------------
+
+export type PayInput = {
+  delivery: Delivery
+  /** The checkout object has loaded and the session reads. */
+  ready: boolean
+  canConfirm: boolean
+  /** session.shipping is not null */
+  shippingChosen: boolean
+  contactOk: boolean
+  addressOk: boolean
+  shipping: ShippingStatus
+  /** The address typed is not the one priced yet. */
+  offersStale: boolean
+  /** A server update, an email update or a payment is in flight. */
+  busy: boolean
+  total: string | null
+}
+
+export type PayView = { show: boolean; enabled: boolean; label: string; reason: string | null }
+
+/** Which words the Pay button wears and why it is disabled. The reason is shown beside the button. */
+export function payView(i: PayInput): PayView {
+  const label = i.total ? `Pay ${i.total}` : 'Pay'
+  if (i.delivery === 'ship' && i.shipping === 'no_rates') return { show: false, enabled: false, label, reason: null }
+  const off = (reason: string): PayView => ({ show: true, enabled: false, label, reason })
+  if (!i.ready) return off('Loading the payment form.')
+  if (!i.contactOk) return off('Enter your name and email to continue.')
+  if (i.delivery === 'ship') {
+    if (!i.addressOk) return off('Enter your address to see delivery options.')
+    if (i.shipping === 'refused') return off(ADDRESS_REFUSED)
+    if (i.shipping === 'working' || i.offersStale) return off('Finding delivery options.')
+    if (!i.shippingChosen) return off('Choose a delivery option.')
+  }
+  if (i.busy) return off('One moment.')
+  if (!i.canConfirm) return off('Finishing your details.')
+  return { show: true, enabled: true, label, reason: null }
+}
+
+/** Stripe's confirm answered `no longer active`: matched on the words only as a hint; the page asks its own server either way. */
+export const inactiveMessage = (message: string | null | undefined) => /no longer active/i.test(message ?? '')
+
+// --- the numbers beside the order -------------------------------------------------------------
+
+type Money = { amount: string; minorUnitsAmount: number }
+export type SessionTotals = {
+  total: { subtotal: Money; shippingRate: Money; taxExclusive: Money; taxInclusive?: Money; total: Money }
+  tax?: { status?: string } | null
+}
+
+export type TotalRow = { label: string; value: string; strong?: boolean }
+
+/** The four rows, every figure Stripe's own string. Words stand in only where Stripe has nothing to give yet. */
+export function totalRows(session: SessionTotals | null, delivery: Delivery, shippingChosen: boolean): TotalRow[] {
+  if (!session) return []
+  const t = session.total
+  const shipping = delivery === 'pickup' ? 'Free pickup' : !shippingChosen ? 'Enter your address' : t.shippingRate.minorUnitsAmount === 0 ? 'Free' : t.shippingRate.amount
+  const taxReady = delivery === 'ship' ? shippingChosen : (session.tax?.status ?? 'ready') === 'ready'
+  return [
+    { label: 'Subtotal', value: t.subtotal.amount },
+    { label: 'Shipping', value: shipping },
+    { label: 'Tax', value: taxReady ? t.taxExclusive.amount : 'Calculated at the next step' },
+    { label: 'Total', value: t.total.amount, strong: true },
+  ]
+}
+
+/** "Free" or the price, formatted from whole cents for an offer (Stripe formats its own session figures). */
+export function offerPrice(cents: number): string {
+  if (cents === 0) return 'Free'
+  return `$${(cents / 100).toFixed(2)}`
+}
+
+/** "3 to 5 business days", "2 business days", or nothing when admin gave no estimate. */
+export function offerDays(offer: Pick<Offer, 'minDays' | 'maxDays'>): string | null {
+  const { minDays, maxDays } = offer
+  if (minDays === undefined && maxDays === undefined) return null
+  const low = minDays ?? maxDays as number
+  const high = maxDays ?? low
+  const unit = high === 1 ? 'business day' : 'business days'
+  return low === high ? `${high} ${unit}` : `${low} to ${high} ${unit}`
+}
+
+/** Whole cents as dollars, for a line's price from the frozen lines (a line is not one of Stripe's session totals). */
+export function lineMoney(cents: number): string {
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100)
+}
+
+// --- the done page's asking ---------------------------------------------------------------------
+
+/** Wait before asking again: 1 s, growing gently to 5 s. `attempt` counts from 0. */
+export function pollDelayMs(attempt: number): number {
+  return Math.min(5000, 1000 + attempt * 500)
+}
+export const POLL_GIVE_UP_MS = 120_000
+
+export type DoneView =
+  | { kind: 'confirming' }
+  | { kind: 'slow' }
+  | { kind: 'paid' }
+  | { kind: 'open' }
+  | { kind: 'expired' }
+  | { kind: 'missing' }
+
+/** What the done page shows for the last answer and how long it has been asking. A failed ask is not an answer: the loop goes on. */
+export function doneView(answer: { kind: string } | null, elapsedMs: number): DoneView {
+  const k = answer?.kind
+  if (k === 'order') return { kind: 'paid' }
+  if (k === 'open') return { kind: 'open' }
+  if (k === 'expired') return { kind: 'expired' }
+  if (k === 'not_found') return { kind: 'missing' }
+  return elapsedMs >= POLL_GIVE_UP_MS ? { kind: 'slow' } : { kind: 'confirming' }
+}
+
+/** Plain words for an order's state (the order page and the done page). */
+export function orderStateWords(state: string): string {
+  switch (state) {
+    case 'paid': return 'Paid. We are building it.'
+    case 'shipped': return 'Shipped'
+    case 'delivered': return 'Delivered'
+    case 'refunded': return 'Refunded'
+    case 'cancelled': return 'Cancelled'
+    default: return 'Confirmed'
+  }
+}
+
+export function deliveryWords(delivery: 'shipping' | 'local_delivery' | 'pickup', shipTo: { city: string; state: string } | null): string {
+  if (delivery === 'pickup') return 'Pick up in Los Angeles'
+  const where = shipTo ? ` to ${shipTo.city}, ${shipTo.state}` : ''
+  return delivery === 'local_delivery' ? `Local delivery${where}` : `Shipping${where}`
+}
