@@ -5,6 +5,10 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-17 — A custom link pays on /checkout (admin mode)
+
+On `storefront` (not shipped). `/checkout?link=<token>&option=<n>`, where a link with `checkout: 'site'` sends Place Order and Pay Now, is now that link's checkout: the same page and Stripe card fields, the start call sends `{ link: { token, option } }` with `delivery: 'ship'`, and admin's `shipping.mode` decides the address step (calculated, fixed, free, or pickup for an invoice with no delivery). The cart is never read, shown or cleared; a link's stored record is its own and holds a hash of the token, never the token; the done page empties the cart only for a cart's order. A link that is not available, malformed or paid has its own plain pages. Shopify mode is as before.
+
 ## 2026-12-16 — The website checkout (admin mode)
 
 On `storefront` (not shipped). `/checkout` (Stripe's card fields in the site's own page), `/checkout/done`, `/order/[token]`, three server routes under `/api/checkout`, and one new dependency, `@stripe/stripe-js` (pure loader). Also, in admin mode only: `Permissions-Policy` allows `payment` for Stripe's frames on `/checkout` only; a scrubber keeps status tokens and a custom link's token out of Meta and GA (addresses and referrers), Clarity is not loaded on checkout and order pages, the pixel is off on token pages, and exits from token pages are full page loads. Fix round 1 (2026-12-16): Pay confirms only an order the customer has seen, the cart changing under the page re-runs start, shipping failures are shown and retried, and the Shopify-mode site is exactly as before (checked against `ee08c5a`: same script tags, same header). Pay Now on a link page leaves by a full page load and is re-enabled after Back (both modes).
