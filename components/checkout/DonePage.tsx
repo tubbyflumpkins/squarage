@@ -4,14 +4,16 @@
 // page here itself. The address says nothing about whether the payment worked, so the page asks
 // its own server (which asks admin) and shows what the answer says:
 //   confirming: ask again, gently (1 s growing to 5 s), for about two minutes; a failed ask does not
-//     stop the loop and does not leave the page;
-//   paid or later: the order, and only now the cart and the stored checkout are cleared;
+//     stop the loop and does not leave the page. When admin itself says "confirming" (Stripe holds the
+//     session as complete) the cart and the stored checkout are cleared at once, so a tab closed before
+//     the order shows leaves no bought cart behind;
+//   paid or later: the order (and the same clearing, if it was not done yet);
 //   open: back to /checkout with one line; expired: a plain line with a way back; 404 or no token.
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useCart } from '@/context/CartContext'
 import { STATUS_TOKEN, type Order } from '@/lib/checkout'
-import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, checkoutKindOf, donePlan, doneView, forgetCheckoutKind, nextPollDelayMs, type CheckoutKind, type DoneView } from '@/lib/checkoutPage'
+import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, checkoutKindOf, donePlan, doneEmptiesNow, doneView, forgetCheckoutKind, nextPollDelayMs, type CheckoutKind, type DoneView } from '@/lib/checkoutPage'
 import { getStatus } from '@/lib/checkoutClient'
 import { reportPurchase } from '@/lib/purchaseClient'
 import OrderView from './OrderView'
@@ -27,6 +29,10 @@ export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonl
   // This browser started the order as a custom link's checkout (not a cart's)
   const [fromLink, setFromLink] = useState(false)
   const cleared = useRef(false)
+  const reported = useRef(false)
+  // The placeholder keeps the number of lines the cart had on arrival (the cart is emptied while the page still waits)
+  const ghostCount = useRef<number | null>(null)
+  if (ghostCount.current === null && cart.lineItems.length > 0) ghostCount.current = cart.lineItems.length
 
   useEffect(() => {
     const t = new URLSearchParams(window.location.search).get('t')
@@ -52,20 +58,24 @@ export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonl
       const next = doneView(answer, elapsed)
       setSeen({ kind: answer.kind, order: answer.kind === 'order' ? answer.order : undefined })
       setView(next)
+      // As soon as admin says the payment was made (the order, or "being confirmed"), never on arrival and never on
+      // this page's own waiting view: only what the mark says this order was. The cart is emptied for a cart's
+      // order alone; a link's order, or one with no mark, leaves it be. The mark is used once.
+      if (doneEmptiesNow(answer.kind) && !cleared.current) {
+        cleared.current = true
+        const plan = donePlan(kind)
+        if (plan.clearCart) clearCart()
+        try {
+          for (const key of plan.local) window.localStorage.removeItem(key)
+          for (const key of plan.session) window.sessionStorage.removeItem(key)
+          window.localStorage.setItem(CHECKOUT_KINDS_KEY, forgetCheckoutKind(window.localStorage.getItem(CHECKOUT_KINDS_KEY), token))
+        } catch { /* nothing to clear */ }
+      }
       if (next.kind === 'paid') {
-        if (!cleared.current) {
-          cleared.current = true
-          // Only now, never on arrival, and only what the mark says this order was: the cart is emptied for a
-          // cart's order alone; a link's order, or one with no mark, leaves it be. The mark is used once.
-          const plan = donePlan(kind)
-          if (plan.clearCart) clearCart()
-          try {
-            for (const key of plan.local) window.localStorage.removeItem(key)
-            for (const key of plan.session) window.sessionStorage.removeItem(key)
-            window.localStorage.setItem(CHECKOUT_KINDS_KEY, forgetCheckoutKind(window.localStorage.getItem(CHECKOUT_KINDS_KEY), token))
-          } catch { /* nothing to clear */ }
-          // One purchase event per order (Meta through the server, then Google Analytics), never on the order page
-          if (answer.kind === 'order' && ['paid', 'shipped', 'delivered'].includes(answer.order.state)) void reportPurchase(token, answer.order)
+        // One purchase event per order (Meta through the server, then Google Analytics), never on the order page
+        if (!reported.current && answer.kind === 'order' && ['paid', 'shipped', 'delivered'].includes(answer.order.state)) {
+          reported.current = true
+          void reportPurchase(token, answer.order)
         }
         return
       }
@@ -91,7 +101,7 @@ export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonl
     <main className="min-h-[100dvh] bg-cream pt-[60px] md:pt-[90px] lg:pt-[98px]">
       <div className="mx-auto max-w-xl px-4 py-8 md:px-8 md:py-12">
         <h1 className="mb-8 font-neue-haas text-3xl font-bold text-squarage-black md:text-4xl">Thank you</h1>
-        <Body token={token} view={view} order={seen?.order} fromLink={fromLink} photoOrigins={photoOrigins} ghostLines={fromLink ? [true] : cart.lineItems.length > 0 ? cart.lineItems.map(() => false) : [false, false]} />
+        <Body token={token} view={view} order={seen?.order} fromLink={fromLink} photoOrigins={photoOrigins} ghostLines={fromLink ? [true] : Array.from({ length: ghostCount.current ?? 2 }, () => false)} />
       </div>
     </main>
   )

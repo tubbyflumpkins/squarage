@@ -160,6 +160,16 @@ export function donePlan(kind: CheckoutKind | null): { clearCart: boolean; local
   return { clearCart: false, local: [], session: [] }
 }
 
+/**
+ * When the done page empties what `donePlan` names: as soon as admin itself says the order exists or the
+ * payment is being confirmed (Stripe holds the session as complete), so a tab closed in the seconds
+ * before the order shows does not leave a bought cart behind. Never on the page's own waiting view,
+ * which also covers a status call that failed.
+ */
+export function doneEmptiesNow(answerKind: string | null | undefined): boolean {
+  return answerKind === 'order' || answerKind === 'confirming'
+}
+
 /** The keys a checkout of this kind stores its record and its InitiateCheckout mark under. */
 export const storageKeysFor = (asLink: boolean) => (asLink ? { record: LINK_STORAGE_KEY, initiated: LINK_INITIATED_KEY } : { record: CHECKOUT_STORAGE_KEY, initiated: INITIATED_KEY })
 
