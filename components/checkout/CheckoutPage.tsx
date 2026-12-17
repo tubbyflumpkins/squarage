@@ -41,6 +41,10 @@ import {
   repriceAfterEdit,
   ORDER_UPDATING,
   choiceAfterEdit,
+  cardLineAfterEdit,
+  editMayLoseRates,
+  CARD_AGAIN,
+  NO_RATES_FOR_QUANTITY,
   EDIT_QUIET_MS,
   EDIT_RETRY_MS,
   ORDER_UPDATE_FAILED,
@@ -181,6 +185,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const [pickError, setPickError] = useState<string | null>(null)
   const [choiceNotice, setChoiceNotice] = useState<string | null>(null) // after an edit of the order: what became of the delivery choice
+  const cardTyped = useRef(false) // Stripe's fields hold something (its change event says only that, never what)
+  const [cardAgain, setCardAgain] = useState(false) // an edit replaced the session and the typed card went with it
+  const ratesWatch = useRef(false) // an edit of a priced order came back with no offers: no rate for the address now means the quantity
+  const [noRatesByEdit, setNoRatesByEdit] = useState(false)
   // The delivery choice an edit of the order should keep, while the offers for the new lines are still to come (by the address post)
   const choiceWanted = useRef<{ kind: string; label: string } | null>(null)
   const [pageNotice, setPageNotice] = useState<string | null>(null)
@@ -555,7 +563,11 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       entry = checkoutEntry(stripe, secret, seed)
       entryRef.current = entry
       entry.listeners.add(onChange)
-      unmount = mountPayment(entry, paymentContainer)
+      if (!existed) cardTyped.current = false // a new form is empty
+      unmount = mountPayment(entry, paymentContainer, (empty) => {
+        cardTyped.current = !empty
+        if (!empty) setCardAgain(false)
+      })
       const loaded = await entry.loaded.catch(() => null)
       if (cancelled) return
       if (!loaded || loaded.type === 'error') {
@@ -690,6 +702,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       // Offers that an edit of the order was waiting for: the customer's choice is kept where it is still offered
       const wanted = choiceWanted.current
       choiceWanted.current = null
+      // No rate after an edit of a priced order: the words name the quantity. They stay until a rate is found or the address changes
+      if (result.kind === 'no_rates' && ratesWatch.current) setNoRatesByEdit(true)
+      if (result.kind === 'offers') setNoRatesByEdit(false)
+      if (result.kind !== 'retry') ratesWatch.current = false
       if (wanted && result.kind === 'offers') await keepChoiceRef.current(wanted, result.options, result.selectedId)
       if (result.kind === 'no_rates' && secretChanged(before, result.clientSecret)) {
         if (before) dropEntry(before)
@@ -760,6 +776,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     setPayError(null) // the customer acted: a notice has said its piece
     setChoiceNotice(null)
     choiceWanted.current = null // another address: its offers are a new choice
+    ratesWatch.current = false
+    setNoRatesByEdit(false)
     shippingRetries.current = 0
     restarts.current = 0
     if (addressTimer.current) clearTimeout(addressTimer.current)
@@ -796,6 +814,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     setPayError(null)
     setChoiceNotice(null)
     choiceWanted.current = null
+    ratesWatch.current = false
+    setNoRatesByEdit(false)
     try {
       const built = await buildStart(next)
       const done = await throughSession(() => postStart(built.request))
@@ -989,6 +1009,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actionsReady, busy, paying, orderState, settled, session, drawnId, ps.offers, ps.selectedId])
 
+  // The card line also goes when the form is complete again (the change event is the first way to hear it)
+  const canConfirmNow = session?.canConfirm === true
+  useEffect(() => { if (canConfirmNow) setCardAgain(false) }, [canConfirmNow])
+
   // A decline's words go when the card is edited: Stripe's canConfirm changes from what it was once the decline settled
   // (it does not always turn off after a decline, so "canConfirm is true" is not "the card was fixed")
   const declineBaseline = useRef<boolean | null>(null)
@@ -1058,6 +1082,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       const built = await buildStart(current.delivery)
       const done = await throughSession(() => postStart(built.request))
       const before = { lines: current.start.lines, subtotalCents: current.start.subtotalCents }
+      const typed = cardTyped.current // read before the answer is applied: a replaced session takes the old form with it
       applyStart(done.value, built.sent)
       const now = asLink ? [] : storedLines()
       const left = syncOutcome({ kind: done.value.kind, retries: syncRetries.current, link: asLink, force, canPutBack: !!replaceLines, stored: now, frozen: current.start.lines })
@@ -1089,6 +1114,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         if (repriceAfterEdit(d)) { postedKeyRef.current = null; setPostedKey(null) }
         const notice = swallowedPressNotice(before, { lines: d.lines, subtotalCents: d.subtotalCents }, pressedAt.current, Date.now(), secretChanged(current.clientSecret, d.clientSecret))
         if (notice) setPayError(notice)
+        if (cardLineAfterEdit({ formRebuilt: secretChanged(current.clientSecret, d.clientSecret), cardTyped: typed })) setCardAgain(true)
+        ratesWatch.current = editMayLoseRates({ link: asLink, delivery: d.delivery, shippingBefore: current.shipping, offersInAnswer: d.options.length })
+        if (d.options.length > 0) setNoRatesByEdit(false)
         // The customer's delivery choice: kept now when the new offers came with the answer, or when they come (the address post)
         if (d.delivery === 'ship' && d.options.length > 0) await keepChoice(choiceBefore, d.options, d.selectedId)
         else choiceWanted.current = d.delivery === 'ship' ? choiceBefore : null
@@ -1375,8 +1403,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
           {delivery === 'ship' && ps.shipping === 'no_rates' && (
             <Step title="Delivery choice" id="step-choice">
               <p role="alert" className="font-neue-haas text-base text-squarage-black">
-                We couldn&apos;t price shipping to this address.{' '}
-                <Link href="/contact" target="_blank" rel="noopener" className="text-squarage-green underline">Contact us<span className="sr-only"> (opens in a new tab)</span></Link>.
+                {noRatesByEdit ? NO_RATES_FOR_QUANTITY[0] : <>We couldn&apos;t price shipping to this address.{' '}</>}
+                <Link href="/contact" target="_blank" rel="noopener" className="text-squarage-green underline">{noRatesByEdit ? NO_RATES_FOR_QUANTITY[1] : 'Contact us'}<span className="sr-only"> (opens in a new tab)</span></Link>.
               </p>
             </Step>
           )}
@@ -1391,6 +1419,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
                   <button type="button" onClick={() => { loadFailures.current = 0; setPaymentFailed(false); setLoadTick((t) => t + 1) }} className={`mt-3 rounded-full border border-gray-300 bg-white px-5 py-2 font-neue-haas text-base font-medium text-squarage-black hover:border-gray-400 ${focusRing}`}>Try again</button>
                 </div>
               )}
+              {/* An edit replaced the session and the typed card went with it: said until the customer types */}
+              {cardAgain && !paymentFailed && <p role="status" className="mb-3 font-neue-haas text-sm text-squarage-black/70">{CARD_AGAIN}</p>}
               <div className="relative">
                 {!formInPlace && !paymentFailed && <GhostPayment className="absolute inset-x-0 top-0" />}
                 <div ref={setContainer} className="relative min-h-[120px]" />

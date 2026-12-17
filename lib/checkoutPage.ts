@@ -776,6 +776,26 @@ export const EDIT_QUIET_MS = 400
 /** A failed update is tried once more on its own after this long, before the count is put back. */
 export const EDIT_RETRY_MS = 3000
 export const ORDER_UPDATING = 'Updating your order.'
+/** By the payment box, after an edit made admin replace the session (the new card form is empty), until the customer types. */
+export const CARD_AGAIN = 'Enter your card again. Your order changed.'
+/** In the delivery step, when an edit of the order left nothing to price the delivery with (the words end in a link to /contact). */
+export const NO_RATES_FOR_QUANTITY = ['We could not price delivery for this many. Change the quantity or ', 'contact us', '.'] as const
+
+/**
+ * An edit made admin replace the session: the card form is built again, empty. The customer is told
+ * only when they had typed into the old one (nobody is asked to enter "again" what they never entered).
+ */
+export function cardLineAfterEdit(i: { formRebuilt: boolean; cardTyped: boolean }): boolean {
+  return i.formRebuilt && i.cardTyped
+}
+
+/**
+ * An edit of an order whose delivery was priced came back with no offers: when the address is then
+ * priced again and there is still no rate, the quantity is the cause, not the address, and the page says so.
+ */
+export function editMayLoseRates(i: { link: boolean; delivery: Delivery; shippingBefore: ShippingStatus; offersInAnswer: number }): boolean {
+  return !i.link && i.delivery === 'ship' && i.shippingBefore === 'offers' && i.offersInAnswer === 0
+}
 export const ORDER_UPDATE_FAILED = 'We could not update your order. Try again.'
 /** After an edit of the order: the customer's delivery choice was kept at its new price. */
 export const DELIVERY_KEPT = 'Delivery was priced again.'
