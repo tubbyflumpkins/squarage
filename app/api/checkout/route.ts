@@ -3,7 +3,7 @@ import { adminStart } from '@/lib/checkoutServer'
 import { adminStartBody, startRequestSchema, startWire } from '@/lib/checkout'
 import { answer, openAndLimited, postedJson } from '@/lib/checkoutGuard'
 
-// The browser's start call: its cart (or a link, later) becomes admin's checkout. This route is the
+// The browser's start call: its cart, or a custom link's token and option, becomes admin's checkout. This route is the
 // only caller of admin; the answer carries clientSecret to the browser that asked, and nowhere else.
 export const dynamic = 'force-dynamic'
 
