@@ -165,7 +165,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const [ghostLines, setGhostLines] = useState(2) // how many lines the loading placeholder draws (the cart's count, once read)
   const addressOwed = useRef(false) // a forced address post that waited for another update of the session
   const addressWaiting = useRef(false)
-  const forceOwed = useRef(false) // a forced address post asked for while another post was out // an address post waited for a call that is not the cart sync (an email, a delivery choice, a start)
+  const forceOwed = useRef(false) // a forced address post asked for while another post was out
+  const postAddressRef = useRef<(force?: boolean) => Promise<void>>(async () => {}) // an address post waited for a call that is not the cart sync (an email, a delivery choice, a start)
   // Every call that changes the session takes its turn here, and is counted while it is out or waiting:
   // the cart sync, the address post and the first look of a press read the count (one update at a time)
   const sessionOut = useRef(0)
@@ -644,7 +645,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     return done
   }
 
-  const postAddress = useCallback(async (force = false) => {
+  const postAddressRun = useCallback(async (force = false) => {
     const id = checkoutIdRef.current
     // Posts through the card form's object, or straight to admin when the page dropped the form itself (no rates, form failed)
     if (!id || !canPostAddress({ hasActions: actionsRef.current !== null, hasCheckoutId: true, delivery: psRef.current.delivery, shipping: psRef.current.shipping, paymentFailed: paymentFailedRef.current, phase: psRef.current.phase })) return
@@ -675,8 +676,6 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       } finally {
         shippingBusy.current = false
         setBusy(false)
-        // A forced post asked for while this one was out: made once this call has finished with its answer
-        if (forceOwed.current) { forceOwed.current = false; setTimeout(() => void postAddress(true), 0) }
       }
       const result = got.result
       const act = afterShipping(result)
@@ -685,7 +684,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         // A failure is retried twice on its own, with a pause; the page keeps saying it is looking
         const wait = SHIPPING_RETRY_DELAYS[shippingRetries.current++]
         if (retryTimer.current) clearTimeout(retryTimer.current)
-        retryTimer.current = setTimeout(() => void postAddress(true), wait)
+        retryTimer.current = setTimeout(() => void postAddressRef.current(true), wait)
         return
       }
       if (act.do !== 'retry') shippingRetries.current = 0
@@ -734,6 +733,12 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // (inTurn and throughSession read refs and the reducer's dispatch only: any render's copy does the same)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applyStart, buildStart, recover])
+  // A forced post asked for while another was out (B8) is made when that one has RETURNED, never beside its tail
+  const postAddress = useCallback(async (force = false) => {
+    await postAddressRun(force)
+    if (forceOwed.current && !shippingBusy.current) { forceOwed.current = false; await postAddressRef.current(true) }
+  }, [postAddressRun])
+  postAddressRef.current = postAddress
 
   // After the form object loads: put a stored or typed address on the session (reload, new secret)
   useEffect(() => {
