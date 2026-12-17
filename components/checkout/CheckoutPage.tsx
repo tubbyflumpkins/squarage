@@ -55,6 +55,8 @@ import {
   settledState,
   drawnOptionId,
   pressGate,
+  confirmErrorNote,
+  DECLINED_NOTE,
   afterLoadPost,
   autoPickId,
   cardPressMessage,
@@ -642,7 +644,8 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
 
   // --- delivery or pickup: the start call again, with the same checkout id ---
   const changeDelivery = async (next: Delivery) => {
-    if (next === psRef.current.delivery || busy) return
+    // Never while a payment is being made (the handler must not depend on the button being unclickable)
+    if (next === psRef.current.delivery || busy || payingRef.current) return
     restarts.current = 0
     // A pending address post belongs to the delivery being left
     if (addressTimer.current) { clearTimeout(addressTimer.current); addressTimer.current = null }
@@ -705,19 +708,19 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
     if (first) fieldRefs.current[first]?.focus()
   }
 
+  // The press gate's inputs, read fresh from refs and the live session (never from the last render)
+  const freshAddressKey = () => (addressComplete(formRef.current) ? addressKey(formRef.current) : null)
+  const freshSettled = () => settledState({ delivery: psRef.current.delivery, formKey: freshAddressKey(), postedKey: postedKeyRef.current, posting: shippingBusy.current || psRef.current.shipping === 'working', shipping: psRef.current.shipping, failedKey: null })
+  const liveFacts = (): { totalMinor: number | null; optionId: string | null } => {
+    const live = actionsRef.current?.getSession()
+    return { totalMinor: live?.total?.total?.minorUnitsAmount ?? null, optionId: drawnOptionId(live?.shipping?.shippingOption?.id, psRef.current.offers) }
+  }
+  const drawnFacts = () => ({ totalMinor: session?.total?.total?.minorUnitsAmount ?? null, optionId: drawnId })
+  const firstLook = () => pressGate({ view, settled: freshSettled(), drawn: drawnFacts(), live: actionsRef.current ? liveFacts() : drawnFacts(), formKey: freshAddressKey() })
+
   const pay = async () => {
     if (payingRef.current) return // a double click cannot confirm twice
-    const actionsNow = actionsRef.current
-    const freshKey = addressComplete(formRef.current) ? addressKey(formRef.current) : null
-    const freshSettled = () => settledState({ delivery: psRef.current.delivery, formKey: addressComplete(formRef.current) ? addressKey(formRef.current) : null, postedKey: postedKeyRef.current, posting: shippingBusy.current || psRef.current.shipping === 'working', shipping: psRef.current.shipping, failedKey: null })
-    const liveFacts = (): { totalMinor: number | null; optionId: string | null } => {
-      const live = actionsRef.current?.getSession()
-      return { totalMinor: live?.total?.total?.minorUnitsAmount ?? null, optionId: drawnOptionId(live?.shipping?.shippingOption?.id, psRef.current.offers) }
-    }
-    const drawn = { totalMinor: session?.total?.total?.minorUnitsAmount ?? null, optionId: drawnId }
-    // The gate, decided by a pure function and read fresh at the press (refs and the live session, never the last render):
-    // the address is the one last priced, nothing is in flight, and what is drawn is what Stripe holds
-    const first = pressGate({ view, settled: freshSettled(), drawn, live: actionsNow ? liveFacts() : drawn, formKey: freshKey })
+    const first = firstLook()
     if (!first.ok) {
       // A press while the page is still updating does nothing; remember it, so a change that lands next is announced
       pressedAt.current = Date.now()
@@ -725,6 +728,8 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
       setPressMessage(first.message)
       return
     }
+    // What the first look saw: the second look compares the live session against THESE (not against itself)
+    const seen = { key: freshAddressKey(), delivery: psRef.current.delivery, facts: liveFacts() }
     setPressMessage(null)
     const actions = actionsRef.current
     const token = psRef.current.start?.statusToken
@@ -760,7 +765,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
         return
       }
       // The second look, after every await above: the address is still the one the first look saw and still priced
-      const second = pressGate({ view: { enabled: true, reason: null }, settled: freshSettled(), drawn: liveFacts(), live: liveFacts(), formKey: addressComplete(formRef.current) ? addressKey(formRef.current) : null, expectKey: freshKey })
+      const second = pressGate({ view: { enabled: true, reason: null }, settled: freshSettled(), drawn: liveFacts(), live: liveFacts(), formKey: freshAddressKey(), expectKey: seen.key, delivery: psRef.current.delivery, expect: { delivery: seen.delivery, facts: seen.facts } })
       if (!second.ok) { setPayError(second.message); return }
       let result
       try {
@@ -773,7 +778,8 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
       }
       if (result.type === 'error') {
         if (inactiveMessage(result.error.message)) { await recover(); return }
-        setCardError(result.error.message || 'The payment did not go through. Try again or use another card.')
+        // The page says it in its own line, from Stripe's error (never a card field)
+        setCardError(confirmErrorNote(result.error as never))
         return
       }
       // Paid, or being confirmed: the done page asks admin (the address says nothing). Pay stays off while the page leaves.
@@ -785,7 +791,8 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
     }
   }
 
-  useEffect(() => { if (view.enabled) setPressMessage(null) }, [view.enabled])
+  // A press message goes when its reason no longer holds (the gate now passes), and with any edit (below)
+  useEffect(() => { if (pressMessage !== null && firstLook().ok) setPressMessage(null) })
   // Any edit says its piece: the press message goes with it
   useEffect(() => { setPressMessage(null) }, [form, email])
 
@@ -802,12 +809,17 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actionsReady, busy, paying, settled, session, drawnId, ps.offers, ps.selectedId])
 
-  // A decline's words go when the customer fixes the card (Stripe turns canConfirm back on)
+  // A decline's words go when the card is edited: Stripe's canConfirm changes from what it was once the decline settled
+  // (it does not always turn off after a decline, so "canConfirm is true" is not "the card was fixed")
+  const declineBaseline = useRef<boolean | null>(null)
   useEffect(() => {
-    // Only the card error goes when the card is fixed. A notice (the order changed, the shop could not be
-    // reached, already paid) stays until the customer acts or the state it describes ends.
-    if (session?.canConfirm && !paying) setCardError(null)
-  }, [session?.canConfirm, paying])
+    if (cardError === null) { declineBaseline.current = null; return }
+    const timer = setTimeout(() => { if (declineBaseline.current === null) declineBaseline.current = entryRef.current?.session?.canConfirm ?? null }, 600)
+    return () => clearTimeout(timer)
+  }, [cardError])
+  useEffect(() => {
+    if (cardError !== null && !paying && declineBaseline.current !== null && session?.canConfirm !== undefined && session.canConfirm !== declineBaseline.current) setCardError(null)
+  }, [session?.canConfirm, paying, cardError])
 
   // --- the cart changed while the page is open (the drawer, another tab, a return to this tab) ---
   const syncCart = useCallback(async () => {
@@ -910,7 +922,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
     )
   }
 
-  const rows = totalRows(session as never, delivery, shippingChosen, settled)
+  const rows = totalRows(session as never, delivery, shippingChosen, settled, session?.shipping != null)
   // Only the session's own choice is drawn selected: an option admin named but the session does not hold is applied below, never just drawn
   const chosenId = drawnId
   const showChoice = delivery === 'ship' && ps.shipping === 'offers' && !offersStale && ps.offers.length > 0
@@ -941,6 +953,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
                 label="Delivery or pickup"
                 value={delivery}
                 onChange={(v) => void changeDelivery(v as Delivery)}
+                disabled={paying}
                 options={[{ value: 'ship', label: 'Deliver' }, { value: 'pickup', label: 'Pick up in Los Angeles' }]}
               />
             </Step>

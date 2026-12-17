@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { parseStartAnswer, parseShippingAnswer, type StartData } from '../lib/checkout'
 import {
   POLL_GIVE_UP_MS,
-  drawnOptionId, pressGate, afterLoadPost, UPDATING_TOTAL, ADDRESS_CHANGED, priceHints, shownPrices, settledState, autoPickId, ORDER_CHANGED, CHECKOUT_UPDATED, canPostAddress, cardPressMessage, CARD_PRESS_MESSAGE,
+  confirmErrorNote, DECLINED_NOTE, TOTAL_CHANGED, DELIVERY_CHANGED, drawnOptionId, pressGate, afterLoadPost, UPDATING_TOTAL, ADDRESS_CHANGED, priceHints, shownPrices, settledState, autoPickId, ORDER_CHANGED, CHECKOUT_UPDATED, canPostAddress, cardPressMessage, CARD_PRESS_MESSAGE,
   chargeFacts, shortStamp, PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
   emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
   parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
@@ -347,6 +347,33 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   const fieldsSrc = readFileSync(join(__dirname, '../components/checkout/fields.tsx'), 'utf8')
   check('lock: every contact and address field and the delivery options are locked while paying (source, nine places)', (src.match(/locked=\{paying\}/g) ?? []).length === 9 && /readOnly=\{locked\}/.test(fieldsSrc) && /disabled=\{locked\}/.test(fieldsSrc) && /disabled=\{locked\}/.test(parts))
   check('S3: the press message clears on any edit of the form or email (source)', /useEffect\(\(\) => \{ setPressMessage\(null\) \}, \[form, email\]\)/.test(src))
+}
+
+// N1 to N3 and the fourth pass
+{
+  const key = addressKey(texas)
+  const D = { totalMinor: 76017, optionId: 'r1' as string | null }
+  const second = (o: Partial<Parameters<typeof pressGate>[0]>) => pressGate({ view: { enabled: true, reason: null }, settled: 'ok', drawn: D, live: D, formKey: key, expectKey: key, delivery: 'ship', expect: { delivery: 'ship', facts: D }, ...o })
+  check('second look: everything as the first look saw it pays', second({}).ok)
+  check('second look: the live total moved during the awaited start (tax included): refused, "The total changed."', (() => { const live = { ...D, totalMinor: 77000 }; const g = second({ live, drawn: live }); return !g.ok && g.message === TOTAL_CHANGED })())
+  check('second look: the live option moved: refused the same way', (() => { const live = { ...D, optionId: 'r2' }; const g = second({ live, drawn: live }); return !g.ok && g.message === TOTAL_CHANGED })())
+  check('second look: the delivery kind changed (a switch to pickup mid-payment): refused', (() => { const g = second({ delivery: 'pickup' }); return !g.ok && g.message === DELIVERY_CHANGED })())
+  check('second look: the address key changed: refused (as before)', !second({ formKey: 'x' }).ok)
+  check('second look: a pickup that was a pickup pays', second({ delivery: 'pickup', expect: { delivery: 'pickup', facts: D } }).ok)
+  check('second look: the first look alone (no expectation) does not compare with the first look', pressGate({ view: { enabled: true, reason: null }, settled: 'ok', drawn: D, live: D, formKey: key }).ok)
+  const m = (a: string, n: number) => ({ amount: a, minorUnitsAmount: n })
+  const sess = { total: { subtotal: m('$450.00', 45000), shippingRate: m('$310.17', 31017), taxExclusive: m('$0.00', 0), total: m('$760.17', 76017) }, tax: { status: 'ready' } }
+  check('N2: after a failed, refused or no-rates post the offers are gone (nothing drawn) but the session still holds shipping: no stale total', same(totalRows(sess, 'ship', false, 'unknown', true).map((r) => r.value), ['$450.00', 'Enter your address', 'Calculated at the next step', 'Not priced yet']))
+  check('N2: the session holding no shipping still shows its own total with no shipping; the old call shape is unchanged', totalRows({ ...sess, total: { ...sess.total, shippingRate: m('$0.00', 0), total: m('$450.00', 45000) } }, 'ship', false, 'unknown', false)[3].value === '$450.00' && same(totalRows(sess, 'ship', true, 'unknown').map((r) => r.value), ['$450.00', 'Enter your address', 'Calculated at the next step', 'Not priced yet']))
+  check('N2: a pickup is never touched', totalRows(sess, 'pickup', false, 'unknown', true)[1].value === 'Free pickup')
+  check('decline note: a card error or a decline code says it in plain words, from Stripe\'s error only', confirmErrorNote({ type: 'card_error', message: 'x' }) === DECLINED_NOTE && confirmErrorNote({ code: 'card_declined' }) === DECLINED_NOTE && confirmErrorNote({ code: 'insufficient_funds' }) === DECLINED_NOTE)
+  check('decline note: any other error keeps Stripe\'s message, or a plain fallback', confirmErrorNote({ type: 'api_error', message: 'Something broke' }) === 'Something broke' && /did not go through/.test(confirmErrorNote({})) && /did not go through/.test(confirmErrorNote(null)))
+  check('decline note: no em dash', !DECLINED_NOTE.includes('\u2014') && DECLINED_NOTE === 'Your card was declined. Try another card.')
+  const src = readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')
+  const controls = readFileSync(join(__dirname, '../components/shelf/designer/controls.tsx'), 'utf8')
+  check('N1: the delivery handler returns while paying, and the Deliver / Pick up choice is disabled while paying (source)', /if \(next === psRef\.current\.delivery \|\| busy \|\| payingRef\.current\) return/.test(src) && /disabled=\{paying\}/.test(src) && /disabled=\{disabled\}/.test(controls))
+  check('second look: the page captures the first look and passes it to the second (source)', /const seen = \{ key: freshAddressKey\(\), delivery: psRef\.current\.delivery, facts: liveFacts\(\) \}/.test(src) && /expect: \{ delivery: seen\.delivery, facts: seen\.facts \}/.test(src))
+  check('press message: it clears when the gate passes, not only on an edit (source)', /if \(pressMessage !== null && firstLook\(\)\.ok\) setPressMessage\(null\)/.test(src))
 }
 
 // copy rule: no em dashes in customer-facing words

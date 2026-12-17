@@ -73,9 +73,10 @@ interface SegmentedProps<T extends string> {
   /** Small, for a secondary choice (units). */
   compact?: boolean;
   label: string;
+  disabled?: boolean;
 }
 
-export function Segmented<T extends string>({ options, value, onChange, compact = false, label }: SegmentedProps<T>) {
+export function Segmented<T extends string>({ options, value, onChange, compact = false, label, disabled = false }: SegmentedProps<T>) {
   const active = options.findIndex((o) => o.value === value);
   return (
     <div
@@ -97,6 +98,7 @@ export function Segmented<T extends string>({ options, value, onChange, compact 
           key={option.value}
           type="button"
           onClick={() => onChange(option.value)}
+          disabled={disabled}
           aria-pressed={index === active}
           className={`relative z-10 rounded-full font-neue-haas font-medium transition-colors duration-200 ${focusRing} ${
             compact ? 'px-3.5 py-1 text-sm' : 'px-3 py-2.5 text-sm md:text-base'

@@ -547,6 +547,8 @@ export type Drawn = { totalMinor: number | null; optionId: string | null }
 
 export const UPDATING_TOTAL = 'Updating the total.'
 export const ADDRESS_CHANGED = 'Your address changed. Check the total, then pay.'
+export const DELIVERY_CHANGED = 'Your delivery choice changed. Check the total, then pay.'
+export const TOTAL_CHANGED = 'The total changed. Check it, then pay.'
 
 /**
  * The press gate, a pure decision run at the press and again right before confirm (after every await):
@@ -561,14 +563,29 @@ export function pressGate(i: {
   drawn: Drawn
   live: Drawn
   formKey: string | null
+  /** Second look only: what the first look saw (the address key, the delivery kind, and the total and option the live session held). */
   expectKey?: string | null
+  delivery?: Delivery
+  expect?: { delivery: Delivery; facts: Drawn }
 }): { ok: true } | { ok: false; message: string } {
   if (!i.view.enabled) return { ok: false, message: cardPressMessage(i.view) ?? i.view.reason ?? 'One moment.' }
   if (i.settled === 'updating') return { ok: false, message: 'Finding delivery options.' }
   if (i.settled === 'unknown') return { ok: false, message: 'Enter your address to see delivery options.' }
   if (i.drawn.totalMinor !== i.live.totalMinor || i.drawn.optionId !== i.live.optionId) return { ok: false, message: UPDATING_TOTAL }
+  // The second look compares the live session with what the FIRST look saw, not with itself
+  if (i.expect && (i.live.totalMinor !== i.expect.facts.totalMinor || i.live.optionId !== i.expect.facts.optionId)) return { ok: false, message: TOTAL_CHANGED }
+  if (i.expect && i.delivery !== undefined && i.delivery !== i.expect.delivery) return { ok: false, message: DELIVERY_CHANGED }
   if (i.expectKey !== undefined && i.formKey !== i.expectKey) return { ok: false, message: ADDRESS_CHANGED }
   return { ok: true }
+}
+
+export const DECLINED_NOTE = 'Your card was declined. Try another card.'
+
+/** What the page's own red line says for a refused confirm: a decline in plain words, anything else Stripe's own message. Reads Stripe's error, never a card field. */
+export function confirmErrorNote(error: { message?: string | null; code?: string | null; type?: string | null } | null | undefined): string {
+  const code = error?.code ?? ''
+  if (error?.type === 'card_error' || /declin|insufficient_funds|expired_card|incorrect_cvc|incorrect_number/.test(code)) return DECLINED_NOTE
+  return error?.message || 'The payment did not go through. Try again or use another card.'
 }
 
 /** After the card form loads: post the stored or typed address (the session has none), or one typed while it loaded. */
@@ -719,12 +736,12 @@ export type SessionTotals = {
 export type TotalRow = { label: string; value: string; strong?: boolean }
 
 /** The four rows, every figure Stripe's own string. Words stand in only where Stripe has nothing to give yet. */
-export function totalRows(session: SessionTotals | null, delivery: Delivery, shippingChosen: boolean, settled: Settled = 'ok'): TotalRow[] {
+export function totalRows(session: SessionTotals | null, delivery: Delivery, shippingChosen: boolean, settled: Settled = 'ok', sessionHasShipping: boolean = shippingChosen): TotalRow[] {
   if (!session) return []
   // The session's shipping, tax and total may belong to another address (one is being priced, or the last
-  // one failed while the session still holds an older one): no stale figure. With nothing chosen yet the
+  // one failed while the session still holds an older one, which is so whenever the SESSION holds shipping, whatever the page draws): no stale figure. With nothing chosen yet the
   // session's own total (no shipping) is true and is shown as before.
-  if (delivery === 'ship' && (settled === 'updating' || (settled === 'unknown' && shippingChosen))) {
+  if (delivery === 'ship' && (settled === 'updating' || (settled === 'unknown' && sessionHasShipping))) {
     const updating = settled === 'updating'
     return [
       { label: 'Subtotal', value: session.total.subtotal.amount },
