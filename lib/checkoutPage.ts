@@ -382,13 +382,21 @@ export function shownPrices(data: StartData, into: Map<string, number>): void {
   for (const line of data.lines) if (line.variantId) into.set(line.variantId, line.unitCents)
 }
 
-/** The browser's cart after admin froze the lines: gone variants out, quantities as frozen. The prices are not stored. */
-export function cartAfterStart(storedLines: { variantId: string; quantity: number }[], data: StartData): { variantId: string; quantity: number }[] {
+/**
+ * The browser's cart after admin froze the lines: gone variants out, quantities as frozen. The prices are not stored.
+ * `sent`: the lines the request carried. A line whose count in the cart is no longer the one sent (the
+ * customer pressed again while the call was out, or added the line since) is left as the cart holds it:
+ * the answer is about the older count, and the newer one is sent next. Without it, a press made during
+ * an update would be undone by that update's own answer.
+ */
+export function cartAfterStart(storedLines: { variantId: string; quantity: number }[], data: StartData, sent?: readonly { variantId: string; quantity: number }[]): { variantId: string; quantity: number }[] {
   const frozen = new Map(data.lines.filter((l) => l.variantId).map((l) => [l.variantId as string, l.quantity]))
   const gone = new Set(data.changes.filter((c) => c.reason === 'gone' && c.variantId).map((c) => c.variantId as string))
+  const asked = sent ? new Map(sent.map((l) => [l.variantId, l.quantity])) : null
   const next: { variantId: string; quantity: number }[] = []
   for (const line of storedLines) {
     if (gone.has(line.variantId)) continue
+    if (asked && asked.get(line.variantId) !== line.quantity) { next.push(line); continue }
     const quantity = frozen.get(line.variantId)
     if (quantity !== undefined) next.push({ variantId: line.variantId, quantity })
     else if (data.changes.length === 0) next.push(line) // no change named: leave the line be

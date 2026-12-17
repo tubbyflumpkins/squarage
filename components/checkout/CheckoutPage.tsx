@@ -241,6 +241,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     }
   }
 
+  const sentLines = useRef<CartRef[] | null>(null) // the cart's lines as the last start request carried them
   const buildStart = useCallback(async (deliveryNow: Delivery): Promise<StartRequest> => {
     const asLink = linkRef.current
     if (asLink) {
@@ -259,6 +260,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       }
     }
     const stored = storedLines()
+    sentLines.current = stored // what this request carries: its answer is about these counts, not about a later press
     // (The first start of a fresh checkout takes its hint from the catalog's cached price: that is the price the cart showed the
     // customer, so a notice can follow an admin price edit for a few minutes. As designed.)
     // What the page showed, so admin can say "the price changed". Never used as a price. A line a start
@@ -321,7 +323,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // The browser's cart follows what admin froze (a gone item out, a clamped quantity). A link's checkout never reads or changes the cart.
     if (!asLink) {
       const stored = storedLines()
-      const next = cartAfterStart(stored, d)
+      const next = cartAfterStart(stored, d, sentLines.current ?? undefined)
       for (const line of stored) {
         const now = next.find((n) => n.variantId === line.variantId)
         if (!now) void removeFromCart(line.variantId)

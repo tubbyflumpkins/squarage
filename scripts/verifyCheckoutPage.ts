@@ -129,6 +129,13 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('cart: gone removed, a clamped quantity follows', same(cartAfterStart([{ variantId: 'v9', quantity: 1 }, { variantId: 'v1', quantity: 150 }], data), [{ variantId: 'v1', quantity: 99 }]))
   const noChange = (started().start) as StartData
   check('cart: unchanged lines stay', same(cartAfterStart([{ variantId: 'v1', quantity: 2 }], noChange), [{ variantId: 'v1', quantity: 2 }]))
+  // a press made while the call was out is not undone by that call's answer (the answer is about what was sent)
+  const answered5 = (started({ lines: [{ variantId: 'v1', title: 't', variantTitle: '', quantity: 5, unitCents: 1, lineCents: 5, imageSrc: null }] }).start) as StartData
+  check('cart: a count pressed again while the call was out stays (sent 5, now 6, answered 5)', same(cartAfterStart([{ variantId: 'v1', quantity: 6 }], answered5, [{ variantId: 'v1', quantity: 5 }]), [{ variantId: 'v1', quantity: 6 }]))
+  check('cart: without what was sent the old rule holds (the answer wins), and with it an untouched line still follows', same(cartAfterStart([{ variantId: 'v1', quantity: 6 }], answered5), [{ variantId: 'v1', quantity: 5 }]) && same(cartAfterStart([{ variantId: 'v1', quantity: 150 }], data, [{ variantId: 'v9', quantity: 1 }, { variantId: 'v1', quantity: 150 }]), [{ variantId: 'v1', quantity: 99 }]))
+  check('cart: a line added while the call was out stays, also when the answer names a change; a gone variant goes whatever was pressed', same(cartAfterStart([{ variantId: 'v1', quantity: 150 }, { variantId: 'v7', quantity: 1 }, { variantId: 'v9', quantity: 3 }], data, [{ variantId: 'v9', quantity: 1 }, { variantId: 'v1', quantity: 150 }]), [{ variantId: 'v1', quantity: 99 }, { variantId: 'v7', quantity: 1 }]))
+  check('cart: a clamped line the customer changed meanwhile keeps the newer count (it is sent, and clamped, next)', same(cartAfterStart([{ variantId: 'v1', quantity: 3 }], data, [{ variantId: 'v1', quantity: 150 }]), [{ variantId: 'v1', quantity: 3 }]))
+  check('cart: the page hands the answer what the request carried (source)', /sentLines\.current = stored/.test(readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')) && /cartAfterStart\(stored, d, sentLines\.current \?\? undefined\)/.test(readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')))
 }
 
 // busy is a count: the first update to finish does not turn Pay back on while another runs
