@@ -4,6 +4,7 @@
 // Every number comes from admin's order answer (never from the browser) and every address is built
 // from an origin alone, so no status token can be in anything built here.
 import type { Order } from '@/lib/checkout'
+import { safeAnalyticsAddress, safeReferrer, scrubbingEnabled } from '@/lib/analyticsAddress'
 import { CONSENT_VERSION } from '@/lib/cookieCategories'
 
 /** Cents to dollars, exact: 1999 is 19.99, never 19.990000000000002. NaN for anything that is not whole non-negative cents. */
@@ -51,6 +52,23 @@ export type GaPurchase = {
   shipping: number
   items: { item_name: string; item_variant: string; quantity: number; price: number }[]
 }
+
+/**
+ * The page address and referrer the purchase event carries ITSELF, scrubbed (the done page's address
+ * holds the status token). `gtag` is a queue from the start, so the event can be queued before the
+ * scrubbed `config` has run: it must never depend on that ordering.
+ */
+export function purchasePageParams(href: string, referrer: string, enabled: boolean = scrubbingEnabled()): { page_location: string; page_referrer?: string } {
+  const out: { page_location: string; page_referrer?: string } = { page_location: safeAnalyticsAddress(href, enabled) }
+  if (referrer !== '') out.page_referrer = safeReferrer(referrer, enabled)
+  return out
+}
+
+/** What the route answers once it has tried Meta: `sent` is true only when Meta answered ok. */
+export const metaAnswer = (handedOver: boolean): { sent: boolean } => ({ sent: handedOver })
+
+/** The page's reading of the route's answer: Meta's mark is set only for `sent: true`. */
+export const metaMarkable = (json: unknown): boolean => (json as { sent?: unknown } | null)?.sent === true
 
 export type BuiltPurchase = {
   /** Meta's event: no `contents` (no content ids exist, and Meta wants `{ id, quantity }`). */

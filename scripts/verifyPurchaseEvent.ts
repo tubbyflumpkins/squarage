@@ -2,7 +2,7 @@
 // Analytics get from admin's order answer, and that no token can be in either.
 //
 // Usage: npx tsx scripts/verifyPurchaseEvent.ts
-import { centsToDollars, buildPurchase, purchaseMarkKey, purchasePlan, purchaseSourceUrl, consentFromBlob } from '../lib/purchaseEvent'
+import { centsToDollars, buildPurchase, metaAnswer, metaMarkable, purchasePageParams, purchaseMarkKey, purchasePlan, purchaseSourceUrl, consentFromBlob } from '../lib/purchaseEvent'
 import type { Order } from '../lib/checkout'
 
 let checks = 0
@@ -119,6 +119,20 @@ check('source url keeps the site origin', purchaseSourceUrl(`https://www.squarag
 check('source url keeps a local origin', purchaseSourceUrl(`http://127.0.0.1:3000/x?t=${T}`) === 'http://127.0.0.1:3000/checkout/done')
 const whole = JSON.stringify(built)
 check('the built event has no token-shaped 32 character string', !/[A-Za-z0-9_-]{32}/.test(whole))
+
+// the purchase event carries its own scrubbed address and referrer (a done page's address holds the token)
+for (const href of [`https://www.squarage.com/checkout/done?t=${T}`, `http://127.0.0.1:3000/checkout/done?t=${T}&x=1`, `https://www.squarage.com/order/${T}`]) {
+  const p = purchasePageParams(href, `https://www.squarage.com/checkout/done?t=${T}`, true)
+  check(`page params for ${href.replace(T, '<token>').slice(0, 50)} hold no token`, !JSON.stringify(p).includes(T) && !JSON.stringify(p).includes('?'), JSON.stringify(p))
+}
+check('done page location is the scrubbed address', purchasePageParams(`https://www.squarage.com/checkout/done?t=${T}`, '', true).page_location === 'https://www.squarage.com/checkout/done')
+check('an order page referrer is scrubbed too', purchasePageParams('https://www.squarage.com/checkout/done?t=' + T, `https://www.squarage.com/order/${T}`, true).page_referrer === 'https://www.squarage.com/order/[order]')
+check('an empty referrer is left out', !('page_referrer' in purchasePageParams(`https://www.squarage.com/checkout/done?t=${T}`, '', true)))
+check('an outside referrer is kept as given', purchasePageParams('https://www.squarage.com/checkout/done', 'https://www.google.com/', true).page_referrer === 'https://www.google.com/')
+
+// Meta's mark means Meta was really sent to
+check('sent true only when handed over and ok', same(metaAnswer(true), { sent: true }) && same(metaAnswer(false), { sent: false }))
+check('the page marks Meta only for sent true', metaMarkable({ sent: true }) && !metaMarkable({ sent: false }) && !metaMarkable({ state: 'paid' }) && !metaMarkable(null) && !metaMarkable({ sent: 'true' }) && !metaMarkable('sent'))
 
 // consent: only an explicit rejection stops it
 const blob = (m: boolean, a: boolean, version = '1.0') => JSON.stringify({ version, consent: { necessary: true, functional: true, analytics: a, marketing: m } })

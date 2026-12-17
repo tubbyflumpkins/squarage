@@ -6,11 +6,11 @@
 //   Google Analytics: built here from the status answer the page already holds and sent at once
 //     (waiting briefly for gtag); mark set after gtag was called.
 //   Meta: the server route is asked to send the Conversions API event from admin's own answer;
-//     mark set when the route answered `sent`.
+//     mark set only when the route says Meta answered ok (`sent: true`); one attempt per page load.
 // A failed Meta call leaves only Meta's mark unset, so a later visit retries Meta and never
 // repeats Google Analytics. Marketing rejected: no Meta call. Analytics rejected: no GA event.
 import { CONSENT_STORAGE_KEY } from '@/lib/cookieCategories'
-import { buildPurchase, consentFromBlob, purchaseMarkKey, purchasePlan, type PurchaseChannel } from '@/lib/purchaseEvent'
+import { buildPurchase, consentFromBlob, metaMarkable, purchaseMarkKey, purchasePageParams, purchasePlan, type PurchaseChannel } from '@/lib/purchaseEvent'
 import type { Order } from '@/lib/checkout'
 
 const GTAG_TRIES = 6
@@ -28,7 +28,7 @@ const inFlight = new Set<string>()
 async function sendGa(number: string, params: Record<string, unknown>): Promise<boolean> {
   for (let i = 0; i < GTAG_TRIES; i++) {
     if (typeof window.gtag === 'function') {
-      window.gtag('event', 'purchase', params)
+      window.gtag('event', 'purchase', { ...params, ...purchasePageParams(window.location.href, document.referrer) })
       return true
     }
     await new Promise((resolve) => setTimeout(resolve, GTAG_WAIT_MS))
@@ -45,8 +45,7 @@ async function sendMeta(token: string): Promise<boolean> {
       cache: 'no-store',
     })
     if (!response.ok) return false
-    const json = (await response.json().catch(() => null)) as { sent?: unknown } | null
-    return json?.sent === true
+    return metaMarkable(await response.json().catch(() => null))
   } catch {
     return false
   }
