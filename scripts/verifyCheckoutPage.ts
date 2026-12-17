@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { parseStartAnswer, parseShippingAnswer, type StartData } from '../lib/checkout'
 import {
   POLL_GIVE_UP_MS,
-  ORDER_CHANGED, CHECKOUT_UPDATED, canPostAddress, cardPressMessage, CARD_PRESS_MESSAGE,
+  priceHints, shownPrices, settledState, autoPickId, ORDER_CHANGED, CHECKOUT_UPDATED, canPostAddress, cardPressMessage, CARD_PRESS_MESSAGE,
   chargeFacts, shortStamp, PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
   emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
   parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
@@ -262,10 +262,69 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('post: a form object that is merely loading waits (the load posts the address after)', !can({ hasActions: false }))
   check('post: no checkout, a pickup or a page that is not ready never posts', !can({ hasCheckoutId: false }) && !can({ delivery: 'pickup' }) && !can({ phase: 'closed' }) && !can({ phase: 'notfound' }) && !can({ phase: 'unavailable' }) && !can({ phase: 'loading' }))
   // the notices tell the customer to enter the card again; a press with only the card missing says so
-  check('notices: both name the card and the total', /card details again/.test(ORDER_CHANGED) && /total/.test(ORDER_CHANGED) && /card details again/.test(CHECKOUT_UPDATED) && !ORDER_CHANGED.includes('\u2014') && !CHECKOUT_UPDATED.includes('\u2014'))
+  check('notices: only the one that rebuilds the form (a new client secret) asks for the card again; both name the total', /card details again/.test(CHECKOUT_UPDATED) && !/card/.test(ORDER_CHANGED) && /total is updated/.test(ORDER_CHANGED) && /total is updated/.test(CHECKOUT_UPDATED) && !ORDER_CHANGED.includes('\u2014') && !CHECKOUT_UPDATED.includes('\u2014'))
   check('press: Pay off for the card alone says to complete it, also after a decline', cardPressMessage(payView({ delivery: 'pickup', ready: true, canConfirm: false, shippingChosen: false, contactOk: true, addressOk: true, shipping: 'idle', offersStale: false, busy: false, total: '$1.00' })) === CARD_PRESS_MESSAGE && cardPressMessage(payView({ delivery: 'pickup', ready: true, canConfirm: false, shippingChosen: false, contactOk: true, addressOk: true, shipping: 'idle', offersStale: false, busy: false, total: '$1.00', declined: true })) === CARD_PRESS_MESSAGE)
   check('press: any other reason (contact, address, loading, busy) and an enabled Pay give no card message', cardPressMessage({ enabled: true, reason: null }) === null && cardPressMessage({ enabled: false, reason: 'Enter your name and email to continue.' }) === null && cardPressMessage({ enabled: false, reason: 'Loading the payment form.' }) === null && cardPressMessage({ enabled: false, reason: 'One moment.' }) === null)
 }
+
+// A: Pay is off and refused while what is shown does not belong to the address in the form
+{
+  const key = addressKey(texas)
+  const base = { delivery: 'ship' as 'ship' | 'pickup', formKey: key as string | null, postedKey: key as string | null, posting: false, shipping: 'offers' as ShippingStatus }
+  const st = (o: Partial<typeof base>) => settledState({ ...base, ...o })
+  check('settled: the address posted and its offers showing is ok', st({}) === 'ok')
+  check('settled: an edited address (form key differs from the last posted) is updating', st({ formKey: addressKey({ ...texas, postal_code: '78702' }) }) === 'updating')
+  check('settled: a post in flight is updating, whatever the keys say', st({ posting: true }) === 'updating' && st({ shipping: 'working' }) === 'updating')
+  check('settled: no complete address, or the last post failed, was refused or had no rates, is unknown', st({ formKey: null }) === 'unknown' && st({ shipping: 'failed' }) === 'unknown' && st({ shipping: 'refused' }) === 'unknown' && st({ shipping: 'no_rates' }) === 'unknown' && st({ shipping: 'idle' }) === 'unknown')
+  check('settled: a pickup has nothing to settle', st({ delivery: 'pickup', formKey: null, shipping: 'idle' }) === 'ok')
+  const pay = (settled: 'ok' | 'updating' | 'unknown') => payView({ delivery: 'ship', ready: true, canConfirm: true, shippingChosen: true, contactOk: true, addressOk: true, shipping: 'offers', offersStale: false, busy: false, total: '$760.17', settled })
+  check('pay: settled ok pays with the total; updating is off with no amount; unknown is off with no amount', pay('ok').enabled && pay('ok').label === 'Pay $760.17' && !pay('updating').enabled && pay('updating').label === 'Pay' && pay('updating').reason === 'Finding delivery options.' && pay('unknown').label === 'Pay')
+  const m = (a: string, n: number) => ({ amount: a, minorUnitsAmount: n })
+  const sess = { total: { subtotal: m('$450.00', 45000), shippingRate: m('$310.17', 31017), taxExclusive: m('$0.00', 0), total: m('$760.17', 76017) }, tax: { status: 'ready' } }
+  check('totals: while updating no stale shipping, tax or total', same(totalRows(sess, 'ship', true, 'updating').map((r) => r.value), ['$450.00', 'Updating', 'Calculated at the next step', 'Updating']))
+  check('totals: after a failed post with an old shipping on the session, no stale figure either', same(totalRows(sess, 'ship', true, 'unknown').map((r) => r.value), ['$450.00', 'Enter your address', 'Calculated at the next step', 'Not priced yet']))
+  check('totals: with nothing chosen the session\'s own total shows as before', totalRows({ ...sess, total: { ...sess.total, shippingRate: m('$0.00', 0), total: m('$450.00', 45000) } }, 'ship', false, 'unknown')[3].value === '$450.00' && totalRows(sess, 'ship', true, 'ok')[3].value === '$760.17' && totalRows(sess, 'pickup', false, 'unknown')[1].value === 'Free pickup')
+  const press = readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')
+  check('press: the pay gate re-reads the address state at the press (refs, not the last render) and refuses unless it is ok', /const freshSettled = settledState\(\{[^}]*formRef\.current[^}]*postedKeyRef\.current[^}]*shippingBusy\.current/.test(press) && /if \(!view\.enabled \|\| freshSettled !== 'ok'\) \{/.test(press))
+  check('press: the page\'s own press message never turns the reason beside Pay into the decline wording', /declined: cardError !== null/.test(press) && /setPressMessage\(cardPressMessage\(view\)/.test(press) && !/setCardError\(press\)/.test(press))
+}
+
+// B: the price a start sends is the price the page last showed; a change is announced once
+{
+  const catalog = new Map([['v1', 45000]])
+  const shown = new Map<string, number>()
+  const stored = [{ variantId: 'v1' }]
+  // admin: the price is now 45100; it announces a change when the hint differs
+  const current = 45100
+  const answerFor = (hint: number | undefined) => ({ changes: hint !== undefined && hint !== current ? [{ variantId: 'v1', reason: 'price' }] : [], unit: current })
+  const first = answerFor(priceHints(stored, shown, catalog).get('v1'))
+  check('hints: before any answer the cached catalog price is the hint, so the first start announces the change', first.changes.length === 1)
+  shownPrices({ lines: [{ variantId: 'v1', unitCents: first.unit }] } as never, shown)
+  const second = answerFor(priceHints(stored, shown, catalog).get('v1'))
+  check('hints: after an answer the hint is the price shown, so the next start (Pay\'s) announces nothing and the press pays', second.changes.length === 0 && priceHints(stored, shown, catalog).get('v1') === 45100)
+  const stale = answerFor(priceHints(stored, shown, new Map([['v1', 40000]])).get('v1'))
+  check('hints: a stale catalog cache no longer matters once a line is priced; another change announces once more', stale.changes.length === 0 && answerFor(45100 - 0).changes.length === 0 && (() => { const c2 = { current: 45200 }; return (priceHints(stored, shown, catalog).get('v1') as number) !== c2.current })())
+  check('hints: a line no answer priced yet falls back to the catalog, and with neither has no hint', priceHints([{ variantId: 'v2' }], new Map(), new Map([['v2', 5]])).get('v2') === 5 && !priceHints([{ variantId: 'v3' }], new Map(), new Map()).has('v3'))
+  check('hints: a link\'s line (no variant) records no shown price', (() => { const into = new Map<string, number>(); shownPrices({ lines: [{ variantId: null, unitCents: 5 }] } as never, into); return into.size === 0 })())
+}
+
+// C: messages are true; D: the drawn option is the session's own
+{
+  const offers = [{ id: 'r1', kind: 'carrier' as const, label: 'a', amountCents: 1 }, { id: 'r2', kind: 'carrier' as const, label: 'b', amountCents: 2 }]
+  const pick = (o: Partial<Parameters<typeof autoPickId>[0]>) => autoPickId({ settled: 'ok', sessionOptionId: null, offers, selectedId: 'r2', tried: null, ...o })
+  check('pick: offers showing, the session holds none: apply the one admin named', pick({})?.id === 'r2')
+  check('pick: admin named none or one not offered: the first', pick({ selectedId: null })?.id === 'r1' && pick({ selectedId: 'zzz' })?.id === 'r1')
+  check('pick: the session already has an option, nothing to apply (a click always applies its own)', pick({ sessionOptionId: 'r1' }) === null)
+  check('pick: not while updating, unknown or with no offers', pick({ settled: 'updating' }) === null && pick({ settled: 'unknown' }) === null && pick({ offers: [] }) === null)
+  check('pick: once per set of offers (a failed apply does not loop)', pick({ tried: 'r1,r2' }) === null && pick({ tried: 'r9' })?.key === 'r1,r2')
+  const shownSrc = readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')
+  check('pick: the drawn selection is only the session\'s own', /const chosenId = session\?\.shipping\?\.shippingOption\.id \?\? null/.test(shownSrc))
+  check('swallowed press: the notice asks for the card only when the form was rebuilt', swallowedPressNotice({ lines: [], subtotalCents: 1 }, { lines: [], subtotalCents: 2 }, 1000, 2000, true) === CHECKOUT_UPDATED && swallowedPressNotice({ lines: [], subtotalCents: 1 }, { lines: [], subtotalCents: 2 }, 1000, 2000, false) === ORDER_CHANGED)
+  check('gate: a new client secret says the card again; the same secret does not', (() => { const sh = { lines: [], subtotalCents: 0 }; const res = parseStartAnswer(200, startJson({ lines: [], subtotalCents: 0, clientSecret: 'cs_test_B_secret_B' })); const g = payGate({ order: sh, secret: 'cs_test_A_secret_A', preTaxCents: 1, optionId: null }, res, { preTaxCents: 1, optionId: null }); return g.do === 'stop' && g.message === CHECKOUT_UPDATED })())
+}
+
+// R1: an edit made while the rebuilt form loads is posted after the load
+check('R1: the after-load effect also posts a complete address whose key differs from the posted one', /else if \(addressComplete\(formRef\.current\) && addressKey\(formRef\.current\) !== postedKeyRef\.current\) void postAddress\(\)/.test(readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')))
 
 // copy rule: no em dashes in customer-facing words
 {

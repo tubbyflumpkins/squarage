@@ -50,6 +50,10 @@ import {
   parseStoredCheckout,
   parseStoredLinkCheckout,
   canPostAddress,
+  priceHints,
+  shownPrices,
+  settledState,
+  autoPickId,
   cardPressMessage,
   cleanPrefill,
   linkContactDefaults,
@@ -113,6 +117,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   const [paying, setPaying] = useState(false)
   const [payError, setPayError] = useState<string | null>(null) // a notice: the order changed, the shop could not be reached
   const [cardError, setCardError] = useState<string | null>(null) // what Stripe said about the card
+  const [pressMessage, setPressMessage] = useState<string | null>(null) // why a press of an off Pay did nothing (never Stripe's words)
   const [syncFailed, setSyncFailed] = useState(false)
   const [paymentFailed, setPaymentFailed] = useState(false)
   const paymentFailedRef = useRef(false)
@@ -214,17 +219,22 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
       }
     }
     const stored = storedLines()
-    // What the page showed, so admin can say "the price changed". Never used as a price.
-    let hints = new Map<string, number>()
-    try {
-      const products = await catalogApi.getProducts()
-      for (const line of stored) {
-        const found = findVariant(products as never, line.variantId)
-        if (found) hints.set(line.variantId, Math.round(parseFloat(found.variant.price.amount) * 100))
+    // What the page showed, so admin can say "the price changed". Never used as a price. A line a start
+    // answer has already priced is hinted with THAT price (what the page shows now), so a change is announced
+    // once; the catalog's cached price is only for a line no answer has priced yet.
+    const catalog = new Map<string, number>()
+    if (stored.some((l) => !shownPricesRef.current.has(l.variantId))) {
+      try {
+        const products = await catalogApi.getProducts()
+        for (const line of stored) {
+          const found = findVariant(products as never, line.variantId)
+          if (found) catalog.set(line.variantId, Math.round(parseFloat(found.variant.price.amount) * 100))
+        }
+      } catch {
+        // no catalog hints: admin then has nothing to compare, and says nothing about a price
       }
-    } catch {
-      hints = new Map()
     }
+    const hints = priceHints(stored, shownPricesRef.current, catalog)
     const f = formRef.current
     const contactEmail = emailRef.current.trim()
     return {
@@ -240,6 +250,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   }, [])
 
   const titlesBefore = useRef(new Map<string, string>())
+  const shownPricesRef = useRef(new Map<string, number>())
 
   /** What a start answer does: the page's state, the browser's cart, the stored id, the Stripe object's fate. */
   const applyStart = useCallback((result: StartResult): boolean => {
@@ -299,6 +310,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
       }
     }
     for (const line of d.lines) if (line.variantId) titlesBefore.current.set(line.variantId, line.title)
+    shownPrices(d, shownPricesRef.current)
 
     // The same once-per-checkout event as a cart's. On a link's page the address holds a token, so the browser
     // pixel is off there (lib/metaPixel.ts) and the relay carries a scrubbed address: nothing new is sent.
@@ -568,6 +580,8 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
     const current = entryRef.current?.session
     const lacksAddress = !current || current.shippingAddress == null
     if (lacksAddress && (ps.start.shipTo || addressComplete(formRef.current))) void postAddress(true)
+    // An edit made while the form was loading: the session has an address, but not the one in the form
+    else if (addressComplete(formRef.current) && addressKey(formRef.current) !== postedKeyRef.current) void postAddress()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actionsReady, secret])
 
@@ -655,8 +669,11 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   const addressProblemsNow = delivery === 'ship' ? addressProblems(form).filter((k) => k !== 'name' && k !== 'phone') : []
   const total = session?.total.total.amount ?? null
   const shippingChosen = session?.shipping != null
+  // Whether the offers, the session's shipping and its total belong to the address in the form
+  const settled = settledState({ delivery, formKey: addressComplete(form) ? addressKey(form) : null, postedKey, posting: ps.shipping === 'working', shipping: ps.shipping })
   const view = payView({
     delivery,
+    settled,
     ready: actionsReady && session !== null,
     canConfirm: session?.canConfirm === true,
     shippingChosen,
@@ -666,7 +683,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
     offersStale,
     busy: busy || paying,
     total,
-    declined: cardError !== null,
+    declined: cardError !== null, // Stripe's own refusal only: the page's press message never flips the reason beside Pay
   })
 
   const focusFirstProblem = () => {
@@ -679,15 +696,18 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
 
   const pay = async () => {
     if (payingRef.current) return // a double click cannot confirm twice
-    if (!view.enabled) {
+    // The gate itself, read fresh at the press (never from the last render): the address in the form must be the
+    // one last priced, with nothing in flight, or the session still holds an older address and rate
+    const freshSettled = settledState({ delivery: psRef.current.delivery, formKey: addressComplete(formRef.current) ? addressKey(formRef.current) : null, postedKey: postedKeyRef.current, posting: shippingBusy.current || psRef.current.shipping === 'working', shipping: psRef.current.shipping })
+    if (!view.enabled || freshSettled !== 'ok') {
       // A press while the page is still updating does nothing; remember it, so a change that lands next is announced
       pressedAt.current = Date.now()
       focusFirstProblem()
-      // The card is all that is missing (fields rebuilt empty after an update): say so, never nothing
-      const press = cardPressMessage(view)
-      if (press) setCardError(press)
+      // Always say why, in the alert line: the card alone missing, or the reason beside Pay
+      setPressMessage(cardPressMessage(view) ?? (freshSettled === 'updating' ? 'Finding delivery options.' : view.reason))
       return
     }
+    setPressMessage(null)
     const actions = actionsRef.current
     const token = psRef.current.start?.statusToken
     if (!actions || !token) return
@@ -744,6 +764,21 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
     }
   }
 
+  useEffect(() => { if (view.enabled) setPressMessage(null) }, [view.enabled])
+
+  // Offers are showing for this address but the session holds no shipping option (a rebuilt form on a session
+  // that already has rates): apply the one admin named, once per set of offers. A click on any option applies it.
+  const autoTried = useRef<string | null>(null)
+  useEffect(() => { autoTried.current = null }, [secret])
+  useEffect(() => {
+    if (!actionsReady || busy || paying) return
+    const next = autoPickId({ settled, sessionOptionId: session?.shipping?.shippingOption.id ?? null, offers: ps.offers, selectedId: ps.selectedId, tried: autoTried.current })
+    if (!next) return
+    autoTried.current = next.key
+    void pick(next.id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actionsReady, busy, paying, settled, session, ps.offers, ps.selectedId])
+
   // A decline's words go when the customer fixes the card (Stripe turns canConfirm back on)
   useEffect(() => {
     // Only the card error goes when the card is fixed. A notice (the order changed, the shop could not be
@@ -777,7 +812,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
       if (done.value.kind === 'ok') {
         syncRetries.current = 0
         setSyncFailed(false)
-        const notice = swallowedPressNotice(before, { lines: done.value.data.lines, subtotalCents: done.value.data.subtotalCents }, pressedAt.current, Date.now())
+        const notice = swallowedPressNotice(before, { lines: done.value.data.lines, subtotalCents: done.value.data.subtotalCents }, pressedAt.current, Date.now(), secretChanged(current.clientSecret, done.value.data.clientSecret))
         if (notice) setPayError(notice)
       }
       pressedAt.current = null
@@ -852,8 +887,9 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
     )
   }
 
-  const rows = totalRows(session as never, delivery, shippingChosen)
-  const chosenId = session?.shipping?.shippingOption.id ?? ps.selectedId
+  const rows = totalRows(session as never, delivery, shippingChosen, settled)
+  // Only the session's own choice is drawn selected: an option admin named but the session does not hold is applied below, never just drawn
+  const chosenId = session?.shipping?.shippingOption.id ?? null
   const showChoice = delivery === 'ship' && ps.shipping === 'offers' && !offersStale && ps.offers.length > 0
   const reasonId = 'pay-reason'
 
@@ -986,6 +1022,8 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
               <button
                 type="button"
                 onClick={() => void pay()}
+                // aria-disabled, not disabled, on purpose: a press must still reach pay(), which refuses it and says why
+                // (pay() gates on the address last priced, the form's state and the card, read fresh at the press)
                 aria-disabled={!view.enabled || paying}
                 aria-describedby={reasonId}
                 className={`w-full rounded-full px-6 py-4 font-neue-haas text-xl font-bold text-white transition-colors duration-200 ${focusRing} ${view.enabled && !paying ? 'bg-squarage-green hover:bg-squarage-green/90' : 'cursor-not-allowed bg-gray-300'}`}
@@ -995,7 +1033,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
               <p id={reasonId} aria-live="polite" className="mt-3 min-h-[1.5rem] text-center font-neue-haas text-sm text-squarage-black/70">
                 {!view.enabled ? view.reason : ''}
               </p>
-              <p role="alert" className="mt-2 text-center font-neue-haas text-base text-squarage-red empty:hidden">{cardError ?? payError ?? ''}</p>
+              <p role="alert" className="mt-2 text-center font-neue-haas text-base text-squarage-red empty:hidden">{cardError ?? pressMessage ?? payError ?? ''}</p>
             </div>
           )}
 

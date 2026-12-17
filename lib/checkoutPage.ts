@@ -326,6 +326,25 @@ export function linkNotices(changes: LineChange[]): string[] {
   return [changes.some((c) => c.reason === 'price') ? LINK_PRICE_NOTICE : LINK_CHANGED_NOTICE]
 }
 
+/**
+ * The price each cart line is sent with, so admin can say "the price changed". Once a start answer has
+ * priced a line, the hint is THAT price (what the page now shows), so a change is announced once and the
+ * next press pays; the catalog's cached price is only for a line no answer has priced yet.
+ */
+export function priceHints(lines: { variantId: string }[], shown: ReadonlyMap<string, number>, catalog: ReadonlyMap<string, number>): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const l of lines) {
+    const hint = shown.get(l.variantId) ?? catalog.get(l.variantId)
+    if (hint !== undefined) out.set(l.variantId, hint)
+  }
+  return out
+}
+
+/** The prices a start answer showed, by variant (a line with no variant is no cart line). */
+export function shownPrices(data: StartData, into: Map<string, number>): void {
+  for (const line of data.lines) if (line.variantId) into.set(line.variantId, line.unitCents)
+}
+
 /** The browser's cart after admin froze the lines: gone variants out, quantities as frozen. The prices are not stored. */
 export function cartAfterStart(storedLines: { variantId: string; quantity: number }[], data: StartData): { variantId: string; quantity: number }[] {
   const frozen = new Map(data.lines.filter((l) => l.variantId).map((l) => [l.variantId as string, l.quantity]))
@@ -477,13 +496,16 @@ export type PayInput = {
   total: string | null
   /** The last payment attempt was refused: Stripe keeps Pay off until the card fields change. */
   declined?: boolean
+  /** What the page shows belongs to the address in the form (see settledState). Default ok (a cart's older callers). */
+  settled?: Settled
 }
 
 export type PayView = { show: boolean; enabled: boolean; label: string; reason: string | null }
 
 /** Which words the Pay button wears and why it is disabled. The reason is shown beside the button. */
 export function payView(i: PayInput): PayView {
-  const label = i.total ? `Pay ${i.total}` : 'Pay'
+  // No amount beside Pay while the total may belong to another address
+  const label = i.total && (i.settled ?? 'ok') === 'ok' ? `Pay ${i.total}` : 'Pay'
   if (i.delivery === 'ship' && i.shipping === 'no_rates') return { show: false, enabled: false, label, reason: null }
   const off = (reason: string): PayView => ({ show: true, enabled: false, label, reason })
   if (!i.ready) return off('Loading the payment form.')
@@ -492,7 +514,7 @@ export function payView(i: PayInput): PayView {
     if (!i.addressOk) return off('Enter your address to see delivery options.')
     if (i.shipping === 'refused') return off(ADDRESS_REFUSED)
     if (i.shipping === 'failed') return off(DELIVERY_FAILED)
-    if (i.shipping === 'working' || i.offersStale) return off('Finding delivery options.')
+    if (i.shipping === 'working' || i.offersStale || i.settled === 'updating') return off('Finding delivery options.')
     // A delivery needs offers shown for THIS address and one chosen
     if (i.shipping !== 'offers' || !i.shippingChosen) return off('Choose a delivery option.')
   }
@@ -500,6 +522,18 @@ export function payView(i: PayInput): PayView {
   // Stripe's canConfirm is also false until the card fields are complete
   if (!i.canConfirm) return off(i.declined ? CARD_DECLINED_REASON : CARD_REASON)
   return { show: true, enabled: true, label, reason: null }
+}
+
+/**
+ * The option to apply on its own: offers are showing for the address, the session has no shipping option
+ * (a rebuilt form on a session that already holds rates draws none), admin named one, and this set of
+ * offers has not been tried. Whatever the drawn selection is, it is the session's own.
+ */
+export function autoPickId(i: { settled: Settled; sessionOptionId: string | null; offers: Offer[]; selectedId: string | null; tried: string | null }): { id: string; key: string } | null {
+  if (i.settled !== 'ok' || i.sessionOptionId !== null || i.offers.length === 0) return null
+  const id = i.selectedId && i.offers.some((o) => o.id === i.selectedId) ? i.selectedId : i.offers[0].id
+  const key = i.offers.map((o) => o.id).join(',')
+  return i.tried === key ? null : { id, key }
 }
 
 /** Stripe's confirm answered `no longer active`: matched on the words only as a hint; the page asks its own server either way. */
@@ -520,8 +554,9 @@ export function sameOrder(a: ShownOrder, b: ShownOrder): boolean {
 }
 
 // The card fields are rebuilt empty whenever the checkout is updated under the customer, so both notices say so
-export const ORDER_CHANGED = 'Your order changed. The total is updated. Enter your card details again to pay.'
-export const CHECKOUT_UPDATED = 'We updated your checkout. Check the total and enter your card details again to pay.'
+// Said only when true: the card form is rebuilt (empty) only with a new client secret, so only CHECKOUT_UPDATED asks for the card again
+export const ORDER_CHANGED = 'Your order changed. The total is updated. Check it, then pay.'
+export const CHECKOUT_UPDATED = 'We updated your checkout. The total is updated. Enter your card details again, then pay.'
 export const CARD_REASON = 'Enter your card details to pay.'
 export const CARD_DECLINED_REASON = 'Change your card details to try again.'
 export const CARD_PRESS_MESSAGE = 'Please complete your card details.'
@@ -592,10 +627,10 @@ export const PRESS_WINDOW_MS = 15_000
  * The customer pressed Pay while the page was updating (Pay is off then, so the press did nothing).
  * When the update changed the order they are told, in the same words Pay uses; otherwise nothing.
  */
-export function swallowedPressNotice(before: ShownOrder | null, after: ShownOrder | null, pressedAt: number | null, now: number): string | null {
+export function swallowedPressNotice(before: ShownOrder | null, after: ShownOrder | null, pressedAt: number | null, now: number, formRebuilt = false): string | null {
   if (pressedAt === null || now - pressedAt > PRESS_WINDOW_MS || now < pressedAt) return null
   if (!before || !after || sameOrder(before, after)) return null
-  return ORDER_CHANGED
+  return formRebuilt ? CHECKOUT_UPDATED : ORDER_CHANGED
 }
 
 /** The stored cart and the lines the page shows disagree (a quantity changed in the drawer or another tab, an item added or removed). */
@@ -605,6 +640,23 @@ export function cartDiffers(stored: { variantId: string; quantity: number }[], s
   if (a.size !== b.size) return true
   for (const [id, q] of a) if (b.get(id) !== q) return true
   return false
+}
+
+export type Settled = 'ok' | 'updating' | 'unknown'
+
+/**
+ * Whether what the page shows (offers, the session's shipping and total) belongs to the address in the
+ * form. 'ok': the address in the form is the last one posted successfully, nothing is in flight and the
+ * offers are showing. 'updating': a post is in flight, waiting to start, or the form differs from the last
+ * post. 'unknown': no complete address, or the last post failed or was refused (nothing priced for it).
+ * A pickup has nothing to settle.
+ */
+export function settledState(i: { delivery: Delivery; formKey: string | null; postedKey: string | null; posting: boolean; shipping: ShippingStatus }): Settled {
+  if (i.delivery !== 'ship') return 'ok'
+  if (i.posting || i.shipping === 'working') return 'updating'
+  if (i.formKey === null) return 'unknown'
+  if (i.formKey !== i.postedKey) return 'updating'
+  return i.shipping === 'offers' ? 'ok' : 'unknown'
 }
 
 /** The offers on screen were priced for another address (or the address is not complete). */
@@ -623,8 +675,20 @@ export type SessionTotals = {
 export type TotalRow = { label: string; value: string; strong?: boolean }
 
 /** The four rows, every figure Stripe's own string. Words stand in only where Stripe has nothing to give yet. */
-export function totalRows(session: SessionTotals | null, delivery: Delivery, shippingChosen: boolean): TotalRow[] {
+export function totalRows(session: SessionTotals | null, delivery: Delivery, shippingChosen: boolean, settled: Settled = 'ok'): TotalRow[] {
   if (!session) return []
+  // The session's shipping, tax and total may belong to another address (one is being priced, or the last
+  // one failed while the session still holds an older one): no stale figure. With nothing chosen yet the
+  // session's own total (no shipping) is true and is shown as before.
+  if (delivery === 'ship' && (settled === 'updating' || (settled === 'unknown' && shippingChosen))) {
+    const updating = settled === 'updating'
+    return [
+      { label: 'Subtotal', value: session.total.subtotal.amount },
+      { label: 'Shipping', value: updating ? 'Updating' : 'Enter your address' },
+      { label: 'Tax', value: 'Calculated at the next step' },
+      { label: 'Total', value: updating ? 'Updating' : 'Not priced yet', strong: true },
+    ]
+  }
   const t = session.total
   const shipping = delivery === 'pickup' ? 'Free pickup' : !shippingChosen ? 'Enter your address' : t.shippingRate.minorUnitsAmount === 0 ? 'Free' : t.shippingRate.amount
   const taxReady = delivery === 'ship' ? shippingChosen : (session.tax?.status ?? 'ready') === 'ready'
