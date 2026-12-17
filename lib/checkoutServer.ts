@@ -19,10 +19,12 @@ import {
 } from '@/lib/checkout'
 
 const TIMEOUT_MS = 8_000
+/** The start call creates Stripe's session and can take longer on a loaded machine: it gets 20 seconds. A retried start is safe (admin reuses the open checkout for the same checkout id). */
+export const START_TIMEOUT_MS = 20_000
 
 type Called = { status: number; json: unknown; isJson: boolean } | null
 
-async function call(path: string, init: { method: 'GET' | 'POST'; body?: unknown; clientIp?: string | null }, label: string): Promise<Called> {
+async function call(path: string, init: { method: 'GET' | 'POST'; body?: unknown; clientIp?: string | null; timeoutMs?: number }, label: string): Promise<Called> {
   const origin = process.env.ADMIN_STORE_URL
   const secret = process.env.ADMIN_STORE_SECRET
   if (!origin || !secret) {
@@ -40,7 +42,7 @@ async function call(path: string, init: { method: 'GET' | 'POST'; body?: unknown
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       cache: 'no-store',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(init.timeoutMs ?? TIMEOUT_MS),
     })
     let json: unknown = null
     try {
@@ -67,7 +69,7 @@ export function forwardedIp(address: string): string | null {
 }
 
 export async function adminStart(body: Record<string, unknown>, clientIp: string | null): Promise<StartResult> {
-  const called = await call('/api/store/checkout', { method: 'POST', body, clientIp }, 'start')
+  const called = await call('/api/store/checkout', { method: 'POST', body, clientIp, timeoutMs: START_TIMEOUT_MS }, 'start')
   if (!called) return { kind: 'retry' }
   const result = parseStartAnswer(called.status, called.json)
   unparsed('start', called, result.kind)
