@@ -792,6 +792,20 @@ export function emailStep(i: { typed: string; valid: boolean; synced: string | n
   return i.resent < EMAIL_RESEND_LIMIT ? 'resend' : 'nothing'
 }
 
+/** Under the delivery choice when the option drawn is not the one the customer last picked (an older pick landed over a newer one). */
+export const DELIVERY_CHECK = 'Check your delivery choice.'
+
+/**
+ * The option the session holds is not the one the customer last picked, with nothing out that could
+ * still change it. Judged only while that pick is still among the offers shown (new offers have new
+ * ids: what became of the choice then is `choiceAfterEdit`'s to say).
+ */
+export function pickMoved(i: { lastPickedId: string | null; drawnId: string | null; offers: readonly { id: string }[]; idle: boolean }): boolean {
+  if (!i.idle || i.lastPickedId === null || i.drawnId === null) return false
+  if (!i.offers.some((o) => o.id === i.lastPickedId)) return false
+  return i.drawnId !== i.lastPickedId
+}
+
 /** What the page says once the kept choice was selected again, or could not be (Stripe refused it: the first offer stays). */
 export function choiceNoticeAfterPick(keep: { pickId: string | null; notice: string | null }, took: boolean): string | null {
   return keep.pickId !== null && !took ? DELIVERY_REPRICED : keep.notice

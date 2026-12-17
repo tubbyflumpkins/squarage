@@ -41,6 +41,8 @@ import {
   choiceNoticeAfterPick,
   sessionEmailIs,
   emailStep,
+  pickMoved,
+  DELIVERY_CHECK,
   TURN_LIMIT_MS,
   type Turn,
   type Turns,
@@ -170,6 +172,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const forceOwed = useRef(false) // a forced address post asked for while another post was out
   const postAddressRef = useRef<(force?: boolean) => Promise<void>>(async () => {}) // an address post waited for a call that is not the cart sync (an email, a delivery choice, a start)
   const emailResent = useRef<{ value: string; n: number }>({ value: '', n: 0 })
+  const lastPicked = useRef<string | null>(null) // the delivery option the customer (or the page for them) last asked for
   // Every call that changes the session takes its turn here, and is counted while it is out or waiting:
   // the cart sync, the address post and the first look of a press read the count (one update at a time)
   const sessionOut = useRef(0)
@@ -850,9 +853,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     const actions = actionsRef.current
     if (!actions) return false
     setPickError(null)
+    lastPicked.current = id
     const result = await inTurn(() => actions.updateShippingOption(id), () => null)
     if (!result) { setPickError('We could not set that option. Choose again.'); return false }
-    if (result.type === 'error') { setPickError('That option is no longer offered. Choose again.'); return false }
+    if (result.type === 'error') { lastPicked.current = null; setPickError('That option is no longer offered. Choose again.'); return false }
     dispatch({ type: 'picked', id })
     return true
   }
@@ -1032,6 +1036,12 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   useEffect(() => { if (orderState === 'ok') setPressMessage((message) => (message === ORDER_UPDATING ? null : message)) }, [orderState])
   // Any edit says its piece: the press message goes with it
   useEffect(() => { setPressMessage(null) }, [form, email])
+
+  // A pick's error line goes when the drawn option changes (the pick did land after all, or new offers came): N9
+  useEffect(() => { setPickError(null) }, [drawnId])
+  // The option drawn is not the one last picked, with nothing out (an older pick landed over a newer one): say so
+  const pickHasMoved = pickMoved({ lastPickedId: lastPicked.current, drawnId, offers: ps.offers, idle: !busy && !paying })
+  useEffect(() => { setChoiceNotice((notice) => (pickHasMoved ? DELIVERY_CHECK : notice === DELIVERY_CHECK ? null : notice)) }, [pickHasMoved, drawnId])
 
   // Offers are showing for this address but the session holds no shipping option (a rebuilt form on a session
   // that already has rates): apply the one admin named, once per set of offers. A click on any option applies it.
