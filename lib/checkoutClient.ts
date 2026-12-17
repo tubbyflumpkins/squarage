@@ -26,11 +26,11 @@ export type StartRequest =
 
 /**
  * How long the browser waits for one of this site's routes before it gives the call up as not reached.
- * Above the server's own limits (the start route gives admin 15 s, the others 8 s), below the turn
- * chain's limit (TURN_LIMIT_MS, 25 s), so a stalled connection ends as `retry`, never as a call that
- * does not come back.
+ * Above the server's own limits (the start route gives admin 15 s, the others 8 s), below the SDK's
+ * limit on our function (20 s, so ours always ends first) and the turn chain's (TURN_LIMIT_MS, 25 s):
+ * a stalled connection ends as `retry`, never as a call that does not come back.
  */
-export const START_SEND_LIMIT_MS = 20_000
+export const START_SEND_LIMIT_MS = 18_000
 export const SEND_LIMIT_MS = 12_000
 
 /** One call to this site, given up (null) when it fails or has not answered in `limitMs`. Exported for its check only. */

@@ -168,15 +168,16 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const [loadSlow, setLoadSlow] = useState(false) // the first start of the page is taking a while
   const [ghostLines, setGhostLines] = useState(2) // how many lines the loading placeholder draws (the cart's count, once read)
   const addressOwed = useRef(false) // a forced address post that waited for another update of the session
-  const addressWaiting = useRef(false)
+  const addressWaiting = useRef(false) // an address post waited for a call that is not the cart sync (an email, a delivery choice, a start)
   const forceOwed = useRef(false) // a forced address post asked for while another post was out
-  const postAddressRef = useRef<(force?: boolean) => Promise<void>>(async () => {}) // an address post waited for a call that is not the cart sync (an email, a delivery choice, a start)
+  const addressRunning = useRef(false) // an address post is out, its tail (a restart, the kept choice) included
+  const addressAgain = useRef(false) // a post was asked for while one was running: made when that one has returned
+  const postAddressRef = useRef<(force?: boolean) => Promise<void>>(async () => {})
   const emailResent = useRef<{ value: string; n: number }>({ value: '', n: 0 })
   const lastPicked = useRef<string | null>(null) // the delivery option the customer (or the page for them) last asked for
   // Every call that changes the session takes its turn here, and is counted while it is out or waiting:
   // the cart sync, the address post and the first look of a press read the count (one update at a time)
   const sessionOut = useRef(0)
-  const turn = useRef<Promise<unknown>>(Promise.resolve())
   const pickRef = useRef<(id: string) => Promise<boolean>>(async () => false)
   const keepChoiceRef = useRef<(before: { kind: string; label: string } | null, offers: Offer[], selectedId: string | null, idsBefore?: readonly string[]) => Promise<void>>(async () => {})
   const afterTurns = useRef<() => void>(() => {})
@@ -739,10 +740,18 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // (inTurn and throughSession read refs and the reducer's dispatch only: any render's copy does the same)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applyStart, buildStart, recover])
-  // A forced post asked for while another was out (B8) is made when that one has RETURNED, never beside its tail
+  // One address post at a time, its tail included (a restart, the kept choice): a post asked for meanwhile, forced
+  // or not, is made when this one has RETURNED, never beside it (B8, N6). Unforced, it posts only a form that changed.
   const postAddress = useCallback(async (force = false) => {
-    await postAddressRun(force)
-    if (forceOwed.current && !shippingBusy.current) { forceOwed.current = false; await postAddressRef.current(true) }
+    if (addressRunning.current) { addressAgain.current = true; forceOwed.current = forceOwed.current || force; return }
+    addressRunning.current = true
+    try { await postAddressRun(force) } finally { addressRunning.current = false }
+    if (addressAgain.current || forceOwed.current) {
+      const forced = forceOwed.current
+      addressAgain.current = false
+      forceOwed.current = false
+      await postAddressRef.current(forced)
+    }
   }, [postAddressRun])
   postAddressRef.current = postAddress
 

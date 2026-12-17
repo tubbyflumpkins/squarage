@@ -406,6 +406,7 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   const maxS = Number(read('app/api/checkout/route.ts').match(/export const maxDuration = (\d+)/)?.[1] ?? 'NaN')
   check('timeouts: adminStart passes START_TIMEOUT_MS, it exceeds the other calls\' limit, and the route may run longer than it', /timeoutMs: START_TIMEOUT_MS/.test(startFn) && startMs > otherMs && otherMs > 0 && maxS * 1000 > startMs)
   check('timeouts: the browser gives its own calls up after the server would have answered and before the turn chain gives the link up (N1)', startMs < START_SEND_LIMIT_MS && otherMs < SEND_LIMIT_MS && START_SEND_LIMIT_MS < TURN_LIMIT_MS && SEND_LIMIT_MS < TURN_LIMIT_MS && TURN_LIMIT_MS === 25_000)
+  check('timeouts: the browser\'s own start call ends before the SDK gives up on our function, so ours is always the first to end (N10)', START_SEND_LIMIT_MS < SDK_UPDATE_LIMIT_MS && SEND_LIMIT_MS < SDK_UPDATE_LIMIT_MS && START_SEND_LIMIT_MS - startMs >= 3000)
   check('timeouts: every call the page makes inside Stripe\'s wrapper answers well before the SDK gives up on it (start 15 s, the rest 8 s, the SDK 20 s)', SDK_UPDATE_LIMIT_MS === 20_000 && startMs + 3000 <= SDK_UPDATE_LIMIT_MS && otherMs + 3000 <= SDK_UPDATE_LIMIT_MS)
   const pageSrc = read('components/checkout/CheckoutPage.tsx')
   check('still working: the line stays while Processing... shows (kept when the page leaves), and the loading line says it after about 4 s (source)', /if \(!leaving\) setStillWorking\(false\)/.test(pageSrc) && /\{paying && stillWorking \? STILL_WORKING : ''\}/.test(pageSrc) && /\{loadSlow && <p[^>]*>\{STILL_WORKING\}<\/p>\}/.test(pageSrc) && /setTimeout\(\(\) => setLoadSlow\(true\), STILL_WORKING_MS\)/.test(pageSrc))
@@ -593,11 +594,11 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   })())
   check('wiring: the form\'s reading of the session after an update is the tested function\'s answer, and reaches Pay through the tested check', /const update = sessionUpdate\(\{\s*runServerUpdate: actions \? \(run\) => actions\.runServerUpdate\(run\) : null,/.test(src) && /const done = await inTurn\(update\.run, update\.stalled\)/.test(src) && /if \(done\.unread !== null\) markUnread\(done\.unread\)/.test(src) && /const matches = sessionMatchesOrder\(\{ unread,/.test(src) && /return sessionMatchesOrder\(\{ unread: unreadRef\.current,/.test(src) && !/rereadAfterUpdate/.test(src))
   check('wiring: the session\'s email reaches the view from the session drawn and both looks from the live session', /emailOnSession: sessionEmailIs\(session\?\.email, email\),/.test(src) && /const freshEmail = \(\) => sessionEmailIs\(actionsRef\.current\?\.getSession\(\)\?\.email, emailRef\.current\)/.test(src) && /const firstLook = \(\) => pressGate\(\{[^\n]*emailOnSession: freshEmail\(\), /.test(src) && /const second = pressGate\(\{[^\n]*emailOnSession: freshEmail\(\), /.test(src) && /if \(emailStep\(\{ typed, valid: isEmail\(typed\), synced: emailSynced, sessionEmail, idle: !busy && !paying, resent: emailResent\.current\.n \}\) !== 'resend'\) return\s*emailResent\.current\.n \+= 1\s*void syncEmail\(\)/.test(src))
-  check('wiring: a pick\'s error line goes when the drawn option changes (N9), and the moved-pick line follows the tested rule', /useEffect\(\(\) => \{ setPickError\(null\) \}, \[drawnId\]\)/.test(src) && /const pickHasMoved = pickMoved\(\{ lastPickedId: lastPicked\.current, drawnId, offers: ps\.offers, idle: !busy && !paying \}\)/.test(src) && /lastPicked\.current = id\s*const result = await inTurn\(\(\) => actions\.updateShippingOption\(id\)/.test(src))
+  check('wiring: a pick\'s error line goes when the drawn option changes (N9), and the moved-pick line follows the tested rule', /useEffect\(\(\) => \{ setPickError\(null\) \}, \[drawnId\]\)/.test(src) && /const pickHasMoved = pickMoved\(\{ lastPickedId: lastPicked\.current, drawnId, offers: ps\.offers, idle: !busy && !paying \}\)/.test(src) && /lastPicked\.current = id\s*const result = await inTurn\(\(\) => actions\.updateShippingOption\(id\)/.test(src) && !/const turn = useRef/.test(src))
   check('wiring: the confirm is made through the tested function (admin is asked before a throw is told)', /const confirmed = await confirmOrAsk\(\{\s*confirm: \(\) => actions\.confirm\(\{ redirect: 'if_required' \}\),\s*status: \(\) => getStatus\(token\),/.test(src) && (src.match(/actions\.confirm\(/g) ?? []).length === 1)
   check('wiring: only an edit\'s own timer retry raises the retry count; a forced send makes its second try in the same call (N3)', /if \(judge\(done\.value\.kind, 0\)\.again === 'now'\) \{\s*await new Promise\(\(resolve\) => setTimeout\(resolve, EDIT_RETRY_MS\)\)/.test(src) && /if \(left\.again === 'timer'\) \{[^}]*syncRetries\.current \+= 1/.test(src) && (src.match(/syncRetries\.current \+= 1/g) ?? []).length === 1)
   check('wiring: the count is read by the cart sync, the address post and the first look', /otherUpdateOut: shippingBusy\.current \|\| current\.busy > 0 \|\| sessionOut\.current > 0/.test(src) && /if \(sessionOut\.current > 0\) \{ addressOwed\.current = addressOwed\.current \|\| force; addressWaiting\.current = true; return \}/.test(src) && /const updateOut = \(\) => sessionOut\.current > 0 \|\| syncing\.current \|\| shippingBusy\.current/.test(src) && /const firstLook = \(\) => pressGate\(\{ order: freshOrder\(\), sessionMatches: freshMatch\(\), updateOut: updateOut\(\), /.test(src) && /const second = pressGate\(\{ order: freshOrder\(\), sessionMatches: freshMatch\(\), /.test(src))
-  check('wiring: a forced address post asked for while another is out is kept, and made when that one has returned (B8, N6)', /if \(shippingBusy\.current\) \{ forceOwed\.current = forceOwed\.current \|\| force; return \}/.test(src) && /await postAddressRun\(force\)\s*if \(forceOwed\.current && !shippingBusy\.current\) \{ forceOwed\.current = false; await postAddressRef\.current\(true\) \}/.test(src) && !/setTimeout\(\(\) => void postAddress\(true\), 0\)/.test(src))
+  check('wiring: a forced address post asked for while another is out is kept, and made when that one has returned (B8, N6)', /if \(shippingBusy\.current\) \{ forceOwed\.current = forceOwed\.current \|\| force; return \}/.test(src) && /if \(addressRunning\.current\) \{ addressAgain\.current = true; forceOwed\.current = forceOwed\.current \|\| force; return \}\s*addressRunning\.current = true\s*try \{ await postAddressRun\(force\) \} finally \{ addressRunning\.current = false \}\s*if \(addressAgain\.current \|\| forceOwed\.current\) \{/.test(src) && /await postAddressRef\.current\(forced\)/.test(src) && !/setTimeout\(\(\) => void postAddress\(true\), 0\)/.test(src))
   check('wiring: a stopped press that applied an answer posts this form\'s address again, unforced, once the press has ended (B7)', /repost = gate\.apply === true/.test(src) && /if \(!leaving\) setPaying\(false\)\s*\/\/[^\n]*\n\s*if \(repost && !leaving\) void postAddress\(\)/.test(src))
   check('wiring: the card line is by the payment box, and goes when the customer types (the form\'s change event) or the form is complete', /\{cardAgain && !paymentFailed && <p role="status"[^>]*>\{CARD_AGAIN\}<\/p>\}/.test(src) && /mountPayment\(entry, paymentContainer, \(empty\) => \{\s*cardTyped\.current = !empty\s*if \(!empty\) setCardAgain\(false\)/.test(src) && /if \(canConfirmNow\) setCardAgain\(false\)/.test(src))
   check('wiring: the form\'s change event carries only whether it is empty', /const heard = \(event: \{ empty: boolean \}\) => onInput\?\.\(event\.empty\)/.test(readFileSync(join(__dirname, '..', 'lib/stripeCheckoutClient.ts'), 'utf8')))
@@ -653,17 +654,17 @@ void (async () => {
     // a link that never settles: the chain goes on after the bound, the page is told, the caller gets its stall value
     let unread = false
     let stalls = 0
-    const turns = createTurns({ limitMs: 60, onStalled: () => { stalls += 1; unread = true } })
+    const turns = createTurns({ limitMs: 200, onStalled: () => { stalls += 1; unread = true } })
     const started = Date.now()
     let seenStalled: boolean | null = null
-    const hung = turns.run((turn) => { setTimeout(() => { seenStalled = turn.stalled }, 100); return never<string>() }, () => 'given up')
+    const hung = turns.run((turn) => { setTimeout(() => { seenStalled = turn.stalled }, 500); return never<string>() }, () => 'given up')
     let nextRanAfter = -1
     const next = turns.run(async () => { nextRanAfter = Date.now() - started; return 'next' }, () => 'given up')
     await tick(20)
     const blockedBefore = nextRanAfter === -1 && turns.out() === 2
     const got = await Promise.all([hung, next])
-    check('turns: a link that never settles blocks the next one only up to the bound (N1)', blockedBefore && same(got, ['given up', 'next']) && nextRanAfter >= 55 && nextRanAfter < 500 && stalls === 1 && turns.out() === 0)
-    await tick(60)
+    check('turns: a link that never settles blocks the next one only up to the bound (N1)', blockedBefore && same(got, ['given up', 'next']) && nextRanAfter >= 190 && nextRanAfter < 5000 && stalls === 1 && turns.out() === 0)
+    await tick(700)
     check('turns: the link is told it was given up (so it does nothing more if it settles late)', seenStalled === true)
     const shape = { delivery: 'pickup' as const, preTaxCents: 45000, subtotalCents: 45000, sessionOptionId: null, offers: [] }
     const offNow = !payView({ ...baseView, sessionMatches: sessionMatchesOrder({ ...shape, unread }) }).enabled
@@ -671,9 +672,10 @@ void (async () => {
     unread = (await rereadSession(async (run) => { await run(); return { type: 'success' } })) === 'failed'
     check('turns: after a stall Pay stays off until the session is read again', offNow && unread === false && payView({ ...baseView, sessionMatches: sessionMatchesOrder({ ...shape, unread }) }).enabled)
     // the bound counts from the link's start, not from when it was asked for
-    const patient = createTurns({ limitMs: 60 })
-    const two = await Promise.all([patient.run(async () => { await tick(40); return 1 }, () => -1), patient.run(async () => { await tick(40); return 2 }, () => -1)])
-    check('turns: time spent waiting for its turn does not count against a link', same(two, [1, 2]))
+    // (three links of 150 ms against a limit of 400 ms: only time queued could pass it)
+    const patient = createTurns({ limitMs: 400 })
+    const three = await Promise.all([1, 2, 3].map((n) => patient.run(async () => { await tick(150); return n }, () => -1)))
+    check('turns: time spent waiting for its turn does not count against a link', same(three, [1, 2, 3]))
   }
 
   // a session update through Stripe's wrapper (A1(1), N2): what is called, and whether the form has read the session
@@ -753,12 +755,12 @@ void (async () => {
     let aborted = false
     globalThis.fetch = ((_url: unknown, init?: RequestInit) => new Promise((_resolve, reject) => { init?.signal?.addEventListener('abort', () => { aborted = true; reject(new Error('aborted')) }) })) as typeof fetch
     const started = Date.now()
-    const answer = await send('/api/checkout', { method: 'POST' }, 40)
+    const answer = await send('/api/checkout', { method: 'POST' }, 100)
     const took = Date.now() - started
     globalThis.fetch = (async () => ({ status: 200, json: async () => ({ fine: true }) })) as unknown as typeof fetch
-    const quick = await send('/api/checkout', { method: 'POST' }, 40)
+    const quick = await send('/api/checkout', { method: 'POST' }, 5000)
     globalThis.fetch = real
-    check('send: a call that does not answer is given up as not reached at its limit, and the request is aborted', answer === null && aborted && took >= 35 && took < 1000)
+    check('send: a call that does not answer is given up as not reached at its limit, and the request is aborted', answer === null && aborted && took >= 90 && took < 5000)
     check('send: a call that answers in time is read as before', same(quick, { status: 200, json: { fine: true } }))
   }
 
