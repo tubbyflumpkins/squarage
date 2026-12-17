@@ -542,6 +542,8 @@ export type PayInput = {
   /** session.shipping is not null */
   shippingChosen: boolean
   contactOk: boolean
+  /** The session's email is the one in the form (`sessionEmailIs`): admin takes the order's email from the session. */
+  emailOnSession?: boolean
   addressOk: boolean
   shipping: ShippingStatus
   /** The address typed is not the one priced yet. */
@@ -574,6 +576,7 @@ export function payView(i: PayInput): PayView {
   // The card form holds a total that is not the total of the lines and the delivery shown: never payable
   if (i.sessionMatches === false) return off(ORDER_UPDATING)
   if (!i.contactOk) return off('Enter your name and email to continue.')
+  if (i.emailOnSession === false) return off(EMAIL_UPDATING)
   if (i.delivery === 'ship') {
     if (!i.addressOk) return off('Enter your address to see delivery options.')
     if (i.shipping === 'refused') return off(ADDRESS_REFUSED)
@@ -636,6 +639,8 @@ export function pressGate(i: {
   sessionMatches?: boolean
   /** First look: some call that changes the session is out or waiting its turn (an email, a delivery choice, a start). */
   updateOut?: boolean
+  /** The live session's email is the one in the form (`sessionEmailIs`). False: the order's email would be another one. */
+  emailOnSession?: boolean
   /** Second look only: what the first look saw (the address key, the delivery kind, and the total and option the live session held). */
   expectKey?: string | null
   delivery?: Delivery
@@ -646,6 +651,8 @@ export function pressGate(i: {
   if (i.order === 'failed') return { ok: false, message: ORDER_UPDATE_FAILED }
   if (i.sessionMatches === false) return { ok: false, message: ORDER_UPDATING }
   if (i.updateOut) return { ok: false, message: 'One moment.' }
+  // Admin takes the order's email from the session: never pay while it holds another than the one on screen
+  if (i.emailOnSession === false) return { ok: false, message: EMAIL_UPDATING }
   if (!i.view.enabled) return { ok: false, message: cardPressMessage(i.view) ?? i.view.reason ?? 'One moment.' }
   if (i.settled === 'updating') return { ok: false, message: 'Finding delivery options.' }
   if (i.settled === 'unknown') return { ok: false, message: 'Enter your address to see delivery options.' }
@@ -755,6 +762,34 @@ export function payGate(captured: Captured, result: StartResult, after: ChargeFa
     return { do: 'stop', message: ORDER_CHANGED, apply: true }
   }
   return { do: 'confirm' }
+}
+
+export const EMAIL_UPDATING = 'Updating your email.'
+
+/**
+ * The email Stripe's session holds is the one in the form (case and outer spaces aside). Admin takes the
+ * order's email from the session, so the confirmation goes there: an email update that was given up and
+ * landed after a corrected one would otherwise send it to the address with the slip.
+ */
+export function sessionEmailIs(sessionEmail: string | null | undefined, typed: string): boolean {
+  const want = typed.trim().toLowerCase()
+  return want !== '' && typeof sessionEmail === 'string' && sessionEmail.trim().toLowerCase() === want
+}
+
+/** How many times the page sends one email again on its own when the session holds another (then it waits for the customer). */
+export const EMAIL_RESEND_LIMIT = 3
+
+/**
+ * The page believes this email is on the session (it synced it) and the session holds another one:
+ * send it again, when the email is valid, nothing is out and no payment is being made. Not while the
+ * customer is still typing (then the page does not believe it synced: it sends on blur), and not
+ * without end.
+ */
+export function emailStep(i: { typed: string; valid: boolean; synced: string | null; sessionEmail: string | null | undefined; idle: boolean; resent: number }): 'nothing' | 'resend' {
+  if (!i.valid || !i.idle) return 'nothing'
+  if (i.synced !== i.typed.trim()) return 'nothing'
+  if (sessionEmailIs(i.sessionEmail, i.typed)) return 'nothing'
+  return i.resent < EMAIL_RESEND_LIMIT ? 'resend' : 'nothing'
 }
 
 /** What the page says once the kept choice was selected again, or could not be (Stripe refused it: the first offer stays). */

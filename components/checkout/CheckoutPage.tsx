@@ -39,6 +39,8 @@ import {
   createTurns,
   confirmOrAsk,
   choiceNoticeAfterPick,
+  sessionEmailIs,
+  emailStep,
   TURN_LIMIT_MS,
   type Turn,
   type Turns,
@@ -167,6 +169,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const addressWaiting = useRef(false)
   const forceOwed = useRef(false) // a forced address post asked for while another post was out
   const postAddressRef = useRef<(force?: boolean) => Promise<void>>(async () => {}) // an address post waited for a call that is not the cart sync (an email, a delivery choice, a start)
+  const emailResent = useRef<{ value: string; n: number }>({ value: '', n: 0 })
   // Every call that changes the session takes its turn here, and is counted while it is out or waiting:
   // the cart sync, the address post and the first look of a press read the count (one update at a time)
   const sessionOut = useRef(0)
@@ -759,7 +762,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     const value = emailRef.current.trim()
     persist()
     if (!actions || !isEmail(value)) return
-    if (entryRef.current?.session?.email === value) { setEmailSynced(value); return }
+    if (sessionEmailIs(actionsRef.current?.getSession()?.email, value)) { setEmailSynced(value); return }
     const result = await inTurn(() => actions.updateEmail(value), () => null)
     if (!result) return // never came back: not synced, asked again at the next blur or the next form
     if (result.type === 'error') setEmailRefused(true)
@@ -770,6 +773,18 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     if (actionsReady && isEmail(emailRef.current.trim()) && emailSynced !== emailRef.current.trim()) void syncEmail()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actionsReady, secret])
+  // The session's own email is the truth (admin takes the order's email from it). When the page believes it synced
+  // the email on screen and the session holds another (an update given up earlier that landed late), it is sent again.
+  const sessionEmail = session?.email ?? null
+  useEffect(() => {
+    if (!actionsReady) return
+    const typed = emailRef.current.trim()
+    if (emailResent.current.value !== typed) emailResent.current = { value: typed, n: 0 }
+    if (emailStep({ typed, valid: isEmail(typed), synced: emailSynced, sessionEmail, idle: !busy && !paying, resent: emailResent.current.n }) !== 'resend') return
+    emailResent.current.n += 1
+    void syncEmail()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actionsReady, sessionEmail, emailSynced, email, busy, paying])
 
   // Typing an address: priced after the last keystroke (about 600 ms), or at once on blur. Never per keystroke.
   const addressChanged = (next: AddressForm) => {
@@ -877,6 +892,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     canConfirm: session?.canConfirm === true,
     shippingChosen,
     contactOk: contactProblems.length === 0 && emailSynced === email.trim(),
+    // (asked only once the page believes it synced: until then the contact line above says what is missing)
+    emailOnSession: sessionEmailIs(session?.email, email),
     addressOk: addressProblemsNow.length === 0,
     shipping: ps.shipping,
     offersStale,
@@ -915,7 +932,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     return sessionMatchesOrder({ unread: unreadRef.current, delivery: current.delivery, preTaxCents: chargeFacts(live).preTaxCents, subtotalCents: current.start?.subtotalCents ?? null, sessionOptionId: live?.shipping?.shippingOption?.id ?? null, offers: current.offers, currency: live?.currency })
   }
   const updateOut = () => sessionOut.current > 0 || syncing.current || shippingBusy.current
-  const firstLook = () => pressGate({ order: freshOrder(), sessionMatches: freshMatch(), updateOut: updateOut(), view, settled: freshSettled(), drawn: drawnFacts(), live: actionsRef.current ? liveFacts() : drawnFacts(), formKey: freshAddressKey() })
+  const freshEmail = () => sessionEmailIs(actionsRef.current?.getSession()?.email, emailRef.current)
+  const firstLook = () => pressGate({ order: freshOrder(), sessionMatches: freshMatch(), updateOut: updateOut(), emailOnSession: freshEmail(), view, settled: freshSettled(), drawn: drawnFacts(), live: actionsRef.current ? liveFacts() : drawnFacts(), formKey: freshAddressKey() })
 
   const pay = async () => {
     if (payingRef.current) return // a double click cannot confirm twice
@@ -968,7 +986,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         return
       }
       // The second look, after every await above: the address is still the one the first look saw and still priced
-      const second = pressGate({ order: freshOrder(), sessionMatches: freshMatch(), view: { enabled: true, reason: null }, settled: freshSettled(), drawn: liveFacts(), live: liveFacts(), formKey: freshAddressKey(), expectKey: seen.key, delivery: psRef.current.delivery, expect: { delivery: seen.delivery, facts: seen.facts } })
+      const second = pressGate({ order: freshOrder(), sessionMatches: freshMatch(), emailOnSession: freshEmail(), view: { enabled: true, reason: null }, settled: freshSettled(), drawn: liveFacts(), live: liveFacts(), formKey: freshAddressKey(), expectKey: seen.key, delivery: psRef.current.delivery, expect: { delivery: seen.delivery, facts: seen.facts } })
       if (!second.ok) { setPayError(second.message); return }
       // The confirm. Thrown: a missing email or address, our fault, and before anything is said admin is asked
       // whether it was paid all the same (a throw from inside a bank's own step): `confirmOrAsk`.
