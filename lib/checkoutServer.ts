@@ -20,8 +20,14 @@ import {
 import { photoOriginsFrom } from '@/lib/checkoutPage'
 
 const TIMEOUT_MS = 8_000
-/** The start call creates Stripe's session and can take longer on a loaded machine: it gets 20 seconds. A retried start is safe (admin reuses the open checkout for the same checkout id). */
-export const START_TIMEOUT_MS = 20_000
+/**
+ * The start call creates Stripe's session and can take longer on a loaded machine: it gets 15 seconds.
+ * It must stay below the 20 seconds Stripe's SDK gives a server update (lib/checkoutPage.ts
+ * SDK_UPDATE_LIMIT_MS): the page makes this call inside the SDK's wrapper, and an answer that came after
+ * the SDK gave up would land beside a form that never read it. A retried start is safe (admin reuses the
+ * open checkout for the same checkout id).
+ */
+export const START_TIMEOUT_MS = 15_000
 
 type Called = { status: number; json: unknown; isJson: boolean } | null
 

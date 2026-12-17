@@ -545,6 +545,8 @@ export type PayInput = {
   settled?: Settled
   /** The lines the page shows are the cart's (see orderSettled). Default ok (a link, and older callers). */
   order?: OrderSettled
+  /** The card form's total is the total of what the page shows (see sessionMatchesOrder). Default true. */
+  sessionMatches?: boolean
 }
 
 export type PayView = { show: boolean; enabled: boolean; label: string; reason: string | null }
@@ -552,13 +554,15 @@ export type PayView = { show: boolean; enabled: boolean; label: string; reason: 
 /** Which words the Pay button wears and why it is disabled. The reason is shown beside the button. */
 export function payView(i: PayInput): PayView {
   // No amount beside Pay while the total may belong to another address, or to lines the cart no longer holds
-  const label = i.total && (i.settled ?? 'ok') === 'ok' && (i.order ?? 'ok') === 'ok' ? `Pay ${i.total}` : 'Pay'
+  const label = i.total && (i.settled ?? 'ok') === 'ok' && (i.order ?? 'ok') === 'ok' && i.sessionMatches !== false ? `Pay ${i.total}` : 'Pay'
   if (i.delivery === 'ship' && i.shipping === 'no_rates') return { show: false, enabled: false, label, reason: null }
   const off = (reason: string): PayView => ({ show: true, enabled: false, label, reason })
   if (!i.ready) return off('Loading the payment form.')
   // The cart was edited and the checkout does not hold the new lines yet (or could not take them)
   if (i.order === 'updating') return off(ORDER_UPDATING)
   if (i.order === 'failed') return off(ORDER_UPDATE_FAILED)
+  // The card form holds a total that is not the total of the lines and the delivery shown: never payable
+  if (i.sessionMatches === false) return off(ORDER_UPDATING)
   if (!i.contactOk) return off('Enter your name and email to continue.')
   if (i.delivery === 'ship') {
     if (!i.addressOk) return off('Enter your address to see delivery options.')
@@ -606,7 +610,9 @@ export const TOTAL_CHANGED = 'The total changed. Check it, then pay.'
  * the total and the delivery option the page DRAWS are the live session's; and (second look) the address
  * is still the one the first look saw. `expectKey` is that key; leave it undefined for the first look.
  * Before any of that, at both looks: the lines the page draws are the cart's (`order`), so an edit of the
- * order that has not been priced yet refuses the press. A refusal carries the words to leave beside Pay.
+ * order that has not been priced yet refuses the press; and the live session's total is the total of the
+ * lines and the delivery drawn (`sessionMatches`). The first look also refuses while any call that changes
+ * the session is out (`updateOut`). A refusal carries the words to leave beside Pay.
  */
 export function pressGate(i: {
   view: { enabled: boolean; reason: string | null }
@@ -616,6 +622,10 @@ export function pressGate(i: {
   formKey: string | null
   /** The lines the page shows are the cart's, read fresh at the look (see orderSettled). Default ok (a link). */
   order?: OrderSettled
+  /** The live session's total is the total of what the page shows, read fresh at the look (see sessionMatchesOrder). Default true. */
+  sessionMatches?: boolean
+  /** First look: some call that changes the session is out or waiting its turn (an email, a delivery choice, a start). */
+  updateOut?: boolean
   /** Second look only: what the first look saw (the address key, the delivery kind, and the total and option the live session held). */
   expectKey?: string | null
   delivery?: Delivery
@@ -624,6 +634,8 @@ export function pressGate(i: {
   // First of all: the lines drawn are not the lines the session holds (an edit is waiting, in flight, or failed)
   if (i.order === 'updating') return { ok: false, message: ORDER_UPDATING }
   if (i.order === 'failed') return { ok: false, message: ORDER_UPDATE_FAILED }
+  if (i.sessionMatches === false) return { ok: false, message: ORDER_UPDATING }
+  if (i.updateOut) return { ok: false, message: 'One moment.' }
   if (!i.view.enabled) return { ok: false, message: cardPressMessage(i.view) ?? i.view.reason ?? 'One moment.' }
   if (i.settled === 'updating') return { ok: false, message: 'Finding delivery options.' }
   if (i.settled === 'unknown') return { ok: false, message: 'Enter your address to see delivery options.' }
@@ -869,6 +881,133 @@ export function choiceMoved(beforeLabel: string | null, offers: readonly { id: s
   if (beforeLabel === null || offers.length === 0) return false
   const now = offers.find((o) => o.id === selectedId) ?? offers[0]
   return now.label !== beforeLabel
+}
+
+// --- the card form's total is the total of what the page shows ----------------------------------------
+
+/**
+ * Stripe's SDK gives a function run inside `runServerUpdate` this long. The site's own start call must
+ * answer sooner (lib/checkoutServer.ts START_TIMEOUT_MS), or the SDK gives up first and the answer lands
+ * beside a form that never read it.
+ */
+export const SDK_UPDATE_LIMIT_MS = 20_000
+
+/**
+ * The page draws its lines from admin's answer and its total from Stripe's session. This compares the two:
+ * the session's amount before tax must be the subtotal of the lines shown plus the delivery offer drawn
+ * selected. With no offer drawn (a pickup, a delivery with no address yet, a link with nothing to ship) it
+ * is the subtotal alone. False means the form holds a total for something else than what is on screen
+ * (a session changed behind the form, a call that landed late): Pay is off until they agree again.
+ *
+ * Not judged (true): no session or no order yet (Pay is off for that); a delivery whose session holds
+ * an option the page does not show (offers for another address are being found; Pay is off until one of
+ * the offers shown is the session's); and a session Stripe presents in another currency than dollars
+ * (its amounts are then not admin's cents; admin asks for none, so this only keeps such a session payable
+ * as it was before this check).
+ */
+export function sessionMatchesOrder(i: {
+  delivery: Delivery
+  /** The session's total minus its exclusive tax (chargeFacts). */
+  preTaxCents: number | null
+  /** The subtotal of the lines the page shows (the start answer's). */
+  subtotalCents: number | null
+  sessionOptionId: string | null
+  offers: readonly { id: string; amountCents: number }[]
+  /** The session's currency, when known. */
+  currency?: string | null
+}): boolean {
+  if (i.preTaxCents === null || i.subtotalCents === null) return true
+  if (i.currency && i.currency.toLowerCase() !== 'usd') return true
+  if (i.delivery === 'pickup') return i.preTaxCents === i.subtotalCents
+  if (i.sessionOptionId === null) return i.preTaxCents === i.subtotalCents
+  const drawn = i.offers.find((o) => o.id === i.sessionOptionId)
+  if (!drawn) return true
+  return i.preTaxCents === i.subtotalCents + drawn.amountCents
+}
+
+/**
+ * After a call that changes the session: whether the form must be made to read the session again (one
+ * no-op `runServerUpdate`). Needed whenever our call ran OUTSIDE the SDK's wrapper (it refused to run
+ * it, or gave up on it) or the wrapper answered an error. Not after "no longer active": that object is
+ * done and the page starts again.
+ */
+export function rereadAfterUpdate(i: { ran: boolean; outcome: 'success' | 'inactive' | 'error' | 'threw' }): boolean {
+  if (i.outcome === 'inactive') return false
+  return !i.ran || i.outcome !== 'success'
+}
+
+/** How long a total that disagrees with the page may stand, with nothing in flight, before the page acts. */
+export const HEAL_WAIT_MS = 1500
+/** After the page has said it could not update the order: it still looks again this often, this many times (a network that comes back). */
+export const HEAL_SLOW_MS = 8000
+export const HEAL_SLOW_TRIES = 10
+
+/**
+ * A form whose total is not the total of what the page shows, with nothing in flight that could explain
+ * it: first make the form read the session again; if they still disagree, send the order again (the start
+ * call, which makes admin write the lines the page shows). After those two the page says it could not
+ * update the order (`failed`, with its Try again button) and keeps reading the session again, slowly and
+ * a limited number of times, so a connection that comes back repairs it without a press.
+ */
+export function healStep(i: { mismatch: boolean; idle: boolean; tried: number }): { do: 'nothing' | 'reread' | 'resend'; waitMs: number; failed: boolean } {
+  if (!i.mismatch) return { do: 'nothing', waitMs: 0, failed: false }
+  const failed = i.tried >= 2
+  if (!i.idle) return { do: 'nothing', waitMs: 0, failed }
+  if (i.tried <= 0) return { do: 'reread', waitMs: HEAL_WAIT_MS, failed }
+  if (i.tried === 1) return { do: 'resend', waitMs: HEAL_WAIT_MS, failed }
+  if (i.tried < 2 + HEAL_SLOW_TRIES) return { do: 'reread', waitMs: HEAL_SLOW_MS, failed }
+  return { do: 'nothing', waitMs: 0, failed }
+}
+
+// --- the cart sync's two decisions (the page only carries them out) ------------------------------------
+
+/**
+ * What the cart sync does now. `no`: nothing, and nothing to look at again. `same`: the cart is what the
+ * checkout holds. `wait`: something else is changing the session (or the card form is still loading), ask
+ * again shortly. `send`: the start call. `force`: send the order again even though the cart has not
+ * changed (the heal above, and its Try again), also for a link.
+ */
+export function syncStep(i: {
+  link: boolean
+  force: boolean
+  ready: boolean
+  syncing: boolean
+  paying: boolean
+  otherUpdateOut: boolean
+  mayUpdate: boolean
+  stored: readonly CartRef[]
+  shown: readonly { variantId: string | null; quantity: number }[]
+  answeredSig: string
+}): 'no' | 'same' | 'wait' | 'send' {
+  if (i.link && !i.force) return 'no' // a link's checkout is not the cart
+  if (!i.ready || i.syncing || i.paying) return 'no'
+  if (i.otherUpdateOut || !i.mayUpdate) return 'wait'
+  if (i.force) return 'send'
+  if (!cartDiffers([...i.stored], [...i.shown])) return 'same'
+  return cartSignature(i.stored) === i.answeredSig ? 'no' : 'send'
+}
+
+/**
+ * What a sync's answer leaves to do. `again`: one more try on its own. `putBack`: the cart to write (the
+ * counts the checkout holds), or null when there is nothing to put back. `failed`: say so with the Try
+ * again button (a line the checkout does not hold remains, the cart cannot be written, a link, or a
+ * forced send).
+ */
+export function syncOutcome(i: {
+  kind: StartResult['kind']
+  retries: number
+  link: boolean
+  force: boolean
+  canPutBack: boolean
+  stored: readonly CartRef[]
+  frozen: readonly { variantId: string | null; quantity: number }[]
+}): { again: boolean; putBack: CartRef[] | null; failed: boolean } {
+  if (i.kind !== 'retry' && i.kind !== 'invalid') return { again: false, putBack: null, failed: false }
+  if (afterSyncFailure(i.kind, i.retries) === 'again') return { again: true, putBack: null, failed: false }
+  if (i.link) return { again: false, putBack: null, failed: true }
+  const back = cartPutBack(i.stored, i.frozen)
+  const putBack = i.canPutBack && cartSignature(back) !== cartSignature(i.stored) ? back : null
+  return { again: false, putBack, failed: i.force || !i.canPutBack || cartDiffers(back, [...i.frozen]) }
 }
 
 export type Settled = 'ok' | 'updating' | 'unknown'

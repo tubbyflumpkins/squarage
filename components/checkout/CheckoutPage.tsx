@@ -32,9 +32,12 @@ import {
   steppedQuantity,
   summaryLines,
   rowsWhileOrderUpdates,
-  afterSyncFailure,
-  cartPutBack,
   mayUpdateOrder,
+  sessionMatchesOrder,
+  rereadAfterUpdate,
+  healStep,
+  syncStep,
+  syncOutcome,
   repriceAfterEdit,
   ORDER_UPDATING,
   choiceMoved,
@@ -146,7 +149,20 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const [stillWorking, setStillWorking] = useState(false)
   const [loadSlow, setLoadSlow] = useState(false) // the first start of the page is taking a while
   const [ghostLines, setGhostLines] = useState(2) // how many lines the loading placeholder draws (the cart's count, once read)
-  const addressOwed = useRef(false) // a forced address post that waited for an update of the order
+  const addressOwed = useRef(false) // a forced address post that waited for another update of the session
+  const addressWaiting = useRef(false) // an address post waited for a call that is not the cart sync (an email, a delivery choice, a start)
+  // Every call that changes the session takes its turn here, and is counted while it is out or waiting:
+  // the cart sync, the address post and the first look of a press read the count (one update at a time)
+  const sessionOut = useRef(0)
+  const turn = useRef<Promise<unknown>>(Promise.resolve())
+  const afterTurns = useRef<() => void>(() => {})
+  // The form could not be made to read the session again after a call that ran outside its wrapper
+  const [unread, setUnread] = useState(false)
+  const unreadRef = useRef(false)
+  const markUnread = (on: boolean) => { unreadRef.current = on; setUnread(on) }
+  const healTried = useRef(0)
+  const healGaveUp = useRef(false)
+  const [healTick, setHealTick] = useState(0)
   const [formInPlace, setFormInPlace] = useState(false) // Stripe's form has put something in its box (its own loader counts)
   const [payError, setPayError] = useState<string | null>(null) // a notice: the order changed, the shop could not be reached
   const [cardError, setCardError] = useState<string | null>(null) // what Stripe said about the card
@@ -455,7 +471,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // The first start can wait up to 20 s: after about 4 s the loading line says it is still working
+  // The first start can wait up to 15 s: after about 4 s the loading line says it is still working
   useEffect(() => {
     if (ps.phase !== 'loading') { setLoadSlow(false); return }
     const timer = setTimeout(() => setLoadSlow(true), STILL_WORKING_MS)
@@ -498,7 +514,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     }
     restarts.current += 1
     const again = await buildStart(psRef.current.delivery)
-    applyStart(await postStart(again.request), again.sent)
+    // No wrapper: the object this follows is done. Still in turn, and counted as a session update.
+    applyStart(await inTurn(() => postStart(again.request)), again.sent)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applyStart, buildStart])
 
   // --- the payment form: one object per secret, mounted into `container` ---
@@ -562,25 +580,59 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [secret, publishableKey, paymentContainer, loadTick])
 
-  // --- every call that makes admin change the session goes through runServerUpdate ---
-  async function throughSession<T>(call: () => Promise<T>): Promise<{ value: T; stale: boolean }> {
-    const actions = actionsRef.current
-    if (!actions) return { value: await call(), stale: false }
-    let value: T | undefined
-    let ran = false
-    let stale = false
+  // --- every call that makes admin change the session goes through runServerUpdate, one at a time ---
+  /** One session-changing call at a time, in order; counted (and Pay kept off) from the moment it is asked for until it ends. */
+  function inTurn<T>(run: () => Promise<T>): Promise<T> {
+    sessionOut.current += 1
+    setBusy(true)
+    const mine = turn.current.then(run, run)
+    turn.current = mine.catch(() => undefined)
+    return mine.finally(() => {
+      sessionOut.current -= 1
+      setBusy(false)
+      if (sessionOut.current === 0) afterTurns.current()
+    })
+  }
+
+  /** Makes the form read the session again (one no-op update). False when it could not: Pay then stays off (`unread`). */
+  async function rereadSession(actions: Actions): Promise<boolean> {
+    let ok = false
+    let done = false // "no longer active": that object is finished, and the page's own recovery starts again at the next step
     try {
-      const outcome = await actions.runServerUpdate(async () => {
-        value = await call()
-        ran = true
-        return null
-      })
-      stale = outcome.type === 'error' && inactiveMessage(outcome.error.message)
-    } catch (error) {
-      console.error('[checkout] a server update was refused', error instanceof Error ? error.name : 'unknown')
+      const answered = await actions.runServerUpdate(async () => null)
+      ok = answered.type === 'success'
+      done = answered.type === 'error' && inactiveMessage(answered.error.message)
+    } catch {
+      // said below
     }
-    if (!ran) value = await call() // the SDK did not run our function (it refused): ask directly
-    return { value: value as T, stale }
+    markUnread(!ok && !done)
+    return ok
+  }
+
+  async function throughSession<T>(call: () => Promise<T>): Promise<{ value: T; stale: boolean }> {
+    return inTurn(async () => {
+      const actions = actionsRef.current
+      if (!actions) return { value: await call(), stale: false }
+      let value: T | undefined
+      let ran = false
+      let outcome: 'success' | 'inactive' | 'error' | 'threw' = 'threw'
+      try {
+        const answered = await actions.runServerUpdate(async () => {
+          value = await call()
+          ran = true
+          return null
+        })
+        outcome = answered.type !== 'error' ? 'success' : inactiveMessage(answered.error.message) ? 'inactive' : 'error'
+      } catch (error) {
+        console.error('[checkout] a server update was refused', error instanceof Error ? error.name : 'unknown')
+      }
+      if (!ran) value = await call() // the SDK did not run our function (it refused): ask directly
+      // Our call ran outside the wrapper, or the wrapper answered an error: the form may hold the session as it
+      // was before the call. One no-op update makes it read the session again, before anything is shown as settled.
+      if (rereadAfterUpdate({ ran, outcome })) await rereadSession(actions)
+      else if (outcome === 'success') markUnread(false)
+      return { value: value as T, stale: outcome === 'inactive' }
+    })
   }
 
   const postAddress = useCallback(async (force = false) => {
@@ -590,6 +642,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     if (shippingBusy.current) return
     // One update of the session at a time: while the order's new lines are being sent, the address waits (the update posts it when it ends)
     if (syncing.current) { addressOwed.current = addressOwed.current || force; return }
+    // The same for any other call that changes the session (an email, a delivery choice, a start): it is posted when they end
+    if (sessionOut.current > 0) { addressOwed.current = addressOwed.current || force; addressWaiting.current = true; return }
     if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null } // a newer post replaces a waiting retry
     for (let round = 0; round < 3; round++) {
       const f = formRef.current
@@ -644,7 +698,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         // means a new object; the effect below posts the address on it, inside the wrapper, once it
         // is ready. Nothing is posted here on a session that has no object yet.
         const built = await buildStart(psRef.current.delivery)
-        const again = await postStart(built.request)
+        const again = await inTurn(() => postStart(built.request)) // no wrapper: this session can no longer be updated
         const ok = applyStart(again, built.sent)
         postedKeyRef.current = null
         setPostedKey(null)
@@ -654,9 +708,11 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         continue
       }
       if (act.do === 'closed') { await recover(); return }
-      if (act.do === 'startAgain') { const built = await buildStart(psRef.current.delivery); applyStart(await postStart(built.request), built.sent); return }
+      if (act.do === 'startAgain') { const built = await buildStart(psRef.current.delivery); applyStart((await throughSession(() => postStart(built.request))).value, built.sent); return }
       if (addressKey(formRef.current) === key) return // nothing changed while we waited
     }
+    // (inTurn and throughSession read refs and the reducer's dispatch only: any render's copy does the same)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applyStart, buildStart, recover])
 
   // After the form object loads: put a stored or typed address on the session (reload, new secret)
@@ -679,9 +735,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     persist()
     if (!actions || !isEmail(value)) return
     if (entryRef.current?.session?.email === value) { setEmailSynced(value); return }
-    const result = await actions.updateEmail(value)
+    const result = await inTurn(() => actions.updateEmail(value))
     if (result.type === 'error') setEmailRefused(true)
     else { setEmailRefused(false); setEmailSynced(value) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [persist])
   useEffect(() => {
     if (actionsReady && isEmail(emailRef.current.trim()) && emailSynced !== emailRef.current.trim()) void syncEmail()
@@ -721,7 +778,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   // --- delivery or pickup: the start call again, with the same checkout id ---
   const changeDelivery = async (next: Delivery) => {
     // Never while a payment is being made (the handler must not depend on the button being unclickable)
-    if (next === psRef.current.delivery || busy || payingRef.current) return
+    if (next === psRef.current.delivery || busy || updateOut() || payingRef.current) return
     restarts.current = 0
     // A pending address post belongs to the delivery being left
     if (addressTimer.current) { clearTimeout(addressTimer.current); addressTimer.current = null }
@@ -743,7 +800,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     const actions = actionsRef.current
     if (!actions) return
     setPickError(null)
-    const result = await actions.updateShippingOption(id)
+    const result = await inTurn(() => actions.updateShippingOption(id))
     if (result.type === 'error') setPickError('That option is no longer offered. Choose again.')
     else dispatch({ type: 'picked', id })
   }
@@ -762,10 +819,14 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   // Whether the offers, the session's shipping and its total belong to the address in the form
   const settled = settledState({ delivery, formKey: addressComplete(form) ? addressKey(form) : null, postedKey, posting: ps.shipping === 'working', shipping: ps.shipping, failedKey })
   const orderState: OrderSettled = orderView?.state ?? 'ok'
+  // The card form's total is the total of the lines and the delivery the page shows (and the form has read the session)
+  const matches = !unread && sessionMatchesOrder({ delivery, preTaxCents: chargeFacts(session).preTaxCents, subtotalCents: ps.start?.subtotalCents ?? null, sessionOptionId: session?.shipping?.shippingOption?.id ?? null, offers: ps.offers, currency: session?.currency })
   const view = payView({
     delivery,
     settled,
-    order: orderState,
+    // After the page's own repairs failed the words are the failure's, with its button above
+    order: !matches && syncFailed ? 'failed' : orderState,
+    sessionMatches: matches,
     ready: actionsReady && session !== null,
     canConfirm: session?.canConfirm === true,
     shippingChosen,
@@ -796,10 +857,20 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const drawnFacts = () => ({ totalMinor: session?.total?.total?.minorUnitsAmount ?? null, optionId: drawnId })
   // Whether the lines drawn are the cart's, from the stored cart itself (an edit not yet priced refuses the press)
   const freshOrder = (): OrderSettled => {
+    if (linkRef.current) return 'ok' // a link's checkout never reads the cart
     const current = psRef.current
     return orderSettled({ link: linkRef.current !== null, stored: storedLines(), shown: current.phase === 'ready' ? current.start?.lines ?? null : null, syncing: syncing.current, answeredSig: lastSyncSig.current, failed: syncFailedRef.current })
   }
-  const firstLook = () => pressGate({ order: freshOrder(), view, settled: freshSettled(), drawn: drawnFacts(), live: actionsRef.current ? liveFacts() : drawnFacts(), formKey: freshAddressKey() })
+  // The same comparison as `matches`, from the live session and the refs
+  const freshMatch = (): boolean => {
+    const current = psRef.current
+    const live = actionsRef.current?.getSession()
+    if (unreadRef.current) return false
+    if (!live || !current.start) return true
+    return sessionMatchesOrder({ delivery: current.delivery, preTaxCents: chargeFacts(live).preTaxCents, subtotalCents: current.start.subtotalCents, sessionOptionId: live.shipping?.shippingOption?.id ?? null, offers: current.offers, currency: live.currency })
+  }
+  const updateOut = () => sessionOut.current > 0 || syncing.current || shippingBusy.current
+  const firstLook = () => pressGate({ order: freshOrder(), sessionMatches: freshMatch(), updateOut: updateOut(), view, settled: freshSettled(), drawn: drawnFacts(), live: actionsRef.current ? liveFacts() : drawnFacts(), formKey: freshAddressKey() })
 
   const pay = async () => {
     if (payingRef.current) return // a double click cannot confirm twice
@@ -849,7 +920,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         return
       }
       // The second look, after every await above: the address is still the one the first look saw and still priced
-      const second = pressGate({ order: freshOrder(), view: { enabled: true, reason: null }, settled: freshSettled(), drawn: liveFacts(), live: liveFacts(), formKey: freshAddressKey(), expectKey: seen.key, delivery: psRef.current.delivery, expect: { delivery: seen.delivery, facts: seen.facts } })
+      const second = pressGate({ order: freshOrder(), sessionMatches: freshMatch(), view: { enabled: true, reason: null }, settled: freshSettled(), drawn: liveFacts(), live: liveFacts(), formKey: freshAddressKey(), expectKey: seen.key, delivery: psRef.current.delivery, expect: { delivery: seen.delivery, facts: seen.facts } })
       if (!second.ok) { setPayError(second.message); return }
       let result
       try {
@@ -888,7 +959,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   // Offers are showing for this address but the session holds no shipping option (a rebuilt form on a session
   // that already has rates): apply the one admin named, once per set of offers. A click on any option applies it.
   const autoTried = useRef<string | null>(null)
-  useEffect(() => { autoTried.current = null }, [secret])
+  useEffect(() => { autoTried.current = null; markUnread(false) }, [secret]) // a new object reads its session as it loads
   useEffect(() => {
     if (!actionsReady || busy || paying || orderState !== 'ok') return
     const next = autoPickId({ settled, sessionOptionId: drawnId, offers: ps.offers, selectedId: ps.selectedId, tried: autoTried.current })
@@ -912,13 +983,14 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
 
   // --- the cart changed while the page is open (its own controls, the drawer, another tab, a return to this tab) ---
   const markSyncFailed = (on: boolean) => { syncFailedRef.current = on; setSyncFailed(on) }
-  const syncCartRef = useRef<() => Promise<void>>(async () => {})
+  const syncCartRef = useRef<(force?: boolean) => Promise<void>>(async () => {})
 
   /**
    * Reads the cart again: what the order panel and Pay show for it (orderView), and, when it is not what the
    * checkout holds, one start call after EDIT_QUIET_MS of quiet (presses are gathered, never one call per press).
    */
   const noteCart = useCallback((quiet: number = EDIT_QUIET_MS) => {
+    if (linkRef.current) return // a link's checkout never reads the cart
     const current = psRef.current
     const state = orderSettled({ link: linkRef.current !== null, stored: storedLines(), shown: current.phase === 'ready' ? current.start?.lines ?? null : null, syncing: syncing.current, answeredSig: lastSyncSig.current, failed: syncFailedRef.current })
     const lines = state === 'ok' ? [] : storedLines()
@@ -932,18 +1004,28 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     syncTimer.current = setTimeout(() => void syncCartRef.current(), Math.max(quiet, syncRetryAt.current - Date.now()))
   }, [])
 
-  const syncCart = useCallback(async () => {
+  const syncCart = useCallback(async (force = false) => {
     const current = psRef.current
-    if (linkRef.current) return // a link's checkout is not the cart: it never reads or follows it
-    if (!current.start || current.phase !== 'ready' || syncing.current || payingRef.current) return
-    // One update of the session at a time: an address being priced, or a delivery change, goes first. And never
-    // beside a card form that is still loading (it would keep the old total): it waits, and the quiet timer asks again.
-    if (shippingBusy.current || current.busy > 0 || !mayUpdateOrder({ hasActions: actionsRef.current !== null, delivery: current.delivery, shipping: current.shipping, paymentFailed: paymentFailedRef.current })) { noteCart(); return }
-    const stored = storedLines()
-    if (!cartDiffers(stored, current.start.lines)) { noteCart(); return }
-    const sig = cartSignature(stored)
-    if (sig === lastSyncSig.current) return
-    lastSyncSig.current = sig
+    const asLink = linkRef.current !== null
+    // A link's checkout is not the cart: it never reads or follows it (a forced send is the link's own start again)
+    const stored = asLink ? [] : storedLines()
+    const step = syncStep({
+      link: asLink,
+      force,
+      ready: !!current.start && current.phase === 'ready',
+      syncing: syncing.current,
+      paying: payingRef.current,
+      // One update of the session at a time: an address being priced, a delivery change, an email, a choice go first
+      otherUpdateOut: shippingBusy.current || current.busy > 0 || sessionOut.current > 0,
+      // Never beside a card form that is still loading (it would keep the old total)
+      mayUpdate: mayUpdateOrder({ hasActions: actionsRef.current !== null, delivery: current.delivery, shipping: current.shipping, paymentFailed: paymentFailedRef.current }),
+      stored,
+      shown: current.start?.lines ?? [],
+      answeredSig: lastSyncSig.current,
+    })
+    if (step === 'no' || !current.start) return
+    if (step === 'same' || step === 'wait') { noteCart(); return } // waiting: the quiet timer asks again
+    if (!asLink) lastSyncSig.current = cartSignature(stored)
     syncing.current = true
     restarts.current = 0
     setBusy(true)
@@ -954,26 +1036,26 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     try {
       const built = await buildStart(current.delivery)
       const done = await throughSession(() => postStart(built.request))
-      const before = current.start ? { lines: current.start.lines, subtotalCents: current.start.subtotalCents } : null
-      const ok = applyStart(done.value, built.sent)
-      if (!ok && (done.value.kind === 'retry' || done.value.kind === 'invalid')) {
-        lastSyncSig.current = ''
-        if (afterSyncFailure(done.value.kind, syncRetries.current) === 'again') {
-          // One more try on its own (the `finally` below arms it, after EDIT_RETRY_MS)
-          syncRetries.current += 1
-          syncRetryAt.current = Date.now() + EDIT_RETRY_MS
-        } else {
-          // For good: the lines the checkout holds are put back in the cart as it holds them (the count goes
-          // back, a removed line returns) and the page says so. Lines it does not hold (added elsewhere) stay,
-          // with the line and its button as before.
-          const now = storedLines()
-          const back = cartPutBack(now, current.start.lines)
-          if (replaceLines && cartSignature(back) !== cartSignature(now)) {
-            void replaceLines(back)
-            setEditFailed(true)
-          }
-          if (!replaceLines || cartDiffers(back, current.start.lines)) markSyncFailed(true)
+      const before = { lines: current.start.lines, subtotalCents: current.start.subtotalCents }
+      applyStart(done.value, built.sent)
+      const now = asLink ? [] : storedLines()
+      const left = syncOutcome({ kind: done.value.kind, retries: syncRetries.current, link: asLink, force, canPutBack: !!replaceLines, stored: now, frozen: current.start.lines })
+      if (done.value.kind === 'retry' || done.value.kind === 'invalid') lastSyncSig.current = ''
+      if (left.again) {
+        // One more try on its own (the `finally` below arms it, after EDIT_RETRY_MS)
+        syncRetries.current += 1
+        syncRetryAt.current = Date.now() + EDIT_RETRY_MS
+      } else if (done.value.kind === 'retry' || done.value.kind === 'invalid') {
+        // For good: the lines the checkout holds are put back in the cart as it holds them (the count goes
+        // back, a removed line returns) and the page says so. Lines it does not hold (added elsewhere) stay,
+        // with the line and its button as before. The next change gets its own second try again.
+        syncRetries.current = 0
+        syncRetryAt.current = 0
+        if (left.putBack && replaceLines) {
+          void replaceLines(left.putBack)
+          setEditFailed(true)
         }
+        if (left.failed) markSyncFailed(true)
       }
       if (done.value.kind === 'ok') {
         syncRetries.current = 0
@@ -996,11 +1078,46 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       noteCart()
       const forced = addressOwed.current
       addressOwed.current = false
+      addressWaiting.current = false
       void postAddress(forced)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applyStart, buildStart, noteCart, postAddress, replaceLines])
   syncCartRef.current = syncCart
+  // When the last session call ends: a cart sync or an address post that waited for it takes its turn
+  afterTurns.current = () => {
+    noteCart()
+    if (!addressWaiting.current) return
+    addressWaiting.current = false
+    const forced = addressOwed.current
+    addressOwed.current = false
+    void postAddress(forced)
+  }
+
+  // --- the form's total is not the total of what the page shows, and nothing is in flight: repair it ---
+  const mismatch = ps.phase === 'ready' && actionsReady && session !== null && !matches
+  const idle = !busy && !paying && orderState === 'ok'
+  useEffect(() => {
+    if (!mismatch) {
+      healTried.current = 0
+      if (healGaveUp.current) { healGaveUp.current = false; markSyncFailed(false) }
+      return
+    }
+    const step = healStep({ mismatch, idle, tried: healTried.current })
+    if (step.failed && !healGaveUp.current) { healGaveUp.current = true; markSyncFailed(true) }
+    if (step.do === 'nothing') return
+    const timer = setTimeout(async () => {
+      const actions = actionsRef.current
+      // Read again at the moment of acting: nothing may be out, no payment, no edit waiting
+      if (!actions || updateOut() || payingRef.current) return
+      healTried.current += 1
+      if (step.do === 'reread') await inTurn(() => rereadSession(actions))
+      else await syncCartRef.current(true)
+      setHealTick((t) => t + 1)
+    }, step.waitMs)
+    return () => clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mismatch, idle, healTick])
 
   // The page's own controls: the cart is changed at once (the drawer and the cart icon follow, it is one cart),
   // the order panel shows the new count, and the checkout is updated by the same path as any other cart change.
@@ -1112,7 +1229,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
 
   const sessionRows = totalRows(session as never, delivery, shippingChosen, settled, session?.shipping != null)
   // While an edit of the order is being priced, no figure of the old lines
-  const rows = orderState === 'updating' ? rowsWhileOrderUpdates(sessionRows) : sessionRows
+  // nor any figure of a session that does not hold what the page shows
+  const rows = orderState === 'updating' || !matches ? rowsWhileOrderUpdates(sessionRows) : sessionRows
   // The lines as the cart holds them now (a pressed count shows at once); a link's lines are fixed and have no controls
   const shownLines = summaryLines(ps.start.lines, orderState === 'updating' && orderView ? orderView.lines : null)
   // Only the session's own choice is drawn selected: an option admin named but the session does not hold is applied below, never just drawn
@@ -1140,7 +1258,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
           {syncFailed && (
             <div role="alert" className="mb-6 rounded-xl bg-squarage-yellow/20 px-4 py-3 font-neue-haas text-base text-squarage-black">
               <p>We could not update your order. Try again.</p>
-              <button type="button" onClick={() => { syncRetries.current = 0; syncRetryAt.current = 0; lastSyncSig.current = ''; markSyncFailed(false); void syncCart() }} className={`mt-2 rounded-full border border-gray-300 bg-white px-5 py-2 font-neue-haas text-base font-medium text-squarage-black hover:border-gray-400 ${focusRing}`}>Try again</button>
+              <button type="button" onClick={() => { syncRetries.current = 0; syncRetryAt.current = 0; lastSyncSig.current = ''; healTried.current = 1; healGaveUp.current = false; markSyncFailed(false); void syncCart(true) }} className={`mt-2 rounded-full border border-gray-300 bg-white px-5 py-2 font-neue-haas text-base font-medium text-squarage-black hover:border-gray-400 ${focusRing}`}>Try again</button>
             </div>
           )}
           {back && <div className="-mt-3 mb-6">{back}</div>}

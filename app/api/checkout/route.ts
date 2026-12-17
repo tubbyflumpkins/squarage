@@ -6,7 +6,7 @@ import { answer, openAndLimited, postedJson } from '@/lib/checkoutGuard'
 // The browser's start call: its cart, or a custom link's token and option, becomes admin's checkout. This route is the
 // only caller of admin; the answer carries clientSecret to the browser that asked, and nowhere else.
 export const dynamic = 'force-dynamic'
-// The start call may wait up to 20 s for admin (lib/checkoutServer.ts START_TIMEOUT_MS): the function may run that long
+// The start call may wait up to 15 s for admin (lib/checkoutServer.ts START_TIMEOUT_MS): the function may run that long
 export const maxDuration = 30
 
 export async function POST(request: NextRequest) {
