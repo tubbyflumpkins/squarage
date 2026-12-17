@@ -155,7 +155,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const [loadSlow, setLoadSlow] = useState(false) // the first start of the page is taking a while
   const [ghostLines, setGhostLines] = useState(2) // how many lines the loading placeholder draws (the cart's count, once read)
   const addressOwed = useRef(false) // a forced address post that waited for another update of the session
-  const addressWaiting = useRef(false) // an address post waited for a call that is not the cart sync (an email, a delivery choice, a start)
+  const addressWaiting = useRef(false)
+  const forceOwed = useRef(false) // a forced address post asked for while another post was out // an address post waited for a call that is not the cart sync (an email, a delivery choice, a start)
   // Every call that changes the session takes its turn here, and is counted while it is out or waiting:
   // the cart sync, the address post and the first look of a press read the count (one update at a time)
   const sessionOut = useRef(0)
@@ -657,7 +658,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     const id = checkoutIdRef.current
     // Posts through the card form's object, or straight to admin when the page dropped the form itself (no rates, form failed)
     if (!id || !canPostAddress({ hasActions: actionsRef.current !== null, hasCheckoutId: true, delivery: psRef.current.delivery, shipping: psRef.current.shipping, paymentFailed: paymentFailedRef.current, phase: psRef.current.phase })) return
-    if (shippingBusy.current) return
+    // A post is out: a forced one is not lost, it is made when that post ends (the review's B8)
+    if (shippingBusy.current) { forceOwed.current = forceOwed.current || force; return }
     // One update of the session at a time: while the order's new lines are being sent, the address waits (the update posts it when it ends)
     if (syncing.current) { addressOwed.current = addressOwed.current || force; return }
     // The same for any other call that changes the session (an email, a delivery choice, a start): it is posted when they end
@@ -683,6 +685,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       } finally {
         shippingBusy.current = false
         setBusy(false)
+        // A forced post asked for while this one was out: made once this call has finished with its answer
+        if (forceOwed.current) { forceOwed.current = false; setTimeout(() => void postAddress(true), 0) }
       }
       const result = got.result
       const act = afterShipping(result)
@@ -937,6 +941,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     setPayError(null)
     setCardError(null)
     let leaving = false
+    let repost = false
     try {
       // First the start call, through the wrapper: the name and phone reach admin (a pickup has no
       // address call) and the order is priced again from the catalog as it is now. Pay confirms only
@@ -958,6 +963,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       if (gate.do === 'empty') { applyStart(done.value, built.sent); return }
       if (gate.do === 'stop') {
         if (gate.apply) applyStart(done.value, built.sent)
+        // The answer may be priced for another address than this form's (another tab changed it): this form's is posted again
+        repost = gate.apply === true
         setPayError(gate.message)
         return
       }
@@ -994,6 +1001,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       if (!leaving) setStillWorking(false)
       payingRef.current = leaving
       if (!leaving) setPaying(false)
+      // Not forced: it posts only when the form's address is not the one the applied answer was priced for
+      if (repost && !leaving) void postAddress()
     }
   }
 
