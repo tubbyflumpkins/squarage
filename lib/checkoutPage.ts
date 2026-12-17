@@ -651,9 +651,11 @@ export function pressGate(i: {
   if (i.order === 'failed') return { ok: false, message: ORDER_UPDATE_FAILED }
   if (i.sessionMatches === false) return { ok: false, message: ORDER_UPDATING }
   if (i.updateOut) return { ok: false, message: 'One moment.' }
-  // Admin takes the order's email from the session: never pay while it holds another than the one on screen
-  if (i.emailOnSession === false) return { ok: false, message: EMAIL_UPDATING }
   if (!i.view.enabled) return { ok: false, message: cardPressMessage(i.view) ?? i.view.reason ?? 'One moment.' }
+  // Admin takes the order's email from the session: never pay while it holds another than the one on screen.
+  // Asked after the view's own reason (the view already reads the drawn session's email): this adds only what
+  // the live session says, so a press with nothing typed is not told "Updating your email."
+  if (i.emailOnSession === false) return { ok: false, message: EMAIL_UPDATING }
   if (i.settled === 'updating') return { ok: false, message: 'Finding delivery options.' }
   if (i.settled === 'unknown') return { ok: false, message: 'Enter your address to see delivery options.' }
   if (i.drawn.totalMinor !== i.live.totalMinor || i.drawn.optionId !== i.live.optionId) return { ok: false, message: UPDATING_TOTAL }
