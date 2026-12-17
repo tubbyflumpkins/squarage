@@ -86,9 +86,13 @@ export async function adminShipping(checkoutId: string, body: Record<string, unk
   return result
 }
 
-export async function adminStatus(token: string): Promise<StatusResult> {
+/**
+ * `clientIp`: the visitor's address, by the same trust rule as the start and shipping calls
+ * (`trustedClientIp`). Admin limits this route per visitor; without it every customer would count as one.
+ */
+export async function adminStatus(token: string, clientIp: string | null): Promise<StatusResult> {
   if (!STATUS_TOKEN.test(token)) return { kind: 'not_found' }
-  const called = await call(`/api/store/order/${token}`, { method: 'GET' }, 'status')
+  const called = await call(`/api/store/order/${token}`, { method: 'GET', clientIp }, 'status')
   if (!called) return { kind: 'retry' }
   // A 404 is "no such order" only when admin itself says so, in JSON. A page-not-found from the
   // server (HTML: the route is not there, or the server is mid-restart) is no answer at all.

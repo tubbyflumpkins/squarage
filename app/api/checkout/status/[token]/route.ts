@@ -11,6 +11,6 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if ('response' in gate) return gate.response
   const { token } = await params
   if (!STATUS_TOKEN.test(token)) return notFound()
-  const wire = statusWire(await adminStatus(token))
+  const wire = statusWire(await adminStatus(token, gate.ip))
   return answer(wire.status, wire.body)
 }

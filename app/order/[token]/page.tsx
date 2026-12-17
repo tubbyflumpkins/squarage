@@ -1,8 +1,10 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { headers } from 'next/headers'
 import { notFound, redirect } from 'next/navigation'
 import { tokenPageReferrer } from '@/lib/analyticsAddress'
 import { catalogSource } from '@/lib/catalog'
+import { trustedClientIp } from '@/lib/checkoutGuard'
 import { adminStatus, photoOrigins } from '@/lib/checkoutServer'
 import OrderView from '@/components/checkout/OrderView'
 
@@ -35,7 +37,8 @@ function Frame({ children }: { children: React.ReactNode }) {
 export default async function OrderPage({ params }: { params: Promise<{ token: string }> }) {
   if (catalogSource() !== 'admin') redirect('/products')
   const { token } = await params
-  const result = await adminStatus(token)
+  // The visitor's own address goes with the call (the trust rule of the checkout routes), for admin's per-visitor limit
+  const result = await adminStatus(token, trustedClientIp(await headers()))
   // Outside any try/catch: notFound() works by throwing
   if (result.kind === 'not_found') notFound()
   if (result.kind === 'order') {

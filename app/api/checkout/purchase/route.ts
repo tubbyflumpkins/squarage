@@ -21,7 +21,7 @@ export async function POST(request: NextRequest) {
   const parsed = bodySchema.safeParse(posted.json)
   if (!parsed.success || !STATUS_TOKEN.test(parsed.data.token)) return notFound()
 
-  const status = await adminStatus(parsed.data.token)
+  const status = await adminStatus(parsed.data.token, gate.ip)
   if (status.kind === 'not_found') return notFound()
   if (status.kind === 'retry') return retry()
   if (status.kind !== 'order') return answer(200, { state: status.kind })
