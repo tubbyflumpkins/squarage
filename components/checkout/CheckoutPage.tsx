@@ -163,6 +163,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const [actionsReady, setActionsReady] = useState(false)
   const [emailSynced, setEmailSynced] = useState<string | null>(null)
   const [emailRefused, setEmailRefused] = useState(false)
+  const [emailSpent, setEmailSpent] = useState(false) // the page's own sends are used up and the form holds another email
+  const [emailTick, setEmailTick] = useState(0)
   const [paying, setPaying] = useState(false)
   const [stillWorking, setStillWorking] = useState(false)
   const [loadSlow, setLoadSlow] = useState(false) // the first start of the page is taking a while
@@ -173,7 +175,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const addressRunning = useRef(false) // an address post is out, its tail (a restart, the kept choice) included
   const addressAgain = useRef(false) // a post was asked for while one was running: made when that one has returned
   const postAddressRef = useRef<(force?: boolean) => Promise<void>>(async () => {})
-  const emailResent = useRef<{ value: string; n: number }>({ value: '', n: 0 })
+  const emailSent = useRef<{ key: string; n: number }>({ key: '', n: 0 }) // the page's own sends of one email to one card form
   const lastPicked = useRef<string | null>(null) // the delivery option the customer (or the page for them) last asked for
   // Every call that changes the session takes its turn here, and is counted while it is out or waiting:
   // the cart sync, the address post and the first look of a press read the count (one update at a time)
@@ -785,18 +787,22 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     if (actionsReady && isEmail(emailRef.current.trim()) && emailSynced !== emailRef.current.trim()) void syncEmail()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actionsReady, secret])
-  // The session's own email is the truth (admin takes the order's email from it). When the page believes it synced
-  // the email on screen and the session holds another (an update given up earlier that landed late), it is sent again.
+  // The session's own email is the truth (admin takes the order's email from it). A valid email the form does not
+  // hold is handed to it by the page when the customer is not in the field: an email that arrived with no blur
+  // (autofill from another field), or one the form lost. A few times per email and form, then the page says so.
   const sessionEmail = session?.email ?? null
   useEffect(() => {
-    if (!actionsReady) return
+    if (!actionsReady) { setEmailSpent(false); return }
     const typed = emailRef.current.trim()
-    if (emailResent.current.value !== typed) emailResent.current = { value: typed, n: 0 }
-    if (emailStep({ typed, valid: isEmail(typed), synced: emailSynced, sessionEmail, idle: !busy && !paying, resent: emailResent.current.n }) !== 'resend') return
-    emailResent.current.n += 1
+    const key = `${secret ?? ''}|${typed}`
+    if (emailSent.current.key !== key) emailSent.current = { key, n: 0 }
+    const step = emailStep({ typed, valid: isEmail(typed), refused: emailRefused, sessionEmail, idle: !busy && !paying, focused: document.activeElement === fieldRefs.current.email, sent: emailSent.current.n })
+    setEmailSpent(step === 'spent')
+    if (step !== 'send') return
+    emailSent.current.n += 1
     void syncEmail()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [actionsReady, sessionEmail, emailSynced, email, busy, paying])
+  }, [actionsReady, secret, sessionEmail, emailSynced, emailRefused, email, busy, paying, emailTick])
 
   // Typing an address: priced after the last keystroke (about 600 ms), or at once on blur. Never per keystroke.
   const addressChanged = (next: AddressForm) => {
@@ -904,9 +910,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     ready: actionsReady && session !== null,
     canConfirm: session?.canConfirm === true,
     shippingChosen,
-    contactOk: contactProblems.length === 0 && emailSynced === email.trim(),
-    // (asked only once the page believes it synced: until then the contact line above says what is missing)
+    // The email counts once the form holds it (or the page has just handed it over: then the line below asks)
+    contactOk: contactProblems.length === 0 && (emailSynced === email.trim() || sessionEmailIs(session?.email, email)),
     emailOnSession: sessionEmailIs(session?.email, email),
+    emailSpent: emailSpent && contactProblems.length === 0,
     addressOk: addressProblemsNow.length === 0,
     shipping: ps.shipping,
     offersStale,
@@ -956,6 +963,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       pressedAt.current = Date.now()
       focusFirstProblem()
       setPressMessage(first.message)
+      // The customer asked: the page's own sends of the email start again (N13)
+      if (emailSpent) { emailSent.current.n = 0; setEmailTick((t) => t + 1) }
       return
     }
     // What the first look saw: the second look compares the live session against THESE (not against itself)

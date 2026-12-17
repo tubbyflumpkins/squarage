@@ -544,6 +544,8 @@ export type PayInput = {
   contactOk: boolean
   /** The session's email is the one in the form (`sessionEmailIs`): admin takes the order's email from the session. */
   emailOnSession?: boolean
+  /** The page handed the email to the card form as often as it does by itself and the form holds another one (`emailStep`), with no contact field missing. */
+  emailSpent?: boolean
   addressOk: boolean
   shipping: ShippingStatus
   /** The address typed is not the one priced yet. */
@@ -575,6 +577,7 @@ export function payView(i: PayInput): PayView {
   if (i.order === 'failed') return off(ORDER_UPDATE_FAILED)
   // The card form holds a total that is not the total of the lines and the delivery shown: never payable
   if (i.sessionMatches === false) return off(ORDER_UPDATING)
+  if (i.emailSpent) return off(EMAIL_NOT_SAVED)
   if (!i.contactOk) return off('Enter your name and email to continue.')
   if (i.emailOnSession === false) return off(EMAIL_UPDATING)
   if (i.delivery === 'ship') {
@@ -778,20 +781,24 @@ export function sessionEmailIs(sessionEmail: string | null | undefined, typed: s
   return want !== '' && typeof sessionEmail === 'string' && sessionEmail.trim().toLowerCase() === want
 }
 
-/** How many times the page sends one email again on its own when the session holds another (then it waits for the customer). */
+/** How many times the page hands one email to one card form by itself (then it says so and waits for the customer). */
 export const EMAIL_RESEND_LIMIT = 3
+export const EMAIL_NOT_SAVED = 'We could not save your email. Check it and try again.'
 
 /**
- * The page believes this email is on the session (it synced it) and the session holds another one:
- * send it again, when the email is valid, nothing is out and no payment is being made. Not while the
- * customer is still typing (then the page does not believe it synced: it sends on blur), and not
- * without end.
+ * The card form does not hold the email in the field. Stripe's object keeps the email itself until the
+ * payment (`updateEmail` makes no request), so the two can differ only for a moment: while the customer
+ * types, on a new form, or when the email reached the field without the customer leaving it (autofill
+ * started from another field, a password manager). `send`: hand it over now, when it is valid, nothing
+ * is out, no payment is being made and the customer is not in the field (leaving it sends, never a
+ * keystroke). `spent`: the page tried EMAIL_RESEND_LIMIT times and the form still holds another one (an
+ * address Stripe spells differently): say what to do. An email Stripe refused has its own line at the field.
  */
-export function emailStep(i: { typed: string; valid: boolean; synced: string | null; sessionEmail: string | null | undefined; idle: boolean; resent: number }): 'nothing' | 'resend' {
-  if (!i.valid || !i.idle) return 'nothing'
-  if (i.synced !== i.typed.trim()) return 'nothing'
+export function emailStep(i: { typed: string; valid: boolean; refused: boolean; sessionEmail: string | null | undefined; idle: boolean; focused: boolean; sent: number }): 'nothing' | 'send' | 'spent' {
+  if (!i.valid || i.refused) return 'nothing'
   if (sessionEmailIs(i.sessionEmail, i.typed)) return 'nothing'
-  return i.resent < EMAIL_RESEND_LIMIT ? 'resend' : 'nothing'
+  if (i.sent >= EMAIL_RESEND_LIMIT) return 'spent'
+  return i.idle && !i.focused ? 'send' : 'nothing'
 }
 
 /** Under the delivery choice when the option drawn is not the one the customer last picked (an older pick landed over a newer one). */
