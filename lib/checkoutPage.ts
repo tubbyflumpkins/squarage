@@ -747,6 +747,16 @@ export function payGate(captured: Captured, result: StartResult, after: ChargeFa
   return { do: 'confirm' }
 }
 
+/**
+ * `confirm` threw. By Stripe's contract that is our mistake (no email, no address) and nothing was
+ * charged; a throw from inside a bank's own step would be the exception. So admin is asked before
+ * anything is said: an order, or a payment being confirmed, goes to the done page.
+ */
+export function afterConfirmThrew(statusKind: 'open' | 'confirming' | 'expired' | 'order' | 'not_found' | 'retry'): 'done' | 'say' {
+  return statusKind === 'order' || statusKind === 'confirming' ? 'done' : 'say'
+}
+export const CONFIRM_THREW = 'We could not start the payment. Check your email and address, then try again.'
+
 /** A Pay press swallowed while the order was being updated counts for this long. */
 export const PRESS_WINDOW_MS = 15_000
 

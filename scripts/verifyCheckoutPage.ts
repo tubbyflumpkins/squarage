@@ -12,7 +12,7 @@ import {
   chargeFacts, shortStamp, PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
   emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
   parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
-  mayUpdateOrder, repriceAfterEdit, sessionMatchesOrder, rereadAfterUpdate, healStep, syncStep, syncOutcome, SDK_UPDATE_LIMIT_MS, HEAL_WAIT_MS, HEAL_SLOW_MS, HEAL_SLOW_TRIES, chargeFacts as factsOf, orderSettled, cartSignature, steppedQuantity, summaryLines, rowsWhileOrderUpdates, afterSyncFailure, cartPutBack, choiceAfterEdit, DELIVERY_KEPT, cardLineAfterEdit, editMayLoseRates, CARD_AGAIN, NO_RATES_FOR_QUANTITY, EDIT_QUIET_MS, EDIT_RETRY_MS, ORDER_UPDATING, ORDER_UPDATE_FAILED, DELIVERY_REPRICED, MAX_LINE_QUANTITY,
+  mayUpdateOrder, repriceAfterEdit, sessionMatchesOrder, rereadAfterUpdate, healStep, syncStep, syncOutcome, SDK_UPDATE_LIMIT_MS, HEAL_WAIT_MS, HEAL_SLOW_MS, HEAL_SLOW_TRIES, chargeFacts as factsOf, orderSettled, cartSignature, steppedQuantity, summaryLines, rowsWhileOrderUpdates, afterSyncFailure, cartPutBack, choiceAfterEdit, DELIVERY_KEPT, cardLineAfterEdit, editMayLoseRates, afterConfirmThrew, CONFIRM_THREW, CARD_AGAIN, NO_RATES_FOR_QUANTITY, EDIT_QUIET_MS, EDIT_RETRY_MS, ORDER_UPDATING, ORDER_UPDATE_FAILED, DELIVERY_REPRICED, MAX_LINE_QUANTITY,
   type ShippingStatus, type AddressForm, type PayInput, type PageState, type ChargeFacts,
 } from '../lib/checkoutPage'
 
@@ -473,6 +473,8 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('choice: a link: nothing, whatever it held', same(after({ kind: 'fixed', label: 'Delivery' }, [{ id: 'f', kind: 'fixed', label: 'Delivery' }], 'f', true), { pickId: null, notice: null }) && same(after({ kind: 'carrier', label: 'Two day' }, [ground, twoDay], 'n1', true), { pickId: null, notice: null }))
   check('choice: no offers yet (they come with the address post): nothing yet', same(after({ kind: 'carrier', label: 'Two day' }, [], null), { pickId: null, notice: null }))
   check('choice: with no option named by admin, or one that is not offered, the first offer is the selected one', same(after({ kind: 'carrier', label: 'Two day' }, [ground, twoDay], null), { pickId: 'n2', notice: DELIVERY_KEPT }) && same(after({ kind: 'carrier', label: 'Ground' }, [ground, twoDay], 'gone'), { pickId: null, notice: DELIVERY_KEPT }))
+  // a confirm that throws (the review's B3)
+  check('confirm threw: an order or a payment being confirmed goes to the done page; anything else is said', afterConfirmThrew('order') === 'done' && afterConfirmThrew('confirming') === 'done' && (['open', 'expired', 'not_found', 'retry'] as const).every((kind) => afterConfirmThrew(kind) === 'say') && !CONFIRM_THREW.includes('—'))
   // an edit that makes admin replace the session (the review's A3)
   check('card line: said when the session was replaced and the customer had typed a card; never to one who had not, never when the form survived', cardLineAfterEdit({ formRebuilt: true, cardTyped: true }) && !cardLineAfterEdit({ formRebuilt: true, cardTyped: false }) && !cardLineAfterEdit({ formRebuilt: false, cardTyped: true }))
   check('card line: the words', CARD_AGAIN === 'Enter your card again. Your order changed.')

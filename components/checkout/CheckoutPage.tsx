@@ -41,6 +41,8 @@ import {
   repriceAfterEdit,
   ORDER_UPDATING,
   choiceAfterEdit,
+  afterConfirmThrew,
+  CONFIRM_THREW,
   cardLineAfterEdit,
   editMayLoseRates,
   CARD_AGAIN,
@@ -968,7 +970,13 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       } catch (error) {
         // Thrown: a missing email or address, our fault. Plain words for the customer; the class only in the console.
         console.error('[checkout] confirm threw', error instanceof Error ? error.name : 'unknown')
-        setPayError('We could not start the payment. Check your email and address, then try again.')
+        // Before anything is said: was it paid all the same? (a throw from inside a bank's own step)
+        if (afterConfirmThrew((await getStatus(token)).kind) === 'done') {
+          leaving = true
+          window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
+          return
+        }
+        setPayError(CONFIRM_THREW)
         return
       }
       if (result.type === 'error') {
