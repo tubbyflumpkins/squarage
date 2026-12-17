@@ -32,7 +32,7 @@ export const STATUS_TOKEN = /^[A-Za-z0-9_-]{32}$/
 /** A custom link's token as labs mints it (and lib/sharedDesignServer.ts reads it). A bearer: checked before admin is called, never logged. */
 export const LINK_TOKEN = /^[A-Za-z0-9_-]{22}$/
 /** A link's option number, as the link page's address carries it (labs numbers from 1 and never renumbers). */
-export const LINK_OPTION_MAX = 99
+export const LINK_OPTION_MAX = 1000
 export const CHECKOUT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export type Delivery = 'ship' | 'pickup'

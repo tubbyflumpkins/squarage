@@ -53,10 +53,10 @@ import {
   readLinkParams,
   linkStamp,
   designHref,
-  addLinkPaying,
+  rememberCheckoutKind,
+  storageKeysFor,
+  CHECKOUT_KINDS_KEY,
   LINK_STORAGE_KEY,
-  LINK_PAYING_KEY,
-  LINK_INITIATED_KEY,
   LINK_NOT_AVAILABLE,
   LINK_PAID,
   PICKUP_WORDS,
@@ -87,12 +87,12 @@ const SHIPPING_RETRY_DELAYS = [3000, 8000]
 
 type Actions = StripeCheckoutLoadActionsSuccess
 
-/** Marks a status token as a link checkout's (by a short stamp), so the done page leaves the cart alone. */
-function rememberLinkPaying(statusToken: string) {
+/** Marks a status token as a cart's or a link's checkout (by a short stamp), so the done page knows what to clear. */
+function rememberKind(statusToken: string, kind: 'cart' | 'link') {
   try {
-    window.localStorage.setItem(LINK_PAYING_KEY, addLinkPaying(window.localStorage.getItem(LINK_PAYING_KEY), statusToken))
+    window.localStorage.setItem(CHECKOUT_KINDS_KEY, rememberCheckoutKind(window.localStorage.getItem(CHECKOUT_KINDS_KEY), statusToken, kind))
   } catch {
-    // storage blocked: the done page then treats the order as a cart's, as it always did
+    // storage blocked: the done page then clears nothing it is not sure of
   }
 }
 
@@ -158,11 +158,12 @@ export default function CheckoutPage() {
     try {
       const record = { checkoutId: checkoutIdRef.current, email: emailRef.current.trim(), expiresAt: expiresAtRef.current }
       const asLink = linkRef.current
+      const keys = storageKeysFor(asLink !== null)
       if (asLink) {
         // The link's own record, tied to its link and option by a hash; no hash (an insecure page), no record
-        if (asLink.stamp) window.localStorage.setItem(LINK_STORAGE_KEY, serializeStoredLinkCheckout(record, asLink.stamp))
+        if (asLink.stamp) window.localStorage.setItem(keys.record, serializeStoredLinkCheckout(record, asLink.stamp))
       } else {
-        window.localStorage.setItem(CHECKOUT_STORAGE_KEY, serializeStoredCheckout(record))
+        window.localStorage.setItem(keys.record, serializeStoredCheckout(record))
       }
     } catch {
       // storage blocked: the checkout still works for this page view
@@ -172,13 +173,9 @@ export default function CheckoutPage() {
     checkoutIdRef.current = null
     expiresAtRef.current = null
     try {
-      if (linkRef.current) {
-        window.sessionStorage.removeItem(LINK_INITIATED_KEY)
-        window.localStorage.removeItem(LINK_STORAGE_KEY)
-      } else {
-        window.sessionStorage.removeItem(INITIATED_KEY)
-        window.localStorage.removeItem(CHECKOUT_STORAGE_KEY)
-      }
+      const keys = storageKeysFor(linkRef.current !== null)
+      window.sessionStorage.removeItem(keys.initiated)
+      window.localStorage.removeItem(keys.record)
     } catch {
       // nothing to forget
     }
@@ -245,7 +242,7 @@ export default function CheckoutPage() {
     dispatch({ type: 'start', result, link: asLink, titleOf: (id) => (id ? titlesBefore.current.get(id) ?? null : null) })
     if (result.kind === 'empty' || result.kind === 'not_found') forgetCheckout()
     if (result.kind === 'closed' && result.statusToken) {
-      if (asLink) rememberLinkPaying(result.statusToken)
+      rememberKind(result.statusToken, asLink ? 'link' : 'cart')
       window.location.replace(`/checkout/done?t=${encodeURIComponent(result.statusToken)}`)
       return false
     }
@@ -257,7 +254,7 @@ export default function CheckoutPage() {
     expiresAtRef.current = d.expiresAt
     persist()
     // A link's order is told apart from a cart's on the done page by this mark (the cart is then left alone)
-    if (asLink) rememberLinkPaying(d.statusToken)
+    rememberKind(d.statusToken, asLink ? 'link' : 'cart')
 
     // The browser's cart follows what admin froze (a gone item out, a clamped quantity). A link's checkout never reads or changes the cart.
     if (!asLink) {
@@ -300,7 +297,7 @@ export default function CheckoutPage() {
     // The same once-per-checkout event as a cart's. On a link's page the address holds a token, so the browser
     // pixel is off there (lib/metaPixel.ts) and the relay carries a scrubbed address: nothing new is sent.
     const stamp = shortStamp(d.checkoutId)
-    const markKey = asLink ? LINK_INITIATED_KEY : INITIATED_KEY
+    const markKey = storageKeysFor(asLink).initiated
     let marked = false
     try { marked = window.sessionStorage.getItem(markKey) === stamp } catch { /* no mark: fire once per page load */ }
     if (!arrivalTracked && !marked && d.lines.length > 0) {

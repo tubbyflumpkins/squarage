@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useCart } from '@/context/CartContext'
 import { STATUS_TOKEN, type Order } from '@/lib/checkout'
-import { CHECKOUT_NOTICE_KEY, CHECKOUT_STORAGE_KEY, INITIATED_KEY, LINK_INITIATED_KEY, LINK_PAYING_KEY, LINK_STORAGE_KEY, doneView, isLinkPaying, pollDelayMs, type DoneView } from '@/lib/checkoutPage'
+import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, checkoutKindOf, donePlan, doneView, forgetCheckoutKind, pollDelayMs, type CheckoutKind, type DoneView } from '@/lib/checkoutPage'
 import { getStatus } from '@/lib/checkoutClient'
 import { reportPurchase } from '@/lib/purchaseClient'
 import OrderView from './OrderView'
@@ -39,8 +39,9 @@ export default function DonePage() {
     const started = Date.now()
     let attempt = 0
 
-    let linkOrder = false
-    try { linkOrder = isLinkPaying(window.localStorage.getItem(LINK_PAYING_KEY), token) } catch { /* storage blocked: treated as a cart's, as ever */ }
+    let kind: CheckoutKind | null = null
+    try { kind = checkoutKindOf(window.localStorage.getItem(CHECKOUT_KINDS_KEY), token) } catch { /* storage blocked: nothing is cleared that is not known */ }
+    const linkOrder = kind === 'link'
     setFromLink(linkOrder)
 
     const ask = async () => {
@@ -53,13 +54,15 @@ export default function DonePage() {
       if (next.kind === 'paid') {
         if (!cleared.current) {
           cleared.current = true
-          // Only now, never on arrival. A link's order leaves the cart and the cart's checkout alone: only the link's own record goes.
-          if (linkOrder) {
-            try { window.localStorage.removeItem(LINK_STORAGE_KEY); window.sessionStorage.removeItem(LINK_INITIATED_KEY) } catch { /* nothing to clear */ }
-          } else {
-            clearCart()
-            try { window.localStorage.removeItem(CHECKOUT_STORAGE_KEY); window.sessionStorage.removeItem(INITIATED_KEY) } catch { /* nothing to clear */ }
-          }
+          // Only now, never on arrival, and only what the mark says this order was: the cart is emptied for a
+          // cart's order alone; a link's order, or one with no mark, leaves it be. The mark is used once.
+          const plan = donePlan(kind)
+          if (plan.clearCart) clearCart()
+          try {
+            for (const key of plan.local) window.localStorage.removeItem(key)
+            for (const key of plan.session) window.sessionStorage.removeItem(key)
+            window.localStorage.setItem(CHECKOUT_KINDS_KEY, forgetCheckoutKind(window.localStorage.getItem(CHECKOUT_KINDS_KEY), token))
+          } catch { /* nothing to clear */ }
           // One purchase event per order (Meta through the server, then Google Analytics), never on the order page
           if (answer.kind === 'order' && ['paid', 'shipped', 'delivered'].includes(answer.order.state)) void reportPurchase(token, answer.order)
         }

@@ -276,7 +276,7 @@ async function bodies() {
   // a malformed token or option never reaches admin: the schema refuses it, and the route calls adminStart only for a parsed body
   const bad = ['', 'short', `${LT}x`, LT.slice(1), `${LT.slice(0, 21)}.`, `${LT.slice(0, 21)} `, `${LT.slice(0, 21)}\n`, '../..' + 'a'.repeat(18), 'é'.repeat(22)]
   for (const token of bad) check(`link: token ${JSON.stringify(token)} is refused with no call`, !startRequestSchema.safeParse({ ...linkReq, link: { token, option: 1 } }).success && !LINK_TOKEN.test(token))
-  for (const option of [0, -1, 1.5, 100, '2', null]) check(`link: option ${JSON.stringify(option)} is refused`, !startRequestSchema.safeParse({ ...linkReq, link: { token: LT, option } }).success)
+  for (const option of [0, -1, 1.5, 1001, '2', null]) check(`link: option ${JSON.stringify(option)} is refused`, !startRequestSchema.safeParse({ ...linkReq, link: { token: LT, option } }).success)
   check('link: an unknown key inside the link is refused', !startRequestSchema.safeParse({ ...linkReq, link: { token: LT, option: 1, extra: 1 } }).success)
   const route = readFileSync(join(__dirname, '..', 'app/api/checkout/route.ts'), 'utf8')
   check('link: the route calls admin only with a parsed body', /parsed\.success \? adminStartBody\(parsed\.data\) : null[\s\S]*if \(!body\) return answer\(422[\s\S]*adminStart\(body/.test(route))

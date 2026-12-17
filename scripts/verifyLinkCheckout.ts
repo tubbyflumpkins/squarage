@@ -7,17 +7,23 @@
 // Usage: npx tsx scripts/verifyLinkCheckout.ts
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { parseStartAnswer, type StartResult } from '../lib/checkout'
+import { parseStartAnswer, startRequestSchema, type StartResult } from '../lib/checkout'
 import {
   LINK_NOT_AVAILABLE,
   LINK_PAID,
   LINK_PRICE_NOTICE,
   LINK_CHANGED_NOTICE,
   PICKUP_WORDS,
-  addLinkPaying,
+  rememberCheckoutKind,
+  checkoutKindOf,
+  forgetCheckoutKind,
+  donePlan,
+  storageKeysFor,
+  CHECKOUT_KINDS_KEY,
+  INITIATED_KEY,
+  LINK_INITIATED_KEY,
   designHref,
   initialState,
-  isLinkPaying,
   linkNotices,
   linkStamp,
   pageReducer,
@@ -62,12 +68,15 @@ const answer = (extra: Record<string, unknown> = {}) => parseStartAnswer(200, st
 const ok = (r: StartResult) => { if (r.kind !== 'ok') throw new Error('not ok'); return r }
 const run = (state: PageState, result: StartResult, link = true) => pageReducer(state, { type: 'start', result, titleOf: () => null, link })
 
+const startRequestOk = (option: number) => startRequestSchema.safeParse({ delivery: 'ship', link: { token: 'AbCdEfGhIjKlMnOpQrStUv', option } }).success
+
 async function main() {
   // --- the address ---
   check('params: no link is the cart', same(readLinkParams(''), { kind: 'none' }) && same(readLinkParams('?foo=1'), { kind: 'none' }))
   check('params: a link and its option number', same(readLinkParams(`?link=${LT}&option=2`), { kind: 'link', link: { token: LT, option: 2 } }))
+  check('params: option numbers up to 1000 are the same as admin\'s cap', same(readLinkParams(`?link=${LT}&option=100`), { kind: 'link', link: { token: LT, option: 100 } }) && same(readLinkParams(`?link=${LT}&option=1000`), { kind: 'link', link: { token: LT, option: 1000 } }) && startRequestOk(1000) && !startRequestOk(1001))
   check('params: the order of the two does not matter, extra keys are ignored', same(readLinkParams(`?option=12&utm=x&link=${LT}`), { kind: 'link', link: { token: LT, option: 12 } }))
-  for (const search of [`?link=${LT}`, `?link=${LT}&option=`, `?link=${LT}&option=0`, `?link=${LT}&option=100`, `?link=${LT}&option=1.5`, `?link=${LT}&option=-1`, `?link=${LT}&option=x`, `?link=${LT}&option=%202`, '?link=&option=1', '?link=short&option=1', `?link=${LT}x&option=1`, `?link=${LT.slice(1)}&option=1`, `?link=${LT.slice(0, 21)}.&option=1`, `?link=${LT.slice(0, 21)}%20&option=1`, '?link&option=1']) {
+  for (const search of [`?link=${LT}`, `?link=${LT}&option=`, `?link=${LT}&option=0`, `?link=${LT}&option=1001`, `?link=${LT}&option=10000`, `?link=${LT}&option=1.5`, `?link=${LT}&option=-1`, `?link=${LT}&option=x`, `?link=${LT}&option=%202`, '?link=&option=1', '?link=short&option=1', `?link=${LT}x&option=1`, `?link=${LT.slice(1)}&option=1`, `?link=${LT.slice(0, 21)}.&option=1`, `?link=${LT.slice(0, 21)}%20&option=1`, '?link&option=1']) {
     check(`params: ${search.replace(LT, '<token>')} is a bad link (no call)`, same(readLinkParams(search), { kind: 'bad' }))
   }
   check('params: "Back to your design" is the link page on the same option', designHref({ token: LT, option: 3 }) === `/custom/${LT}?option=3`)
@@ -90,10 +99,18 @@ async function main() {
   check('stored: a cart\'s record is not a link\'s, and a link\'s record read as a cart\'s keeps no stamp', same(parseStoredLinkCheckout(serializeStoredCheckout(record), now, a as string), { checkoutId: null, email: '', expiresAt: null }) && !('link' in parseStoredCheckout(raw, now)))
   check('stored: unreadable is nothing, never a throw', same(parseStoredLinkCheckout('{nope', now, a as string), { checkoutId: null, email: '', expiresAt: null }) && same(parseStoredLinkCheckout(null, now, a as string), { checkoutId: null, email: '', expiresAt: null }) && same(parseStoredLinkCheckout('null', now, a as string), { checkoutId: null, email: '', expiresAt: null }))
   check('stored: the link has its own key, apart from the cart\'s', (LINK_STORAGE_KEY as string) !== (CHECKOUT_STORAGE_KEY as string))
-  const mark = addLinkPaying(null, ST)
-  check('paying mark: a stamp of the status token, not the token', isLinkPaying(mark, ST) && !mark.includes(ST) && !isLinkPaying(mark, 'b'.repeat(32)) && !isLinkPaying(null, ST) && !isLinkPaying('{x', ST))
-  check('paying mark: keeps the last five', (() => { let m: string | null = null; for (let i = 0; i < 7; i++) m = addLinkPaying(m, String(i).repeat(32)); return JSON.parse(m as string).length === 5 && isLinkPaying(m, '6'.repeat(32)) && !isLinkPaying(m, '0'.repeat(32)) })())
-  check('paying mark: adding twice does not repeat', JSON.parse(addLinkPaying(mark, ST)).length === 1 && shortStamp(ST).length > 0)
+  // whose checkout a paid order was: the cart is emptied only when the page positively knows it was a cart's
+  const marks = (kind: 'cart' | 'link') => rememberCheckoutKind(null, ST, kind)
+  check('kind: a mark holds a stamp of the status token, never the token', !marks('link').includes(ST) && !marks('cart').includes(ST))
+  check('kind: each mark reads back as its kind, another token reads as nothing', checkoutKindOf(marks('link'), ST) === 'link' && checkoutKindOf(marks('cart'), ST) === 'cart' && checkoutKindOf(marks('cart'), 'b'.repeat(32)) === null && checkoutKindOf(null, ST) === null && checkoutKindOf('{x', ST) === null && checkoutKindOf('[1,2]', ST) === null)
+  check('kind: the last 20 marks are kept (eviction is not everyday), the 21st evicts the first', (() => { let m: string | null = null; for (let i = 0; i < 21; i++) m = rememberCheckoutKind(m, String(i % 10).repeat(31) + String.fromCharCode(97 + Math.floor(i / 10)) + String(i), i % 2 ? 'link' : 'cart'); const first = String(0).repeat(31) + 'a0'; return JSON.parse(m as string).length === 20 && checkoutKindOf(m, first) === null })())
+  check('kind: marking the same token twice keeps one, the latest', JSON.parse(rememberCheckoutKind(marks('cart'), ST, 'link')).length === 1 && checkoutKindOf(rememberCheckoutKind(marks('cart'), ST, 'link'), ST) === 'link')
+  check('kind: a mark is used once (forgotten), others stay', checkoutKindOf(forgetCheckoutKind(marks('link'), ST), ST) === null && checkoutKindOf(forgetCheckoutKind(rememberCheckoutKind(marks('link'), 'c'.repeat(32), 'cart'), ST), 'c'.repeat(32)) === 'cart')
+  check('done: a link\'s order with its mark leaves the cart and the cart\'s checkout, clears the link\'s own', (() => { const p = donePlan(checkoutKindOf(marks('link'), ST)); return !p.clearCart && same(p.local, [LINK_STORAGE_KEY]) && same(p.session, [LINK_INITIATED_KEY]) })())
+  check('done: a cart\'s order with its mark empties the cart and the cart\'s checkout', (() => { const p = donePlan(checkoutKindOf(marks('cart'), ST)); return p.clearCart && same(p.local, [CHECKOUT_STORAGE_KEY]) && same(p.session, [INITIATED_KEY]) })())
+  check('done: a link\'s order whose mark is gone (evicted, cleared) leaves the cart: nothing is cleared', (() => { const p = donePlan(checkoutKindOf(null, ST)); return !p.clearCart && p.local.length === 0 && p.session.length === 0 })())
+  check('done: a cart\'s order whose mark is gone leaves the cart too (the lesser harm), clearing nothing', (() => { const evicted = marks('cart'); const gone = forgetCheckoutKind(evicted, ST); const p = donePlan(checkoutKindOf(gone, ST)); return !p.clearCart && p.local.length === 0 })())
+  check('keys: a link stores under its own keys and a cart under the cart\'s', same(storageKeysFor(true), { record: LINK_STORAGE_KEY, initiated: LINK_INITIATED_KEY }) && same(storageKeysFor(false), { record: CHECKOUT_STORAGE_KEY, initiated: INITIATED_KEY }) && CHECKOUT_KINDS_KEY.length > 0)
 
   // --- the state for each shipping mode ---
   const fresh = initialState('ship', true)
@@ -140,14 +157,10 @@ async function main() {
   check('cart: the sync with the cart stops at once for a link', /const syncCart = useCallback\(async \(\) => \{\s*const current = psRef\.current\s*if \(linkRef\.current\) return/.test(page))
   check('cart: nothing in the page clears the cart (the done page alone does)', !/clearCart/.test(page))
   const done = read('components/checkout/DonePage.tsx')
-  check('cart: the done page empties the cart only for a cart\'s order', /if \(linkOrder\) \{[\s\S]{0,200}LINK_STORAGE_KEY[\s\S]{0,120}\} else \{\s*clearCart\(\)[\s\S]{0,200}CHECKOUT_STORAGE_KEY/.test(done) && (done.match(/clearCart\(\)/g) ?? []).length === 1 && !/if \(linkOrder\) \{[\s\S]{0,260}clearCart[\s\S]*?\} else/.test(done))
-  check('cart: a link\'s order clears only the link\'s own record and mark', /if \(linkOrder\) \{[\s\S]{0,120}removeItem\(LINK_STORAGE_KEY\)[\s\S]{0,80}removeItem\(LINK_INITIATED_KEY\)/.test(done) && !/if \(linkOrder\) \{[\s\S]*?\} else \{/.exec(done)?.[0].includes('removeItem(CHECKOUT_STORAGE_KEY)'))
-  check('cart: the link\'s forget touches only the link\'s keys, the cart\'s forget only the cart\'s', /if \(linkRef\.current\) \{\s*window\.sessionStorage\.removeItem\(LINK_INITIATED_KEY\)\s*window\.localStorage\.removeItem\(LINK_STORAGE_KEY\)\s*\} else \{\s*window\.sessionStorage\.removeItem\(INITIATED_KEY\)\s*window\.localStorage\.removeItem\(CHECKOUT_STORAGE_KEY\)/.test(page))
-  check('cart: a link\'s persist writes the link\'s key, and only when it has a stamp', /if \(asLink\) \{[\s\S]{0,200}if \(asLink\.stamp\) window\.localStorage\.setItem\(LINK_STORAGE_KEY, serializeStoredLinkCheckout\(record, asLink\.stamp\)\)\s*\} else \{\s*window\.localStorage\.setItem\(CHECKOUT_STORAGE_KEY/.test(page))
   check('cart: a link\'s page offers no Deliver / Pick up choice', /\{!linkView \? \(\s*<Step title="Delivery" id="step-delivery">\s*<Segmented/.test(page) && PICKUP_WORDS === 'Pick up in Los Angeles.')
   check('storage: the page never writes the token (or the address with it) anywhere', !/(setItem|localStorage|sessionStorage)[^\n]*(\.token|linkView|designHref)/.test(page) && !/serializeStoredLinkCheckout\([^)]*token/.test(page))
-  check('storage: nothing in the link helpers writes the token', !/token/.test(read('lib/checkoutPage.ts').slice(read('lib/checkoutPage.ts').indexOf('export function serializeStoredLinkCheckout'), read('lib/checkoutPage.ts').indexOf('export function addLinkPaying'))))
-  check('tracking: a link\'s InitiateCheckout carries no product ids and has its own once-mark', /\.\.\.\(asLink \? \{\} : \{\s*content_ids/.test(page) && /const markKey = asLink \? LINK_INITIATED_KEY : INITIATED_KEY/.test(page))
+  check('storage: nothing in the link helpers writes the token', !/token/.test(read('lib/checkoutPage.ts').slice(read('lib/checkoutPage.ts').indexOf('export function serializeStoredLinkCheckout'), read('lib/checkoutPage.ts').indexOf('export type CheckoutKind'))))
+  check('tracking: a link\'s InitiateCheckout carries no product ids and has its own once-mark', /\.\.\.\(asLink \? \{\} : \{\s*content_ids/.test(page) && /const markKey = storageKeysFor\(asLink\)\.initiated/.test(page))
   check('no console output anywhere in the link\'s paths adds a token', !/console\.(log|error|warn)\([^)]*(token|link)/i.test(page.replace(/'\[checkout\][^']*'/g, '')))
 
   // --- the analytics address of every link page view ---

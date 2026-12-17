@@ -57,8 +57,8 @@ export function serializeStoredCheckout(stored: StoredCheckout): string {
 
 /** localStorage: a link's stored checkout. A different key from the cart's, so neither touches the other. */
 export const LINK_STORAGE_KEY = 'squarage_checkout_link_v1'
-/** localStorage: stamps of the status tokens of link checkouts, so the done page knows not to empty the cart. */
-export const LINK_PAYING_KEY = 'squarage_checkout_link_paying'
+/** localStorage: whose checkout a status token belongs to (cart or link), by a short stamp, so the done page knows what to clear. */
+export const CHECKOUT_KINDS_KEY = 'squarage_checkout_kinds'
 /** sessionStorage: InitiateCheckout fired for this link checkout (the cart's mark is left alone). */
 export const LINK_INITIATED_KEY = 'squarage_checkout_link_initiated'
 
@@ -68,7 +68,7 @@ export type LinkParams = { kind: 'none' } | { kind: 'bad' } | { kind: 'link'; li
 
 /**
  * `/checkout?link=<token>&option=<n>`. With no `link` the page is the cart's. With one that is not
- * a token of the right shape, or no option number, or an option that is not a number from 1 to 99:
+ * a token of the right shape, or no option number, or an option that is not a number from 1 to 1000:
  * bad (the page says the link is not available and calls nothing).
  */
 export function readLinkParams(search: string): LinkParams {
@@ -76,7 +76,7 @@ export function readLinkParams(search: string): LinkParams {
   if (!params.has('link')) return { kind: 'none' }
   const token = params.get('link') ?? ''
   const option = params.get('option') ?? ''
-  if (!LINK_TOKEN.test(token) || !/^\d{1,2}$/.test(option)) return { kind: 'bad' }
+  if (!LINK_TOKEN.test(token) || !/^\d{1,4}$/.test(option)) return { kind: 'bad' }
   const n = Number(option)
   if (n < 1 || n > LINK_OPTION_MAX) return { kind: 'bad' }
   return { kind: 'link', link: { token, option: n } }
@@ -119,28 +119,49 @@ export function serializeStoredLinkCheckout(stored: StoredCheckout, stamp: strin
   return JSON.stringify({ checkoutId: stored.checkoutId, email: stored.email, expiresAt: stored.expiresAt, link: stamp })
 }
 
-/** The stamps kept in LINK_PAYING_KEY (newest last, at most five). */
-export function addLinkPaying(raw: string | null | undefined, statusToken: string): string {
-  const stamp = shortStamp(statusToken)
-  let list: string[] = []
+export type CheckoutKind = 'cart' | 'link'
+export const MAX_KIND_MARKS = 20
+
+const readKinds = (raw: string | null | undefined): [string, CheckoutKind][] => {
   try {
     const parsed = JSON.parse(raw ?? '[]')
-    if (Array.isArray(parsed)) list = parsed.filter((v): v is string => typeof v === 'string' && v.length <= 20)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((e): e is [string, CheckoutKind] => Array.isArray(e) && typeof e[0] === 'string' && e[0].length <= 20 && (e[1] === 'cart' || e[1] === 'link'))
   } catch {
-    list = []
+    return []
   }
-  return JSON.stringify([...list.filter((v) => v !== stamp), stamp].slice(-5))
 }
 
-/** Whether this status token belongs to a link's checkout (this browser started it). */
-export function isLinkPaying(raw: string | null | undefined, statusToken: string): boolean {
-  try {
-    const parsed = JSON.parse(raw ?? '[]')
-    return Array.isArray(parsed) && parsed.includes(shortStamp(statusToken))
-  } catch {
-    return false
-  }
+/** The marks with this status token's kind added (newest last, at most 20). A stamp, never the token. */
+export function rememberCheckoutKind(raw: string | null | undefined, statusToken: string, kind: CheckoutKind): string {
+  const stamp = shortStamp(statusToken)
+  return JSON.stringify([...readKinds(raw).filter(([s]) => s !== stamp), [stamp, kind]].slice(-MAX_KIND_MARKS))
 }
+
+/** Whose checkout this status token was, or null when this browser has no mark for it. */
+export function checkoutKindOf(raw: string | null | undefined, statusToken: string): CheckoutKind | null {
+  const stamp = shortStamp(statusToken)
+  return readKinds(raw).find(([s]) => s === stamp)?.[1] ?? null
+}
+
+/** The marks without this status token's (the done page uses a mark once). */
+export function forgetCheckoutKind(raw: string | null | undefined, statusToken: string): string {
+  const stamp = shortStamp(statusToken)
+  return JSON.stringify(readKinds(raw).filter(([s]) => s !== stamp))
+}
+
+/**
+ * What a paid order empties, by whose checkout it was. The cart is emptied only when the page positively
+ * knows it was a cart's: a link's order, or one with no mark, leaves the cart and the cart's checkout alone.
+ */
+export function donePlan(kind: CheckoutKind | null): { clearCart: boolean; local: string[]; session: string[] } {
+  if (kind === 'cart') return { clearCart: true, local: [CHECKOUT_STORAGE_KEY], session: [INITIATED_KEY] }
+  if (kind === 'link') return { clearCart: false, local: [LINK_STORAGE_KEY], session: [LINK_INITIATED_KEY] }
+  return { clearCart: false, local: [], session: [] }
+}
+
+/** The keys a checkout of this kind stores its record and its InitiateCheckout mark under. */
+export const storageKeysFor = (asLink: boolean) => (asLink ? { record: LINK_STORAGE_KEY, initiated: LINK_INITIATED_KEY } : { record: CHECKOUT_STORAGE_KEY, initiated: INITIATED_KEY })
 
 // --- the form ------------------------------------------------------------------------------------
 
