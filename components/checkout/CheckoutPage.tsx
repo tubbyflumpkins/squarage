@@ -122,6 +122,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   const [emailRefused, setEmailRefused] = useState(false)
   const [paying, setPaying] = useState(false)
   const [stillWorking, setStillWorking] = useState(false)
+  const [loadSlow, setLoadSlow] = useState(false) // the first start of the page is taking a while
   const [payError, setPayError] = useState<string | null>(null) // a notice: the order changed, the shop could not be reached
   const [cardError, setCardError] = useState<string | null>(null) // what Stripe said about the card
   const [failedKey, setFailedKey] = useState<string | null>(null) // the address whose last pricing failed (after its quiet retries)
@@ -404,13 +405,17 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // The first start can wait up to 20 s: after about 4 s the loading line says it is still working
+  useEffect(() => {
+    if (ps.phase !== 'loading') { setLoadSlow(false); return }
+    const timer = setTimeout(() => setLoadSlow(true), STILL_WORKING_MS)
+    return () => clearTimeout(timer)
+  }, [ps.phase])
+
   // A page restored from the back/forward cache holds Stripe frames that no longer work: start over
   useEffect(() => {
     const onShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return
-      // A page restored from the back/forward cache comes back mid-payment state (paying, locked): release it before the reload
-      payingRef.current = false
-      setPaying(false)
       window.location.reload()
     }
     window.addEventListener('pageshow', onShow)
@@ -796,7 +801,8 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
       window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
     } finally {
       clearTimeout(slowTimer)
-      setStillWorking(false)
+      // The quiet line stays as long as the button says Processing... (also while the page leaves for the done page)
+      if (!leaving) setStillWorking(false)
       payingRef.current = leaving
       if (!leaving) setPaying(false)
     }
@@ -891,7 +897,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   const blockRefused = ps.refused.includes('address')
 
   if (ps.phase === 'loading') {
-    return <Shell><p aria-live="polite" className="font-neue-haas text-lg text-squarage-black/70">Loading your checkout...</p></Shell>
+    return <Shell><p aria-live="polite" className="font-neue-haas text-lg text-squarage-black/70">Loading your checkout...</p>{loadSlow && <p aria-live="polite" className="mt-2 font-neue-haas text-base text-squarage-black/60">{STILL_WORKING}</p>}</Shell>
   }
   if (ps.phase === 'empty') {
     return (

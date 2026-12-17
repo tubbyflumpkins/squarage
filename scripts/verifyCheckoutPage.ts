@@ -388,7 +388,14 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   const read = (f: string) => readFileSync(join(__dirname, '..', f), 'utf8')
   const server = read('lib/checkoutServer.ts')
   check('timeouts: the start call has 20 seconds, the other calls keep 8, and the route may run 30 (source)', /START_TIMEOUT_MS = 20_000/.test(server) && /const TIMEOUT_MS = 8_000/.test(server) && /timeoutMs: START_TIMEOUT_MS/.test(server) && /init\.timeoutMs \?\? TIMEOUT_MS/.test(server) && /export const maxDuration = 30/.test(read('app/api/checkout/route.ts')) && !/timeoutMs/.test(server.slice(server.indexOf('export async function adminShipping'))))
-  check('pageshow: a page restored from the back/forward cache releases the paying lock before it reloads (source)', /payingRef\.current = false\s*setPaying\(false\)\s*window\.location\.reload\(\)/.test(read('components/checkout/CheckoutPage.tsx')))
+  check('pageshow: a page restored from the back/forward cache reloads and leaves the lock as it is (source)', /if \(!event\.persisted\) return\s*window\.location\.reload\(\)/.test(read('components/checkout/CheckoutPage.tsx')))
+  const startFn = server.slice(server.indexOf('export async function adminStart('), server.indexOf('export async function adminShipping'))
+  const num = (re: RegExp) => Number((server.match(re)?.[1] ?? 'NaN').replace(/_/g, ''))
+  const startMs = num(/START_TIMEOUT_MS = ([0-9_]+)/); const otherMs = num(/const TIMEOUT_MS = ([0-9_]+)/)
+  const maxS = Number(read('app/api/checkout/route.ts').match(/export const maxDuration = (\d+)/)?.[1] ?? 'NaN')
+  check('timeouts: adminStart passes START_TIMEOUT_MS, it exceeds the other calls\' limit, and the route may run longer than it', /timeoutMs: START_TIMEOUT_MS/.test(startFn) && startMs > otherMs && otherMs > 0 && maxS * 1000 > startMs)
+  const pageSrc = read('components/checkout/CheckoutPage.tsx')
+  check('still working: the line stays while Processing... shows (kept when the page leaves), and the loading line says it after about 4 s (source)', /if \(!leaving\) setStillWorking\(false\)/.test(pageSrc) && /\{paying && stillWorking \? STILL_WORKING : ''\}/.test(pageSrc) && /\{loadSlow && <p[^>]*>\{STILL_WORKING\}<\/p>\}/.test(pageSrc) && /setTimeout\(\(\) => setLoadSlow\(true\), STILL_WORKING_MS\)/.test(pageSrc))
 }
 
 // copy rule: no em dashes in customer-facing words
