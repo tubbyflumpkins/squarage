@@ -6,13 +6,14 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseStartAnswer, parseShippingAnswer, type StartData } from '../lib/checkout'
+import { send, START_SEND_LIMIT_MS, SEND_LIMIT_MS } from '../lib/checkoutClient'
 import {
   POLL_GIVE_UP_MS,
   confirmErrorNote, CONFIRM_FALLBACK, nextPollDelayMs, SLOW_POLL_EVERY_MS, POLL_STOP_MS, STILL_WORKING_MS, STILL_WORKING, TOTAL_CHANGED, DELIVERY_CHANGED, drawnOptionId, pressGate, afterLoadPost, UPDATING_TOTAL, ADDRESS_CHANGED, priceHints, shownPrices, settledState, autoPickId, ORDER_CHANGED, CHECKOUT_UPDATED, canPostAddress, cardPressMessage, CARD_PRESS_MESSAGE,
   chargeFacts, shortStamp, PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
   emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
   parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
-  mayUpdateOrder, repriceAfterEdit, sessionMatchesOrder, rereadAfterUpdate, healStep, syncStep, syncOutcome, SDK_UPDATE_LIMIT_MS, HEAL_WAIT_MS, HEAL_SLOW_MS, HEAL_SLOW_TRIES, chargeFacts as factsOf, orderSettled, cartSignature, steppedQuantity, summaryLines, rowsWhileOrderUpdates, afterSyncFailure, cartPutBack, choiceAfterEdit, DELIVERY_KEPT, cardLineAfterEdit, editMayLoseRates, afterConfirmThrew, CONFIRM_THREW, CARD_AGAIN, NO_RATES_FOR_QUANTITY, EDIT_QUIET_MS, EDIT_RETRY_MS, ORDER_UPDATING, ORDER_UPDATE_FAILED, DELIVERY_REPRICED, MAX_LINE_QUANTITY,
+  mayUpdateOrder, repriceAfterEdit, sessionMatchesOrder, rereadAfterUpdate, rereadSession, sessionUpdate, createTurns, confirmOrAsk, TURN_LIMIT_MS, type ServerUpdate, healStep, syncStep, syncOutcome, SDK_UPDATE_LIMIT_MS, HEAL_WAIT_MS, HEAL_SLOW_MS, HEAL_SLOW_TRIES, chargeFacts as factsOf, orderSettled, cartSignature, steppedQuantity, summaryLines, rowsWhileOrderUpdates, afterSyncFailure, cartPutBack, choiceAfterEdit, DELIVERY_KEPT, cardLineAfterEdit, editMayLoseRates, afterConfirmThrew, CONFIRM_THREW, CARD_AGAIN, NO_RATES_FOR_QUANTITY, EDIT_QUIET_MS, EDIT_RETRY_MS, ORDER_UPDATING, ORDER_UPDATE_FAILED, DELIVERY_REPRICED, MAX_LINE_QUANTITY,
   type ShippingStatus, type AddressForm, type PayInput, type PageState, type ChargeFacts,
 } from '../lib/checkoutPage'
 
@@ -404,6 +405,7 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   const startMs = num(/START_TIMEOUT_MS = ([0-9_]+)/); const otherMs = num(/const TIMEOUT_MS = ([0-9_]+)/)
   const maxS = Number(read('app/api/checkout/route.ts').match(/export const maxDuration = (\d+)/)?.[1] ?? 'NaN')
   check('timeouts: adminStart passes START_TIMEOUT_MS, it exceeds the other calls\' limit, and the route may run longer than it', /timeoutMs: START_TIMEOUT_MS/.test(startFn) && startMs > otherMs && otherMs > 0 && maxS * 1000 > startMs)
+  check('timeouts: the browser gives its own calls up after the server would have answered and before the turn chain gives the link up (N1)', startMs < START_SEND_LIMIT_MS && otherMs < SEND_LIMIT_MS && START_SEND_LIMIT_MS < TURN_LIMIT_MS && SEND_LIMIT_MS < TURN_LIMIT_MS && TURN_LIMIT_MS === 25_000)
   check('timeouts: every call the page makes inside Stripe\'s wrapper answers well before the SDK gives up on it (start 15 s, the rest 8 s, the SDK 20 s)', SDK_UPDATE_LIMIT_MS === 20_000 && startMs + 3000 <= SDK_UPDATE_LIMIT_MS && otherMs + 3000 <= SDK_UPDATE_LIMIT_MS)
   const pageSrc = read('components/checkout/CheckoutPage.tsx')
   check('still working: the line stays while Processing... shows (kept when the page leaves), and the loading line says it after about 4 s (source)', /if \(!leaving\) setStillWorking\(false\)/.test(pageSrc) && /\{paying && stillWorking \? STILL_WORKING : ''\}/.test(pageSrc) && /\{loadSlow && <p[^>]*>\{STILL_WORKING\}<\/p>\}/.test(pageSrc) && /setTimeout\(\(\) => setLoadSlow\(true\), STILL_WORKING_MS\)/.test(pageSrc))
@@ -529,7 +531,7 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('sync (A4): after the first answer the cart still holds the later press, and the sync sends it', (() => { const after = cartAfterStart([{ variantId: 'a', quantity: 6 }], { lines: [{ variantId: 'a', quantity: 5 }], changes: [] } as never, [{ variantId: 'a', quantity: 5 }]); return same(after, [{ variantId: 'a', quantity: 6 }]) && step({ stored: after, shown: [{ variantId: 'a', quantity: 5 }], answeredSig: cartSignature([{ variantId: 'a', quantity: 5 }]) }) === 'send' })())
 
   // the card form's total is the total of what the page shows
-  const match = (o: Partial<Parameters<typeof sessionMatchesOrder>[0]>) => sessionMatchesOrder({ delivery: 'ship', preTaxCents: 76017, subtotalCents: 45000, sessionOptionId: 'r1', offers: [{ id: 'r1', amountCents: 31017 }, { id: 'r2', amountCents: 9900 }], ...o })
+  const match = (o: Partial<Parameters<typeof sessionMatchesOrder>[0]>) => sessionMatchesOrder({ unread: false, delivery: 'ship', preTaxCents: 76017, subtotalCents: 45000, sessionOptionId: 'r1', offers: [{ id: 'r1', amountCents: 31017 }, { id: 'r2', amountCents: 9900 }], ...o })
   check('session: a delivery: the pre-tax amount is the subtotal plus the offer drawn selected', match({}) && match({ sessionOptionId: 'r2', preTaxCents: 54900 }) && !match({ sessionOptionId: 'r2' }) && !match({ preTaxCents: 76018 }))
   check('session: a pickup is the subtotal alone, whatever option the session still names', match({ delivery: 'pickup', preTaxCents: 45000, sessionOptionId: null }) && !match({ delivery: 'pickup', preTaxCents: 76017 }) && !match({ delivery: 'pickup', preTaxCents: 76017, sessionOptionId: null }))
   check('session: a delivery before its address (no option on the session) is the subtotal alone', match({ preTaxCents: 45000, sessionOptionId: null, offers: [] }) && !match({ preTaxCents: 90000, sessionOptionId: null, offers: [] }))
@@ -539,6 +541,9 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('session: not judged while there is nothing to compare, or the session names an option the page does not show (Pay is off for that already)', match({ preTaxCents: null }) && match({ subtotalCents: null }) && match({ sessionOptionId: 'old', preTaxCents: 1 }))
   check('session: a session presented in another currency is not judged (its amounts are not admin\'s cents)', match({ currency: 'eur', preTaxCents: 1 }) && !match({ currency: 'usd', preTaxCents: 1 }) && !match({ currency: 'USD', preTaxCents: 1 }))
   check('session: tax is not part of the comparison (the pre-tax amount is the total minus exclusive tax)', match({ preTaxCents: factsOf({ total: { total: { minorUnitsAmount: 76017 + 6272 }, taxExclusive: { minorUnitsAmount: 6272 } } }).preTaxCents }))
+  // the form could not read the session (a reread that failed, a call that never came back): nothing it shows is payable
+  check('session unread: false in every shape, also where nothing else can be judged', [{}, { delivery: 'pickup' as const, preTaxCents: 45000, sessionOptionId: null }, { preTaxCents: null }, { subtotalCents: null }, { sessionOptionId: 'old' }, { currency: 'eur' }, { preTaxCents: 45000, sessionOptionId: null, offers: [] }].every((shape) => !match({ ...shape, unread: true })) && match({ unread: false }))
+  check('session unread: Pay is off at the view and refused at both looks, and back when the form has read the session', (() => { const off = match({ unread: true }); const on = match({ unread: false }); const v = payView({ ...base, sessionMatches: off }); const first = gate({ sessionMatches: off }); const second = gate({ sessionMatches: off, expectKey: key, delivery: 'ship', expect: { delivery: 'ship', facts: D } }); return !v.enabled && v.reason === ORDER_UPDATING && !first.ok && !second.ok && payView({ ...base, sessionMatches: on }).enabled && gate({ sessionMatches: on }).ok })())
   check('pay view: a form that holds another total keeps Pay off with "Updating your order." and no amount, whatever else is ready', (() => { const v = payView({ ...base, sessionMatches: false }); return v.show && !v.enabled && v.reason === ORDER_UPDATING && v.label === 'Pay' })() && payView({ ...base, delivery: 'pickup', sessionMatches: false }).reason === ORDER_UPDATING && payView({ ...base, sessionMatches: true }).enabled)
   check('pay view: after the page\'s repairs failed the words are the failure\'s', payView({ ...base, sessionMatches: false, order: 'failed' }).reason === ORDER_UPDATE_FAILED)
   check('gate: both looks refuse a live session whose total is not the page\'s, before anything else', (() => { const g = gate({ sessionMatches: false }); const second = gate({ sessionMatches: false, expectKey: key, delivery: 'ship', expect: { delivery: 'ship', facts: D } }); return !g.ok && g.message === ORDER_UPDATING && !second.ok && second.message === ORDER_UPDATING })() && gate({ sessionMatches: true }).ok)
@@ -552,7 +557,21 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('repair: a total that disagrees with nothing in flight: read again, then send the order again', same([0, 1].map((tried) => healStep({ mismatch: true, idle: true, tried })), [{ do: 'reread', waitMs: HEAL_WAIT_MS, failed: false }, { do: 'resend', waitMs: HEAL_WAIT_MS, failed: false }]) && HEAL_WAIT_MS >= 1000)
   check('repair: after those two the page says so, and still reads again slowly a limited number of times (a connection that comes back)', same(healStep({ mismatch: true, idle: true, tried: 2 }), { do: 'reread', waitMs: HEAL_SLOW_MS, failed: true }) && same(healStep({ mismatch: true, idle: true, tried: 1 + HEAL_SLOW_TRIES }), { do: 'reread', waitMs: HEAL_SLOW_MS, failed: true }) && same(healStep({ mismatch: true, idle: true, tried: 2 + HEAL_SLOW_TRIES }), { do: 'nothing', waitMs: 0, failed: true }) && HEAL_SLOW_MS > HEAL_WAIT_MS)
   check('repair: never while something is out or a payment is being made, and nothing once they agree', healStep({ mismatch: true, idle: false, tried: 0 }).do === 'nothing' && same(healStep({ mismatch: true, idle: false, tried: 5 }), { do: 'nothing', waitMs: 0, failed: true }) && same(healStep({ mismatch: false, idle: true, tried: 5 }), { do: 'nothing', waitMs: 0, failed: false }))
-  check('wiring: every session call takes its turn and is counted (the start, the address, the email, the delivery choice, the restarts)', /function inTurn<T>\(run: \(\) => Promise<T>\): Promise<T> \{\s*sessionOut\.current \+= 1/.test(src) && /return inTurn\(async \(\) => \{\s*const actions = actionsRef\.current/.test(src) && /await inTurn\(\(\) => actions\.updateEmail\(value\)\)/.test(src) && /await inTurn\(\(\) => actions\.updateShippingOption\(id\)\)/.test(src) && (src.match(/inTurn\(\(\) => postStart\(/g) ?? []).length === 2 && !/[^.]await postStart\(|\(await postStart\(/.test(src.slice(src.indexOf('const recover = useCallback'))))
+  check('wiring: the page\'s chain is the tested one, with the count, the idle hook and the stall marking the session unread', /turns\.current = createTurns\(\{\s*limitMs: TURN_LIMIT_MS,\s*onCount: \(delta\) => \{ sessionOut\.current \+= delta; dispatch\(\{ type: 'busy', on: delta === 1 \}\) \},\s*onIdle: \(\) => afterTurns\.current\(\),\s*onStalled: \(\) => markUnreadRef\.current\(true\),/.test(src) && /return turns\.current\.run\(link, onStall\)/.test(src))
+  check('wiring: every line that calls admin or changes the session does it in a turn (each occurrence, not a count)', (() => {
+    // (the page's very first start, before any session or card form exists, is the load effect's own: everything after it is in a turn)
+    const lines = src.slice(src.indexOf('const recover = useCallback')).split('\n')
+    const inTurn = (text: string) => /inTurn\(|throughSession\(/.test(text)
+    const starts = lines.filter((l) => /postStart\(/.test(l) && !/^import|^\s*\/\//.test(l))
+    const sdk = lines.filter((l) => /actions\.(updateEmail|updateShippingOption)\(/.test(l))
+    const wrapper = lines.filter((l) => /runServerUpdate\(/.test(l) && !/^\s*(\/\/|\*)/.test(l))
+    return starts.length >= 5 && starts.every(inTurn) && sdk.length === 2 && sdk.every(inTurn)
+      && /throughSession\(async \(\) => \{\s*got\.result = await postShipping\(/.test(src) && (src.match(/postShipping\(/g) ?? []).length === 1
+      // the wrapper itself is handed to the tested functions, and called directly only for the kept object's first read at load
+      && wrapper.every((l) => /\(run\) => actions\.runServerUpdate\(run\)/.test(l) || /await loaded\.actions\.runServerUpdate\(async \(\) => null\)/.test(l))
+  })())
+  check('wiring: the form\'s reading of the session after an update is the tested function\'s answer, and reaches Pay through the tested check', /const update = sessionUpdate\(\{\s*runServerUpdate: actions \? \(run\) => actions\.runServerUpdate\(run\) : null,/.test(src) && /const done = await inTurn\(update\.run, update\.stalled\)/.test(src) && /if \(done\.unread !== null\) markUnread\(done\.unread\)/.test(src) && /const matches = sessionMatchesOrder\(\{ unread,/.test(src) && /return sessionMatchesOrder\(\{ unread: unreadRef\.current,/.test(src) && !/rereadAfterUpdate/.test(src))
+  check('wiring: the confirm is made through the tested function (admin is asked before a throw is told)', /const confirmed = await confirmOrAsk\(\{\s*confirm: \(\) => actions\.confirm\(\{ redirect: 'if_required' \}\),\s*status: \(\) => getStatus\(token\),/.test(src) && (src.match(/actions\.confirm\(/g) ?? []).length === 1)
   check('wiring: the count is read by the cart sync, the address post and the first look', /otherUpdateOut: shippingBusy\.current \|\| current\.busy > 0 \|\| sessionOut\.current > 0/.test(src) && /if \(sessionOut\.current > 0\) \{ addressOwed\.current = addressOwed\.current \|\| force; addressWaiting\.current = true; return \}/.test(src) && /const updateOut = \(\) => sessionOut\.current > 0 \|\| syncing\.current \|\| shippingBusy\.current/.test(src) && /const firstLook = \(\) => pressGate\(\{ order: freshOrder\(\), sessionMatches: freshMatch\(\), updateOut: updateOut\(\), /.test(src) && /const second = pressGate\(\{ order: freshOrder\(\), sessionMatches: freshMatch\(\), /.test(src))
   check('wiring: a forced address post asked for while another is out is kept and made when that one ends (B8)', /if \(shippingBusy\.current\) \{ forceOwed\.current = forceOwed\.current \|\| force; return \}/.test(src) && /shippingBusy\.current = false\s*setBusy\(false\)\s*\/\/[^\n]*\n\s*if \(forceOwed\.current\) \{ forceOwed\.current = false; setTimeout\(\(\) => void postAddress\(true\), 0\) \}/.test(src))
   check('wiring: a stopped press that applied an answer posts this form\'s address again, unforced, once the press has ended (B7)', /repost = gate\.apply === true/.test(src) && /if \(!leaving\) setPaying\(false\)\s*\/\/[^\n]*\n\s*if \(repost && !leaving\) void postAddress\(\)/.test(src))
@@ -585,5 +604,140 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('lib/checkoutPage.ts uses no window, localStorage, React or process.env', !/\bwindow\b|localStorage|from 'react'|process\.env/.test(src.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')))
 }
 
-console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
-process.exit(failures === 0 ? 0 : 1)
+// --- the parts that wait: the turn chain, a session update through Stripe's wrapper, the confirm, the browser's own limit ---
+const tick = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+const never = <T,>() => new Promise<T>(() => {})
+void (async () => {
+  // a pickup that is ready to pay, but for what the session check says
+  const baseView: PayInput = { delivery: 'pickup', ready: true, canConfirm: true, shippingChosen: false, contactOk: true, addressOk: true, shipping: 'idle', offersStale: false, busy: false, total: '$450.00', settled: 'ok' }
+  // the turn chain (N1, N2)
+  {
+    const log: string[] = []
+    const counts: number[] = []
+    let idle = 0
+    const turns = createTurns({ limitMs: 1000, onCount: (d) => counts.push(d), onIdle: () => { idle += 1 } })
+    const slow = turns.run(async () => { await tick(30); log.push('a'); return 'a' }, () => 'stalled')
+    const failing = turns.run(async () => { log.push('b'); throw new Error('no') }, () => 'stalled')
+    const last = turns.run(async () => { log.push('c'); return 'c' }, () => 'stalled')
+    const outWhileWaiting = turns.out()
+    const answers = await Promise.allSettled([slow, failing, last])
+    check('turns: links run one at a time in the order asked, however long the first takes', same(log, ['a', 'b', 'c']) && outWhileWaiting === 3)
+    check('turns: a link that rejects reaches its own caller and neither skips nor poisons the next', answers[0].status === 'fulfilled' && answers[1].status === 'rejected' && answers[2].status === 'fulfilled' && (answers[2] as PromiseFulfilledResult<string>).value === 'c')
+    check('turns: the count is balanced and idle is told once, when none is left', turns.out() === 0 && same(counts, [1, 1, 1, -1, -1, -1]) && idle === 1)
+  }
+  {
+    // a link that never settles: the chain goes on after the bound, the page is told, the caller gets its stall value
+    let unread = false
+    let stalls = 0
+    const turns = createTurns({ limitMs: 60, onStalled: () => { stalls += 1; unread = true } })
+    const started = Date.now()
+    let seenStalled: boolean | null = null
+    const hung = turns.run((turn) => { setTimeout(() => { seenStalled = turn.stalled }, 100); return never<string>() }, () => 'given up')
+    let nextRanAfter = -1
+    const next = turns.run(async () => { nextRanAfter = Date.now() - started; return 'next' }, () => 'given up')
+    await tick(20)
+    const blockedBefore = nextRanAfter === -1 && turns.out() === 2
+    const got = await Promise.all([hung, next])
+    check('turns: a link that never settles blocks the next one only up to the bound (N1)', blockedBefore && same(got, ['given up', 'next']) && nextRanAfter >= 55 && nextRanAfter < 500 && stalls === 1 && turns.out() === 0)
+    await tick(60)
+    check('turns: the link is told it was given up (so it does nothing more if it settles late)', seenStalled === true)
+    const shape = { delivery: 'pickup' as const, preTaxCents: 45000, subtotalCents: 45000, sessionOptionId: null, offers: [] }
+    const offNow = !payView({ ...baseView, sessionMatches: sessionMatchesOrder({ ...shape, unread }) }).enabled
+    // the form reads the session again (the repair's no-op update): Pay may come back
+    unread = (await rereadSession(async (run) => { await run(); return { type: 'success' } })) === 'failed'
+    check('turns: after a stall Pay stays off until the session is read again', offNow && unread === false && payView({ ...baseView, sessionMatches: sessionMatchesOrder({ ...shape, unread }) }).enabled)
+    // the bound counts from the link's start, not from when it was asked for
+    const patient = createTurns({ limitMs: 60 })
+    const two = await Promise.all([patient.run(async () => { await tick(40); return 1 }, () => -1), patient.run(async () => { await tick(40); return 2 }, () => -1)])
+    check('turns: time spent waiting for its turn does not count against a link', same(two, [1, 2]))
+  }
+
+  // a session update through Stripe's wrapper (A1(1), N2): what is called, and whether the form has read the session
+  {
+    const world = (wrapper: (run: () => Promise<unknown>, n: number) => Promise<{ type: string; error?: { message?: string } }>) => {
+      const seen = { calls: 0, wrapped: 0, rereads: 0 }
+      const runServerUpdate: ServerUpdate = async (run) => {
+        seen.wrapped += 1
+        let noop = false
+        const counted = async () => { const out = await run(); if (out === null && seen.calls === callsBefore) noop = true; return out }
+        const callsBefore = seen.calls
+        const answer = await wrapper(counted, seen.wrapped)
+        if (noop) seen.rereads += 1
+        return answer
+      }
+      const update = sessionUpdate({ runServerUpdate, call: async () => { seen.calls += 1; return 'answer' }, fallback: 'not reached' })
+      return { seen, update }
+    }
+    const ok = { type: 'success' }
+    const a = world(async (run) => { await run(); return ok })
+    const doneA = await a.update.run({ stalled: false })
+    check('update: the wrapper ran our call and answered success: one call, no reread, the form has read the session', same(doneA, { value: 'answer', stale: false, unread: false }) && same(a.seen, { calls: 1, wrapped: 1, rereads: 0 }))
+    const b = world(async (run, n) => { if (n === 1) throw new Error('another update is out'); await run(); return ok })
+    const doneB = await b.update.run({ stalled: false })
+    check('update: the wrapper refused to run our call: it is made directly, once, and the form is made to read the session', same(doneB, { value: 'answer', stale: false, unread: false }) && same(b.seen, { calls: 1, wrapped: 2, rereads: 1 }))
+    const c = world(async (run, n) => { if (n === 1) throw new Error('refused'); await run(); return { type: 'error', error: { message: 'Something went wrong' } } })
+    const doneC = await c.update.run({ stalled: false })
+    check('update: the direct call went through but the form could not read the session: unread (Pay stays off)', same(doneC, { value: 'answer', stale: false, unread: true }) && c.seen.calls === 1 && !payView({ ...baseView, sessionMatches: sessionMatchesOrder({ unread: doneC.unread === true, delivery: 'pickup', preTaxCents: 1, subtotalCents: 1, sessionOptionId: null, offers: [] }) }).enabled)
+    const d = world(async (run, n) => { await run(); return n === 1 ? { type: 'error', error: { message: 'timed out' } } : ok })
+    const doneD = await d.update.run({ stalled: false })
+    check('update: the wrapper ran our call and then answered an error: no second call, one reread', same(doneD, { value: 'answer', stale: false, unread: false }) && same(d.seen, { calls: 1, wrapped: 2, rereads: 1 }))
+    const e = world(async (run) => { await run(); return { type: 'error', error: { message: 'This Checkout Session is no longer active.' } } })
+    const doneE = await e.update.run({ stalled: false })
+    check('update: "no longer active" is stale, is not read again and says nothing about the form (the page starts over)', same(doneE, { value: 'answer', stale: true, unread: null }) && same(e.seen, { calls: 1, wrapped: 1, rereads: 0 }))
+    const direct = sessionUpdate({ runServerUpdate: null, call: async () => 'answer', fallback: 'not reached' })
+    check('update: with no card form the call goes directly and nothing is said about a form', same(await direct.run({ stalled: false }), { value: 'answer', stale: false, unread: null }))
+    // a link that was given up: the page gets the answer if there was one, else the fallback, and the session is unread
+    const f = world(async (run) => { await run(); return never() })
+    void f.update.run({ stalled: false })
+    await tick(5)
+    check('update: given up after our call answered (the wrapper never came back): the answer stands, the session is unread', same(f.update.stalled(), { value: 'answer', stale: false, unread: true }))
+    const g = world(() => never())
+    void g.update.run({ stalled: false })
+    await tick(5)
+    check('update: given up before our call ran: not reached, unread, and no call was made', same(g.update.stalled(), { value: 'not reached', stale: false, unread: true }) && g.seen.calls === 0)
+    let release: () => void = () => {}
+    const h = world(async (_run, n) => { if (n === 1) { await new Promise<void>((r) => { release = r }); throw new Error('late') } return ok })
+    const turn = { stalled: false }
+    const lateRun = h.update.run(turn)
+    await tick(5)
+    turn.stalled = true
+    release()
+    await lateRun
+    check('update: a link that settles after it was given up makes no direct call and no reread', same(h.seen, { calls: 0, wrapped: 1, rereads: 0 }))
+    check('reread: read, inactive, failed (an error, or a throw)', (await rereadSession(async () => ok)) === 'read' && (await rereadSession(async () => ({ type: 'error', error: { message: 'no longer active' } }))) === 'inactive' && (await rereadSession(async () => ({ type: 'error', error: { message: 'x' } }))) === 'failed' && (await rereadSession(async () => { throw new Error('x') })) === 'failed')
+  }
+
+  // the confirm (B3, N2)
+  {
+    let asked = 0
+    const status = (kind: 'order' | 'confirming' | 'open' | 'retry' | 'expired' | 'not_found') => async () => { asked += 1; return { kind } }
+    const fine = await confirmOrAsk({ confirm: async () => ({ type: 'success' }), status: status('order') })
+    check('confirm: an answer is handed back as it is and admin is not asked', !fine.threw && same(fine.result, { type: 'success' }) && asked === 0)
+    const thrown = async () => { throw new Error('IntegrationError') }
+    let told = 0
+    const paid = await confirmOrAsk({ confirm: thrown, status: status('order'), onThrew: () => { told += 1 } })
+    const confirming = await confirmOrAsk({ confirm: thrown, status: status('confirming') })
+    check('confirm: it threw and admin says the order exists or the payment is being confirmed: the done page', paid.threw && paid.then === 'done' && confirming.threw && confirming.then === 'done' && told === 1 && asked === 2)
+    const rest = await Promise.all((['open', 'retry', 'expired', 'not_found'] as const).map((kind) => confirmOrAsk({ confirm: thrown, status: status(kind) })))
+    const unreachable = await confirmOrAsk({ confirm: thrown, status: async () => { throw new Error('offline') } })
+    check('confirm: it threw and admin says anything else, or cannot be asked: the page says its line (nothing is claimed)', rest.every((r) => r.threw && r.then === 'say') && unreachable.threw && unreachable.then === 'say')
+  }
+
+  // the browser's own calls end (N1)
+  {
+    const real = globalThis.fetch
+    let aborted = false
+    globalThis.fetch = ((_url: unknown, init?: RequestInit) => new Promise((_resolve, reject) => { init?.signal?.addEventListener('abort', () => { aborted = true; reject(new Error('aborted')) }) })) as typeof fetch
+    const started = Date.now()
+    const answer = await send('/api/checkout', { method: 'POST' }, 40)
+    const took = Date.now() - started
+    globalThis.fetch = (async () => ({ status: 200, json: async () => ({ fine: true }) })) as unknown as typeof fetch
+    const quick = await send('/api/checkout', { method: 'POST' }, 40)
+    globalThis.fetch = real
+    check('send: a call that does not answer is given up as not reached at its limit, and the request is aborted', answer === null && aborted && took >= 35 && took < 1000)
+    check('send: a call that answers in time is read as before', same(quick, { status: 200, json: { fine: true } }))
+  }
+
+  console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
+  process.exit(failures === 0 ? 0 : 1)
+})()

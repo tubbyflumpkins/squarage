@@ -34,14 +34,19 @@ import {
   rowsWhileOrderUpdates,
   mayUpdateOrder,
   sessionMatchesOrder,
-  rereadAfterUpdate,
+  rereadSession,
+  sessionUpdate,
+  createTurns,
+  confirmOrAsk,
+  TURN_LIMIT_MS,
+  type Turn,
+  type Turns,
   healStep,
   syncStep,
   syncOutcome,
   repriceAfterEdit,
   ORDER_UPDATING,
   choiceAfterEdit,
-  afterConfirmThrew,
   CONFIRM_THREW,
   cardLineAfterEdit,
   editMayLoseRates,
@@ -120,6 +125,9 @@ import { CheckoutSkeleton, GhostPayment } from './skeleton'
 const DEBOUNCE_MS = 600
 /** A start call after a lost session may repeat this many times before the page gives up and says so. */
 const MAX_RESTARTS = 2
+// What a call that never came back counts as: not reached (the page's retry rules take it from there)
+const START_RETRY: StartResult = { kind: 'retry' }
+const SHIPPING_RETRY: ShippingResult = { kind: 'retry' }
 
 // InitiateCheckout fires once per checkout (a sessionStorage mark), when the customer arrives with something to buy.
 let arrivalTracked = false
@@ -168,6 +176,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const [unread, setUnread] = useState(false)
   const unreadRef = useRef(false)
   const markUnread = (on: boolean) => { unreadRef.current = on; setUnread(on) }
+  const markUnreadRef = useRef(markUnread)
+  const turns = useRef<Turns | null>(null)
   const healTried = useRef(0)
   const healGaveUp = useRef(false)
   const [healTick, setHealTick] = useState(0)
@@ -530,7 +540,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     restarts.current += 1
     const again = await buildStart(psRef.current.delivery)
     // No wrapper: the object this follows is done. Still in turn, and counted as a session update.
-    applyStart(await inTurn(() => postStart(again.request)), again.sent)
+    applyStart(await inTurn(() => postStart(again.request), () => START_RETRY), again.sent)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applyStart, buildStart])
 
@@ -600,58 +610,37 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   }, [secret, publishableKey, paymentContainer, loadTick])
 
   // --- every call that makes admin change the session goes through runServerUpdate, one at a time ---
-  /** One session-changing call at a time, in order; counted (and Pay kept off) from the moment it is asked for until it ends. */
-  function inTurn<T>(run: () => Promise<T>): Promise<T> {
-    sessionOut.current += 1
-    setBusy(true)
-    const mine = turn.current.then(run, run)
-    turn.current = mine.catch(() => undefined)
-    return mine.finally(() => {
-      sessionOut.current -= 1
-      setBusy(false)
-      if (sessionOut.current === 0) afterTurns.current()
-    })
-  }
-
-  /** Makes the form read the session again (one no-op update). False when it could not: Pay then stays off (`unread`). */
-  async function rereadSession(actions: Actions): Promise<boolean> {
-    let ok = false
-    let done = false // "no longer active": that object is finished, and the page's own recovery starts again at the next step
-    try {
-      const answered = await actions.runServerUpdate(async () => null)
-      ok = answered.type === 'success'
-      done = answered.type === 'error' && inactiveMessage(answered.error.message)
-    } catch {
-      // said below
+  /**
+   * One session-changing call at a time, in order; counted (and Pay kept off) from the moment it is asked for until
+   * it ends. The chain itself is `createTurns` (lib/checkoutPage.ts): a link that never settles is given up after
+   * TURN_LIMIT_MS, the session is marked unread (Pay stays off until the form reads it again; the repair below does
+   * that on its own) and the caller gets `onStall()`.
+   */
+  function inTurn<T>(link: (turn: Turn) => Promise<T>, onStall: () => T): Promise<T> {
+    if (!turns.current) {
+      turns.current = createTurns({
+        limitMs: TURN_LIMIT_MS,
+        onCount: (delta) => { sessionOut.current += delta; dispatch({ type: 'busy', on: delta === 1 }) },
+        onIdle: () => afterTurns.current(),
+        onStalled: () => markUnreadRef.current(true),
+      })
     }
-    markUnread(!ok && !done)
-    return ok
+    return turns.current.run(link, onStall)
   }
 
-  async function throughSession<T>(call: () => Promise<T>): Promise<{ value: T; stale: boolean }> {
-    return inTurn(async () => {
-      const actions = actionsRef.current
-      if (!actions) return { value: await call(), stale: false }
-      let value: T | undefined
-      let ran = false
-      let outcome: 'success' | 'inactive' | 'error' | 'threw' = 'threw'
-      try {
-        const answered = await actions.runServerUpdate(async () => {
-          value = await call()
-          ran = true
-          return null
-        })
-        outcome = answered.type !== 'error' ? 'success' : inactiveMessage(answered.error.message) ? 'inactive' : 'error'
-      } catch (error) {
-        console.error('[checkout] a server update was refused', error instanceof Error ? error.name : 'unknown')
-      }
-      if (!ran) value = await call() // the SDK did not run our function (it refused): ask directly
-      // Our call ran outside the wrapper, or the wrapper answered an error: the form may hold the session as it
-      // was before the call. One no-op update makes it read the session again, before anything is shown as settled.
-      if (rereadAfterUpdate({ ran, outcome })) await rereadSession(actions)
-      else if (outcome === 'success') markUnread(false)
-      return { value: value as T, stale: outcome === 'inactive' }
+  /** A call that makes admin change the session: through Stripe's wrapper, in turn, and the form reads the session after it (`sessionUpdate`). */
+  async function throughSession<T>(call: () => Promise<T>, fallback: T): Promise<{ value: T; stale: boolean }> {
+    const actions = actionsRef.current
+    const update = sessionUpdate({
+      runServerUpdate: actions ? (run) => actions.runServerUpdate(run) : null,
+      call,
+      fallback,
+      onRefused: (error) => console.error('[checkout] a server update was refused', error instanceof Error ? error.name : 'unknown'),
     })
+    const done = await inTurn(update.run, update.stalled)
+    // Whether the form has read the session after the call: Pay stays off while it has not (`sessionMatchesOrder`)
+    if (done.unread !== null) markUnread(done.unread)
+    return done
   }
 
   const postAddress = useCallback(async (force = false) => {
@@ -680,7 +669,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         const done = await throughSession(async () => {
           got.result = await postShipping(id, shippingBody(f))
           return got.result
-        })
+        }, SHIPPING_RETRY)
         stale = done.stale
       } finally {
         shippingBusy.current = false
@@ -728,7 +717,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         // means a new object; the effect below posts the address on it, inside the wrapper, once it
         // is ready. Nothing is posted here on a session that has no object yet.
         const built = await buildStart(psRef.current.delivery)
-        const again = await inTurn(() => postStart(built.request)) // no wrapper: this session can no longer be updated
+        const again = await inTurn(() => postStart(built.request), () => START_RETRY) // no wrapper: this session can no longer be updated
         const ok = applyStart(again, built.sent)
         postedKeyRef.current = null
         setPostedKey(null)
@@ -738,7 +727,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         continue
       }
       if (act.do === 'closed') { await recover(); return }
-      if (act.do === 'startAgain') { const built = await buildStart(psRef.current.delivery); applyStart((await throughSession(() => postStart(built.request))).value, built.sent); return }
+      if (act.do === 'startAgain') { const built = await buildStart(psRef.current.delivery); applyStart((await throughSession(() => postStart(built.request), START_RETRY)).value, built.sent); return }
       if (addressKey(formRef.current) === key) return // nothing changed while we waited
     }
     // (inTurn and throughSession read refs and the reducer's dispatch only: any render's copy does the same)
@@ -765,7 +754,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     persist()
     if (!actions || !isEmail(value)) return
     if (entryRef.current?.session?.email === value) { setEmailSynced(value); return }
-    const result = await inTurn(() => actions.updateEmail(value))
+    const result = await inTurn(() => actions.updateEmail(value), () => null)
+    if (!result) return // never came back: not synced, asked again at the next blur or the next form
     if (result.type === 'error') setEmailRefused(true)
     else { setEmailRefused(false); setEmailSynced(value) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -824,7 +814,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     setNoRatesByEdit(false)
     try {
       const built = await buildStart(next)
-      const done = await throughSession(() => postStart(built.request))
+      const done = await throughSession(() => postStart(built.request), START_RETRY)
       if (!applyStart(done.value, built.sent) && done.value.kind === 'retry') setPayError(SHOP_UNREACHABLE)
       postedKeyRef.current = null
       setPostedKey(null)
@@ -838,7 +828,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     const actions = actionsRef.current
     if (!actions) return
     setPickError(null)
-    const result = await inTurn(() => actions.updateShippingOption(id))
+    const result = await inTurn(() => actions.updateShippingOption(id), () => null)
+    if (!result) { setPickError('We could not set that option. Choose again.'); return }
     if (result.type === 'error') setPickError('That option is no longer offered. Choose again.')
     else dispatch({ type: 'picked', id })
   }
@@ -866,7 +857,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const settled = settledState({ delivery, formKey: addressComplete(form) ? addressKey(form) : null, postedKey, posting: ps.shipping === 'working', shipping: ps.shipping, failedKey })
   const orderState: OrderSettled = orderView?.state ?? 'ok'
   // The card form's total is the total of the lines and the delivery the page shows (and the form has read the session)
-  const matches = !unread && sessionMatchesOrder({ delivery, preTaxCents: chargeFacts(session).preTaxCents, subtotalCents: ps.start?.subtotalCents ?? null, sessionOptionId: session?.shipping?.shippingOption?.id ?? null, offers: ps.offers, currency: session?.currency })
+  const matches = sessionMatchesOrder({ unread, delivery, preTaxCents: chargeFacts(session).preTaxCents, subtotalCents: ps.start?.subtotalCents ?? null, sessionOptionId: session?.shipping?.shippingOption?.id ?? null, offers: ps.offers, currency: session?.currency })
   const view = payView({
     delivery,
     settled,
@@ -910,10 +901,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   // The same comparison as `matches`, from the live session and the refs
   const freshMatch = (): boolean => {
     const current = psRef.current
-    const live = actionsRef.current?.getSession()
-    if (unreadRef.current) return false
-    if (!live || !current.start) return true
-    return sessionMatchesOrder({ delivery: current.delivery, preTaxCents: chargeFacts(live).preTaxCents, subtotalCents: current.start.subtotalCents, sessionOptionId: live.shipping?.shippingOption?.id ?? null, offers: current.offers, currency: live.currency })
+    const live = actionsRef.current?.getSession() ?? null
+    // (no session or no order yet is not judged, but an unread session is refused whatever else is known)
+    return sessionMatchesOrder({ unread: unreadRef.current, delivery: current.delivery, preTaxCents: chargeFacts(live).preTaxCents, subtotalCents: current.start?.subtotalCents ?? null, sessionOptionId: live?.shipping?.shippingOption?.id ?? null, offers: current.offers, currency: live?.currency })
   }
   const updateOut = () => sessionOut.current > 0 || syncing.current || shippingBusy.current
   const firstLook = () => pressGate({ order: freshOrder(), sessionMatches: freshMatch(), updateOut: updateOut(), view, settled: freshSettled(), drawn: drawnFacts(), live: actionsRef.current ? liveFacts() : drawnFacts(), formKey: freshAddressKey() })
@@ -956,7 +946,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         ...chargeFacts(actions.getSession()),
       }
       const built = await buildStart(delivery)
-      const done = await throughSession(() => postStart(built.request))
+      const done = await throughSession(() => postStart(built.request), START_RETRY)
       // What Stripe will charge, read again from the session once the start call has gone through it
       const gate = payGate(captured, done.value, chargeFacts(actions.getSession()))
       if (gate.do === 'closed') { applyStart(done.value, built.sent); leaving = !!gate.statusToken; if (!gate.statusToken) setPayError('This checkout is already paid.'); return }
@@ -971,14 +961,16 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       // The second look, after every await above: the address is still the one the first look saw and still priced
       const second = pressGate({ order: freshOrder(), sessionMatches: freshMatch(), view: { enabled: true, reason: null }, settled: freshSettled(), drawn: liveFacts(), live: liveFacts(), formKey: freshAddressKey(), expectKey: seen.key, delivery: psRef.current.delivery, expect: { delivery: seen.delivery, facts: seen.facts } })
       if (!second.ok) { setPayError(second.message); return }
-      let result
-      try {
-        result = await actions.confirm({ redirect: 'if_required' })
-      } catch (error) {
-        // Thrown: a missing email or address, our fault. Plain words for the customer; the class only in the console.
-        console.error('[checkout] confirm threw', error instanceof Error ? error.name : 'unknown')
-        // Before anything is said: was it paid all the same? (a throw from inside a bank's own step)
-        if (afterConfirmThrew((await getStatus(token)).kind) === 'done') {
+      // The confirm. Thrown: a missing email or address, our fault, and before anything is said admin is asked
+      // whether it was paid all the same (a throw from inside a bank's own step): `confirmOrAsk`.
+      const confirmed = await confirmOrAsk({
+        confirm: () => actions.confirm({ redirect: 'if_required' }),
+        status: () => getStatus(token),
+        // Plain words for the customer; the class only in the console
+        onThrew: (error) => console.error('[checkout] confirm threw', error instanceof Error ? error.name : 'unknown'),
+      })
+      if (confirmed.threw) {
+        if (confirmed.then === 'done') {
           leaving = true
           window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
           return
@@ -986,6 +978,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         setPayError(CONFIRM_THREW)
         return
       }
+      const result = confirmed.result
       if (result.type === 'error') {
         if (inactiveMessage(result.error.message)) { await recover(); return }
         // Stripe's own message is what the customer reads; ours only when it carries none
@@ -1097,7 +1090,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     const choiceBefore = chosen ? { kind: chosen.kind, label: chosen.label } : null
     try {
       const built = await buildStart(current.delivery)
-      const done = await throughSession(() => postStart(built.request))
+      const done = await throughSession(() => postStart(built.request), START_RETRY)
       const before = { lines: current.start.lines, subtotalCents: current.start.subtotalCents }
       const typed = cardTyped.current // read before the answer is applied: a replaced session takes the old form with it
       applyStart(done.value, built.sent)
@@ -1179,7 +1172,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       // Read again at the moment of acting: nothing may be out, no payment, no edit waiting
       if (!actions || updateOut() || payingRef.current) return
       healTried.current += 1
-      if (step.do === 'reread') await inTurn(() => rereadSession(actions))
+      if (step.do === 'reread') markUnread((await inTurn(() => rereadSession((run) => actions.runServerUpdate(run)), () => 'failed' as const)) === 'failed')
       else await syncCartRef.current(true)
       setHealTick((t) => t + 1)
     }, step.waitMs)

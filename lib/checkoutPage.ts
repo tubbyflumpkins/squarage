@@ -767,6 +767,27 @@ export function afterConfirmThrew(statusKind: 'open' | 'confirming' | 'expired' 
 }
 export const CONFIRM_THREW = 'We could not start the payment. Check your email and address, then try again.'
 
+/**
+ * The confirm itself, with what a throw leads to: admin is asked (`status`) before the page says
+ * anything, and `done` sends it to the done page. A confirm that answers is handed back as it is.
+ */
+export async function confirmOrAsk<R>(i: {
+  confirm: () => Promise<R>
+  status: () => Promise<{ kind: Parameters<typeof afterConfirmThrew>[0] }>
+  onThrew?: (error: unknown) => void
+}): Promise<{ threw: false; result: R } | { threw: true; then: 'done' | 'say' }> {
+  try {
+    return { threw: false, result: await i.confirm() }
+  } catch (error) {
+    i.onThrew?.(error)
+  }
+  try {
+    return { threw: true, then: afterConfirmThrew((await i.status()).kind) }
+  } catch {
+    return { threw: true, then: 'say' } // admin could not be asked: nothing is claimed
+  }
+}
+
 /** A Pay press swallowed while the order was being updated counts for this long. */
 export const PRESS_WINDOW_MS = 15_000
 
@@ -972,7 +993,13 @@ export function sessionMatchesOrder(i: {
   offers: readonly { id: string; amountCents: number }[]
   /** The session's currency, when known. */
   currency?: string | null
+  /**
+   * The form could not be made to read the session after a call that may have changed it (or a call
+   * never came back): whatever it shows is not to be paid. Asked first, whatever else is known.
+   */
+  unread: boolean
 }): boolean {
+  if (i.unread) return false
   if (i.preTaxCents === null || i.subtotalCents === null) return true
   if (i.currency && i.currency.toLowerCase() !== 'usd') return true
   if (i.delivery === 'pickup') return i.preTaxCents === i.subtotalCents
@@ -991,6 +1018,129 @@ export function sessionMatchesOrder(i: {
 export function rereadAfterUpdate(i: { ran: boolean; outcome: 'success' | 'inactive' | 'error' | 'threw' }): boolean {
   if (i.outcome === 'inactive') return false
   return !i.ran || i.outcome !== 'success'
+}
+
+/** Stripe's `runServerUpdate`, as far as the page reads its answer. */
+export type ServerUpdate = (run: () => Promise<unknown>) => Promise<{ type: string; error?: { message?: string } }>
+
+/** One no-op update: the form reads the session again. `inactive`: that form is done (the page starts over). */
+export async function rereadSession(runServerUpdate: ServerUpdate): Promise<'read' | 'inactive' | 'failed'> {
+  try {
+    const answered = await runServerUpdate(async () => null)
+    if (answered.type !== 'error') return 'read'
+    return inactiveMessage(answered.error?.message) ? 'inactive' : 'failed'
+  } catch {
+    return 'failed'
+  }
+}
+
+/** What a session update leaves: its answer, whether the form is done, and whether the form has read the session (null: nothing to say). */
+export type UpdateDone<T> = { value: T; stale: boolean; unread: boolean | null }
+
+/**
+ * One call that makes admin change the session, made through Stripe's wrapper so the form reads the
+ * session afterwards. When the wrapper refuses to run our call it is made directly (once); whenever
+ * the call ran outside the wrapper, or the wrapper answered an error, one no-op update makes the form
+ * read the session again, and `unread` says whether that worked. `run` is one link of the turn chain;
+ * `stalled` is what the page gets when that link never settles: the answer if our call had one, else
+ * `fallback`, with the session marked unread. A link that settles after it was given up does nothing more.
+ */
+export function sessionUpdate<T>(i: {
+  /** Null when the page holds no card form: the call goes directly and nothing is read. */
+  runServerUpdate: ServerUpdate | null
+  call: () => Promise<T>
+  fallback: T
+  onRefused?: (error: unknown) => void
+}): { run: (turn: Turn) => Promise<UpdateDone<T>>; stalled: () => UpdateDone<T> } {
+  let value: T | undefined
+  let ran = false
+  const run = async (turn: Turn): Promise<UpdateDone<T>> => {
+    const wrapper = i.runServerUpdate
+    if (!wrapper) {
+      value = await i.call()
+      ran = true
+      return { value, stale: false, unread: null }
+    }
+    let ranInside = false
+    let outcome: 'success' | 'inactive' | 'error' | 'threw' = 'threw'
+    try {
+      const answered = await wrapper(async () => {
+        value = await i.call()
+        ran = true
+        ranInside = true
+        return null
+      })
+      outcome = answered.type !== 'error' ? 'success' : inactiveMessage(answered.error?.message) ? 'inactive' : 'error'
+    } catch (error) {
+      i.onRefused?.(error)
+    }
+    if (turn.stalled) return stalled() // given up meanwhile: no second call, no reread from here
+    if (!ran) {
+      value = await i.call() // the wrapper did not run our function: ask directly
+      ran = true
+    }
+    let unread: boolean | null = outcome === 'success' ? false : null
+    if (rereadAfterUpdate({ ran: ranInside, outcome })) unread = (await rereadSession(wrapper)) === 'failed'
+    return { value: value as T, stale: outcome === 'inactive', unread }
+  }
+  const stalled = (): UpdateDone<T> => ({ value: ran ? (value as T) : i.fallback, stale: false, unread: true })
+  return { run, stalled }
+}
+
+/** A little over the longest honest link: the browser gives its own start call 20 s (`lib/checkoutClient.ts`). */
+export const TURN_LIMIT_MS = 25_000
+
+/** One link of the chain. `stalled` turns true when the chain stopped waiting for it. */
+export type Turn = { stalled: boolean }
+export type Turns = {
+  /** Runs `link` after every link asked for before it. If it has not settled `limitMs` after it STARTED, the chain goes on and the caller gets `onStall()`. */
+  run<T>(link: (turn: Turn) => Promise<T>, onStall: () => T): Promise<T>
+  /** How many links are asked for and not ended (waiting ones included). */
+  out(): number
+}
+
+/**
+ * Every call that changes the session, one at a time and in the order asked. A link that rejects
+ * neither skips nor poisons the next. A link that never settles (a stalled connection, an SDK promise
+ * that does not resolve) is given up after `limitMs`: the next link runs, `onStalled` is told (the page
+ * marks the session unread, so Pay stays off until the form reads it again), and the caller gets its
+ * `onStall()` value. `onCount` hears each link asked for (+1) and ended (-1); `onIdle` when none is left.
+ */
+export function createTurns(o: {
+  limitMs: number
+  onCount?: (delta: 1 | -1) => void
+  onIdle?: () => void
+  onStalled?: () => void
+}): Turns {
+  let tail: Promise<unknown> = Promise.resolve()
+  let out = 0
+  return {
+    out: () => out,
+    run<T>(link: (turn: Turn) => Promise<T>, onStall: () => T): Promise<T> {
+      out += 1
+      o.onCount?.(1)
+      const start = () =>
+        new Promise<T>((resolve, reject) => {
+          const turn: Turn = { stalled: false }
+          const timer = setTimeout(() => {
+            turn.stalled = true
+            o.onStalled?.()
+            resolve(onStall())
+          }, o.limitMs)
+          new Promise<T>((r) => r(link(turn))).then(
+            (value) => { if (!turn.stalled) { clearTimeout(timer); resolve(value) } },
+            (error) => { if (!turn.stalled) { clearTimeout(timer); reject(error) } },
+          )
+        })
+      const mine = tail.then(start, start)
+      tail = mine.catch(() => undefined)
+      return mine.finally(() => {
+        out -= 1
+        o.onCount?.(-1)
+        if (out === 0) o.onIdle?.()
+      })
+    },
+  }
 }
 
 /** How long a total that disagrees with the page may stand, with nothing in flight, before the page acts. */

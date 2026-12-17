@@ -24,18 +24,33 @@ export type StartRequest =
   | (StartCommon & { lines: { variantId: string; quantity: number; unitCents?: number }[]; link?: undefined })
   | (StartCommon & { link: { token: string; option: number }; lines?: undefined })
 
-async function send(url: string, init: RequestInit): Promise<{ status: number; json: unknown } | null> {
+/**
+ * How long the browser waits for one of this site's routes before it gives the call up as not reached.
+ * Above the server's own limits (the start route gives admin 15 s, the others 8 s), below the turn
+ * chain's limit (TURN_LIMIT_MS, 25 s), so a stalled connection ends as `retry`, never as a call that
+ * does not come back.
+ */
+export const START_SEND_LIMIT_MS = 20_000
+export const SEND_LIMIT_MS = 12_000
+
+/** One call to this site, given up (null) when it fails or has not answered in `limitMs`. Exported for its check only. */
+export async function send(url: string, init: RequestInit, limitMs: number): Promise<{ status: number; json: unknown } | null> {
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), limitMs)
   try {
-    const response = await fetch(url, { ...init, cache: 'no-store' })
+    const response = await fetch(url, { ...init, cache: 'no-store', signal: abort.signal })
     let json: unknown = null
     try {
       json = await response.json()
     } catch {
-      // judged by status alone
+      if (abort.signal.aborted) return null // the body never arrived: not reached
+      // otherwise judged by status alone
     }
     return { status: response.status, json }
   } catch {
     return null
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -51,7 +66,7 @@ export async function postStart(request: StartRequest): Promise<StartResult> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
-    })
+    }, START_SEND_LIMIT_MS)
     return answered ? parseStartAnswer(answered.status, answered.json) : { kind: 'retry' }
   })()
   const mine = { key, promise }
@@ -68,11 +83,11 @@ export async function postShipping(checkoutId: string, body: ShippingRequest): P
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  })
+  }, SEND_LIMIT_MS)
   return answered ? parseShippingAnswer(answered.status, answered.json) : { kind: 'retry' }
 }
 
 export async function getStatus(token: string): Promise<StatusResult> {
-  const answered = await send(`/api/checkout/status/${encodeURIComponent(token)}`, { method: 'GET' })
+  const answered = await send(`/api/checkout/status/${encodeURIComponent(token)}`, { method: 'GET' }, SEND_LIMIT_MS)
   return answered ? parseStatusAnswer(answered.status, answered.json) : { kind: 'retry' }
 }
