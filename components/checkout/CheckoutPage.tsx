@@ -103,6 +103,9 @@ import {
   linkStamp,
   designHref,
   rememberCheckoutKind,
+  forgetCheckoutKind,
+  cartAfterPaid,
+  DONE_LINES_KEY,
   storageKeysFor,
   CHECKOUT_KINDS_KEY,
   LINK_STORAGE_KEY,
@@ -176,6 +179,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const addressAgain = useRef(false) // a post was asked for while one was running: made when that one has returned
   const postAddressRef = useRef<(force?: boolean) => Promise<void>>(async () => {})
   const emailSent = useRef<{ key: string; n: number }>({ key: '', n: 0 }) // the page's own sends of one email to one card form
+  const paidOut = useRef(false) // the order is paid and its lines are out of the cart: the page is leaving and follows the cart no more
   const lastPicked = useRef<string | null>(null) // the delivery option the customer (or the page for them) last asked for
   // Every call that changes the session takes its turn here, and is counted while it is out or waiting:
   // the cart sync, the address post and the first look of a press read the count (one update at a time)
@@ -955,6 +959,23 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const freshEmail = () => sessionEmailIs(actionsRef.current?.getSession()?.email, emailRef.current)
   const firstLook = () => pressGate({ order: freshOrder(), sessionMatches: freshMatch(), updateOut: updateOut(), emailOnSession: freshEmail(), view, settled: freshSettled(), drawn: drawnFacts(), live: actionsRef.current ? liveFacts() : drawnFacts(), formKey: freshAddressKey() })
 
+  // Paid (Stripe's confirm said so, or admin did when asked): a CART's paid lines leave the cart now, before the page
+  // leaves, so a done tab closed in its first second leaves no bought cart behind. Only what was paid for goes: a line
+  // added since (another tab, during a bank's challenge) stays. The stored checkout and the done page's mark go with
+  // it, so the done page empties nothing more. Never for a link. (A return from a redirect is still the done page's.)
+  const paidLeavesCart = (paid: readonly { variantId: string | null; quantity: number }[], token: string) => {
+    if (linkRef.current || !replaceLines) return
+    paidOut.current = true // the panel keeps the paid order while the page leaves
+    try {
+      window.sessionStorage.setItem(DONE_LINES_KEY, String(paid.length))
+      void replaceLines(cartAfterPaid(storedLines(), paid))
+      forgetCheckout()
+      window.localStorage.setItem(CHECKOUT_KINDS_KEY, forgetCheckoutKind(window.localStorage.getItem(CHECKOUT_KINDS_KEY), token))
+    } catch {
+      // storage blocked: the done page's own emptying is still there
+    }
+  }
+
   const pay = async () => {
     if (payingRef.current) return // a double click cannot confirm twice
     const first = firstLook()
@@ -1021,6 +1042,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       if (confirmed.threw) {
         if (confirmed.then === 'done') {
           leaving = true
+          paidLeavesCart(captured.order?.lines ?? [], token)
           window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
           return
         }
@@ -1036,6 +1058,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       }
       // Paid, or being confirmed: the done page asks admin (the address says nothing). Pay stays off while the page leaves.
       leaving = true
+      paidLeavesCart(captured.order?.lines ?? [], token)
       window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
     } finally {
       clearTimeout(slowTimer)
@@ -1099,7 +1122,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
    * checkout holds, one start call after EDIT_QUIET_MS of quiet (presses are gathered, never one call per press).
    */
   const noteCart = useCallback((quiet: number = EDIT_QUIET_MS) => {
-    if (linkRef.current) return // a link's checkout never reads the cart
+    if (linkRef.current || paidOut.current) return // a link's checkout never reads the cart; nor does a paid one on its way out
     const current = psRef.current
     const state = orderSettled({ link: linkRef.current !== null, stored: storedLines(), shown: current.phase === 'ready' ? current.start?.lines ?? null : null, syncing: syncing.current, answeredSig: lastSyncSig.current, failed: syncFailedRef.current })
     const lines = state === 'ok' ? [] : storedLines()

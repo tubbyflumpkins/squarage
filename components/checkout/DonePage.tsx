@@ -6,14 +6,16 @@
 //   confirming: ask again, gently (1 s growing to 5 s), for about two minutes; a failed ask does not
 //     stop the loop and does not leave the page. When admin itself says "confirming" (Stripe holds the
 //     session as complete) the cart and the stored checkout are cleared at once, so a tab closed before
-//     the order shows leaves no bought cart behind;
+//     the order shows leaves no bought cart behind. (A card payment made on the checkout page has already
+//     taken its paid lines out there and dropped its mark: this page then empties nothing. What is left
+//     here is the return from a redirect, Klarna's or a bank's.);
 //   paid or later: the order (and the same clearing, if it was not done yet);
 //   open: back to /checkout with one line; expired: a plain line with a way back; 404 or no token.
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useCart } from '@/context/CartContext'
 import { STATUS_TOKEN, type Order } from '@/lib/checkout'
-import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, checkoutKindOf, donePlan, doneEmptiesNow, doneView, forgetCheckoutKind, nextPollDelayMs, type CheckoutKind, type DoneView } from '@/lib/checkoutPage'
+import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, DONE_LINES_KEY, checkoutKindOf, donePlan, doneEmptiesNow, doneView, forgetCheckoutKind, nextPollDelayMs, type CheckoutKind, type DoneView } from '@/lib/checkoutPage'
 import { getStatus } from '@/lib/checkoutClient'
 import { reportPurchase } from '@/lib/purchaseClient'
 import OrderView from './OrderView'
@@ -36,6 +38,12 @@ export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonl
 
   useEffect(() => {
     const t = new URLSearchParams(window.location.search).get('t')
+    // A card payment made on the checkout page: the cart was emptied there, and the page left its number of lines
+    try {
+      const lines = Number(window.sessionStorage.getItem(DONE_LINES_KEY))
+      window.sessionStorage.removeItem(DONE_LINES_KEY)
+      if (Number.isInteger(lines) && lines > 0 && lines <= 50) ghostCount.current = lines
+    } catch { /* the placeholder keeps its default */ }
     setToken(t && STATUS_TOKEN.test(t) ? t : null)
   }, [])
 

@@ -909,6 +909,23 @@ export const MAX_LINE_QUANTITY = 99
 
 export type CartRef = { variantId: string; quantity: number }
 
+/**
+ * The cart once an order is paid: what was paid for is taken out (each paid line's count off the cart's
+ * line), and anything else stays. A line added since the press (another tab, during a bank's challenge),
+ * or what was added to a paid line, is not part of the order and is still the customer's to buy.
+ */
+export function cartAfterPaid(stored: readonly CartRef[], paid: readonly { variantId: string | null; quantity: number }[]): CartRef[] {
+  const took = new Map<string, number>()
+  for (const line of paid) if (line.variantId) took.set(line.variantId, (took.get(line.variantId) ?? 0) + line.quantity)
+  return stored.flatMap((l) => {
+    const left = l.quantity - (took.get(l.variantId) ?? 0)
+    return left > 0 ? [{ variantId: l.variantId, quantity: left }] : []
+  })
+}
+
+/** How many lines the order just paid had (sessionStorage, a number): the done page's placeholder, now that the cart is emptied before it. */
+export const DONE_LINES_KEY = 'squarage_done_lines'
+
 /** One cart, as a string to compare: the lines and their quantities, in order. */
 export const cartSignature = (lines: readonly CartRef[]): string => JSON.stringify(lines.map((l) => [l.variantId, l.quantity]))
 
