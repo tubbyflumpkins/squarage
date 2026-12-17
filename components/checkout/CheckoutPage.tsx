@@ -854,7 +854,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     ...addressProblems(form).filter((k) => k === 'name' || k === 'phone'),
   ]
   const addressProblemsNow = delivery === 'ship' ? addressProblems(form).filter((k) => k !== 'name' && k !== 'phone') : []
-  const total = session?.total.total.amount ?? null
+  const total = session?.total?.total?.amount ?? null // guarded like chargeFacts: a session with no total draws no amount
   // Only the session's own choice is drawn, and only when it is one of the offers shown
   const drawnId = drawnOptionId(session?.shipping?.shippingOption.id, ps.offers)
   const shippingChosen = drawnId !== null
