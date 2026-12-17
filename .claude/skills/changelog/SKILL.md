@@ -5,6 +5,18 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-17 — Checkout: after the review of the order controls (admin mode)
+
+On `storefront` (not shipped). The review's one Important finding and its small items.
+
+- **The card form's total is checked against the page.** Pay is off ("Updating your order.") unless the session's pre-tax amount is the subtotal of the lines shown plus the delivery offer drawn. Before, a start call that ran outside Stripe's wrapper could leave the form holding the total for the old lines while the page showed the new ones.
+- **One session update at a time, for every path**: the start, the address, the email, the delivery choice and the restarts take turns. The start call's limit is 15 s (was 20 s, the same as the SDK's own limit).
+- **A form that did not read the session is made to** (one no-op update), and a total that still disagrees is repaired on its own: read again, send the order again, then say so with Try again.
+- **An edit keeps the delivery choice** where the same kind and name is still offered ("Delivery was priced again."); otherwise the first offer and "Check your delivery choice."
+- **An edit that replaces the session** says "Enter your card again. Your order changed." by the payment box to a customer who had typed a card, and a quantity the carriers will not rate says so instead of blaming the address.
+- Small: status calls send the visitor's address to admin; a confirm that throws asks admin before saying anything; an error page for the checkout; a forced address post is no longer lost behind another; a stopped press posts this form's address again; the done page empties the cart as soon as admin says "confirming"; a link's page no longer reads the stored cart.
+- Not seen with a real payment (a proof run does that): the SDK's behaviour when two updates overlap and at its 20 s limit, a typed card surviving an edit, the card line, a link's checkout.
+
 ## 2026-12-17 — Dylan's first notes on the checkout (admin mode)
 
 On `storefront` (not shipped). Four changes, all in admin mode only; Shopify mode is as before.
