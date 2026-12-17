@@ -112,10 +112,10 @@ function rememberKind(statusToken: string, kind: 'cart' | 'link') {
 }
 
 /**
- * `asLink`: the server saw `?link=` in the address, so the first paint's placeholder has a link's shape
+ * `linkPage`: the server saw `?link=` in the address, so the first paint's placeholder has a link's shape
  * (no Deliver / Pick up choice). It decides nothing else: the page reads the address itself.
  */
-export default function CheckoutPage({ linkCustomer = null, asLink = false }: { linkCustomer?: { name: string; email: string } | null; asLink?: boolean }) {
+export default function CheckoutPage({ linkCustomer = null, linkPage = false }: { linkCustomer?: { name: string; email: string } | null; linkPage?: boolean }) {
   const { state: cartState, removeFromCart, updateCartItem } = useCart()
   const [ps, dispatch] = useReducer(pageReducer, undefined, () => initialState('ship'))
   const [form, setForm] = useState<AddressForm>(emptyAddress())
@@ -922,7 +922,7 @@ export default function CheckoutPage({ linkCustomer = null, asLink = false }: { 
           <p role="status" className="sr-only">Loading your checkout</p>
           {/* In the gap under the heading (its own height taken back), so the placeholders do not move when it appears */}
           {loadSlow && <p aria-live="polite" className="-mt-8 mb-2 h-6 font-neue-haas text-base text-squarage-black/60">{STILL_WORKING}</p>}
-          <CheckoutSkeleton link={asLink} lines={ghostLines} />
+          <CheckoutSkeleton link={linkPage} lines={ghostLines} />
         </div>
       </Shell>
     )

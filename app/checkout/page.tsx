@@ -19,6 +19,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     // A nicety: its own short limit, so a slow labs never slows the checkout (the link page keeps its longer one)
     customer = prefillFromRead(await fetchSharedDesign(link.link.token, PREFILL_TIMEOUT_MS))
   }
-  // `asLink` only shapes the first paint's placeholder (a link has no Deliver / Pick up choice)
-  return <CheckoutPage linkCustomer={customer} asLink={link.kind !== 'none'} />
+  // `linkPage` only shapes the first paint's placeholder (a link has no Deliver / Pick up choice)
+  return <CheckoutPage linkCustomer={customer} linkPage={link.kind !== 'none'} />
 }
