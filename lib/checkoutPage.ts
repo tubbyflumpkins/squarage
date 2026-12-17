@@ -579,13 +579,13 @@ export function pressGate(i: {
   return { ok: true }
 }
 
-export const DECLINED_NOTE = 'Your card was declined. Try another card.'
-
-/** What the page's own red line says for a refused confirm: a decline in plain words, anything else Stripe's own message. Reads Stripe's error, never a card field. */
-export function confirmErrorNote(error: { message?: string | null; code?: string | null; type?: string | null } | null | undefined): string {
-  const code = error?.code ?? ''
-  if (error?.type === 'card_error' || /declin|insufficient_funds|expired_card|incorrect_cvc|incorrect_number/.test(code)) return DECLINED_NOTE
-  return error?.message || 'The payment did not go through. Try again or use another card.'
+/**
+ * What the page's red line says for a refused confirm: Stripe's own message (it is specific: declined, expired,
+ * wrong security code), and only when Stripe's error carries none, a plain sentence of ours.
+ */
+export const CONFIRM_FALLBACK = 'The payment did not go through. Try again or use another card.'
+export function confirmErrorNote(error: { message?: string | null } | null | undefined): string {
+  return error?.message?.trim() ? error.message : CONFIRM_FALLBACK
 }
 
 /** After the card form loads: post the stored or typed address (the session has none), or one typed while it loaded. */
@@ -741,11 +741,11 @@ export function totalRows(session: SessionTotals | null, delivery: Delivery, shi
   // The session's shipping, tax and total may belong to another address (one is being priced, or the last
   // one failed while the session still holds an older one, which is so whenever the SESSION holds shipping, whatever the page draws): no stale figure. With nothing chosen yet the
   // session's own total (no shipping) is true and is shown as before.
-  if (delivery === 'ship' && (settled === 'updating' || (settled === 'unknown' && sessionHasShipping))) {
+  if (delivery === 'ship' && (settled === 'updating' || (sessionHasShipping && (settled === 'unknown' || !shippingChosen)))) {
     const updating = settled === 'updating'
     return [
       { label: 'Subtotal', value: session.total.subtotal.amount },
-      { label: 'Shipping', value: updating ? 'Updating' : 'Enter your address' },
+      { label: 'Shipping', value: updating ? 'Updating' : settled === 'ok' ? 'Choose a delivery option' : 'Enter your address' },
       { label: 'Tax', value: 'Calculated at the next step' },
       { label: 'Total', value: updating ? 'Updating' : 'Not priced yet', strong: true },
     ]
@@ -789,6 +789,19 @@ export function pollDelayMs(attempt: number): number {
   return Math.min(5000, 1000 + attempt * 500)
 }
 export const POLL_GIVE_UP_MS = 120_000
+/** After the "taking longer" sentence the page keeps asking quietly: every 30 seconds, until 30 minutes in. */
+export const SLOW_POLL_EVERY_MS = 30_000
+export const POLL_STOP_MS = 30 * 60_000
+
+/** How long to wait before the next ask, or null to stop: the gentle back-off for two minutes, then every 30 s until 30 minutes. */
+export function nextPollDelayMs(elapsedMs: number, attempt: number): number | null {
+  if (elapsedMs >= POLL_STOP_MS) return null
+  return elapsedMs < POLL_GIVE_UP_MS ? pollDelayMs(attempt) : SLOW_POLL_EVERY_MS
+}
+
+/** A press of Pay that waits longer than this says "Still working." beside the button (the button's own text stays). */
+export const STILL_WORKING_MS = 4000
+export const STILL_WORKING = 'Still working.'
 
 export type DoneView =
   | { kind: 'confirming' }

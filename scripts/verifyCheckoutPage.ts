@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { parseStartAnswer, parseShippingAnswer, type StartData } from '../lib/checkout'
 import {
   POLL_GIVE_UP_MS,
-  confirmErrorNote, DECLINED_NOTE, TOTAL_CHANGED, DELIVERY_CHANGED, drawnOptionId, pressGate, afterLoadPost, UPDATING_TOTAL, ADDRESS_CHANGED, priceHints, shownPrices, settledState, autoPickId, ORDER_CHANGED, CHECKOUT_UPDATED, canPostAddress, cardPressMessage, CARD_PRESS_MESSAGE,
+  confirmErrorNote, CONFIRM_FALLBACK, nextPollDelayMs, SLOW_POLL_EVERY_MS, POLL_STOP_MS, STILL_WORKING_MS, STILL_WORKING, TOTAL_CHANGED, DELIVERY_CHANGED, drawnOptionId, pressGate, afterLoadPost, UPDATING_TOTAL, ADDRESS_CHANGED, priceHints, shownPrices, settledState, autoPickId, ORDER_CHANGED, CHECKOUT_UPDATED, canPostAddress, cardPressMessage, CARD_PRESS_MESSAGE,
   chargeFacts, shortStamp, PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
   emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
   parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
@@ -366,14 +366,29 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('N2: after a failed, refused or no-rates post the offers are gone (nothing drawn) but the session still holds shipping: no stale total', same(totalRows(sess, 'ship', false, 'unknown', true).map((r) => r.value), ['$450.00', 'Enter your address', 'Calculated at the next step', 'Not priced yet']))
   check('N2: the session holding no shipping still shows its own total with no shipping; the old call shape is unchanged', totalRows({ ...sess, total: { ...sess.total, shippingRate: m('$0.00', 0), total: m('$450.00', 45000) } }, 'ship', false, 'unknown', false)[3].value === '$450.00' && same(totalRows(sess, 'ship', true, 'unknown').map((r) => r.value), ['$450.00', 'Enter your address', 'Calculated at the next step', 'Not priced yet']))
   check('N2: a pickup is never touched', totalRows(sess, 'pickup', false, 'unknown', true)[1].value === 'Free pickup')
-  check('decline note: a card error or a decline code says it in plain words, from Stripe\'s error only', confirmErrorNote({ type: 'card_error', message: 'x' }) === DECLINED_NOTE && confirmErrorNote({ code: 'card_declined' }) === DECLINED_NOTE && confirmErrorNote({ code: 'insufficient_funds' }) === DECLINED_NOTE)
-  check('decline note: any other error keeps Stripe\'s message, or a plain fallback', confirmErrorNote({ type: 'api_error', message: 'Something broke' }) === 'Something broke' && /did not go through/.test(confirmErrorNote({})) && /did not go through/.test(confirmErrorNote(null)))
-  check('decline note: no em dash', !DECLINED_NOTE.includes('\u2014') && DECLINED_NOTE === 'Your card was declined. Try another card.')
   const src = readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')
   const controls = readFileSync(join(__dirname, '../components/shelf/designer/controls.tsx'), 'utf8')
   check('N1: the delivery handler returns while paying, and the Deliver / Pick up choice is disabled while paying (source)', /if \(next === psRef\.current\.delivery \|\| busy \|\| payingRef\.current\) return/.test(src) && /disabled=\{paying\}/.test(src) && /disabled=\{disabled\}/.test(controls))
   check('second look: the page captures the first look and passes it to the second (source)', /const seen = \{ key: freshAddressKey\(\), delivery: psRef\.current\.delivery, facts: liveFacts\(\) \}/.test(src) && /expect: \{ delivery: seen\.delivery, facts: seen\.facts \}/.test(src))
   check('press message: it clears when the gate passes, not only on an edit (source)', /if \(pressMessage !== null && firstLook\(\)\.ok\) setPressMessage\(null\)/.test(src))
+}
+
+// the follow-up after the fifth pass
+{
+  check('confirm error: Stripe\'s own message is what the page shows; ours only when it carries none', confirmErrorNote({ message: 'Your card has been declined.' }) === 'Your card has been declined.' && confirmErrorNote({ message: '' }) === CONFIRM_FALLBACK && confirmErrorNote({ message: '  ' }) === CONFIRM_FALLBACK && confirmErrorNote(null) === CONFIRM_FALLBACK && confirmErrorNote(undefined) === CONFIRM_FALLBACK && !CONFIRM_FALLBACK.includes('\u2014'))
+  check('poll: gentle back-off for two minutes as before', nextPollDelayMs(0, 0) === 1000 && nextPollDelayMs(60_000, 20) === 5000 && nextPollDelayMs(POLL_GIVE_UP_MS - 1, 50) === 5000)
+  check('poll: after two minutes every 30 seconds, until 30 minutes, then it stops', nextPollDelayMs(POLL_GIVE_UP_MS, 60) === SLOW_POLL_EVERY_MS && SLOW_POLL_EVERY_MS === 30_000 && nextPollDelayMs(POLL_STOP_MS - 1, 100) === 30_000 && nextPollDelayMs(POLL_STOP_MS, 100) === null && nextPollDelayMs(POLL_STOP_MS * 2, 100) === null && POLL_STOP_MS === 1_800_000)
+  check('poll: the longest the page asks is about 30 minutes, about 64 asks after the first two minutes', (() => { let t = 0; let n = 0; for (;;) { const d = nextPollDelayMs(t, n++); if (d === null) break; t += d; if (n > 500) return false } return t >= POLL_STOP_MS && n < 100 })())
+  check('poll: after the slow sentence an order that exists turns the page into the confirmed one', doneView({ kind: 'order' }, POLL_GIVE_UP_MS * 5).kind === 'paid' && doneView({ kind: 'confirming' }, POLL_GIVE_UP_MS * 5).kind === 'slow')
+  check('still working: the line shows after about 4 seconds, in plain words', STILL_WORKING_MS === 4000 && STILL_WORKING === 'Still working.')
+  const m = (a: string, n: number) => ({ amount: a, minorUnitsAmount: n })
+  const sess = { total: { subtotal: m('$450.00', 45000), shippingRate: m('$310.17', 31017), taxExclusive: m('$0.00', 0), total: m('$760.17', 76017) }, tax: { status: 'ready' } }
+  check('P5: the session holds shipping, offers show, nothing drawn yet (settled ok): no total that includes that shipping', same(totalRows(sess, 'ship', false, 'ok', true).map((r) => r.value), ['$450.00', 'Choose a delivery option', 'Calculated at the next step', 'Not priced yet']))
+  check('P5: a drawn option and an ok page still show the session\'s figures; no shipping on the session shows its own total', same(totalRows(sess, 'ship', true, 'ok', true).map((r) => r.value), ['$450.00', '$310.17', '$0.00', '$760.17']) && totalRows({ ...sess, total: { ...sess.total, shippingRate: m('$0.00', 0), total: m('$450.00', 45000) } }, 'ship', false, 'ok', false)[3].value === '$450.00')
+  const read = (f: string) => readFileSync(join(__dirname, '..', f), 'utf8')
+  const server = read('lib/checkoutServer.ts')
+  check('timeouts: the start call has 20 seconds, the other calls keep 8, and the route may run 30 (source)', /START_TIMEOUT_MS = 20_000/.test(server) && /const TIMEOUT_MS = 8_000/.test(server) && /timeoutMs: START_TIMEOUT_MS/.test(server) && /init\.timeoutMs \?\? TIMEOUT_MS/.test(server) && /export const maxDuration = 30/.test(read('app/api/checkout/route.ts')) && !/timeoutMs/.test(server.slice(server.indexOf('export async function adminShipping'))))
+  check('pageshow: a page restored from the back/forward cache releases the paying lock before it reloads (source)', /payingRef\.current = false\s*setPaying\(false\)\s*window\.location\.reload\(\)/.test(read('components/checkout/CheckoutPage.tsx')))
 }
 
 // copy rule: no em dashes in customer-facing words

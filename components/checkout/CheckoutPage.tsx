@@ -56,7 +56,8 @@ import {
   drawnOptionId,
   pressGate,
   confirmErrorNote,
-  DECLINED_NOTE,
+  STILL_WORKING,
+  STILL_WORKING_MS,
   afterLoadPost,
   autoPickId,
   cardPressMessage,
@@ -120,6 +121,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   const [emailSynced, setEmailSynced] = useState<string | null>(null)
   const [emailRefused, setEmailRefused] = useState(false)
   const [paying, setPaying] = useState(false)
+  const [stillWorking, setStillWorking] = useState(false)
   const [payError, setPayError] = useState<string | null>(null) // a notice: the order changed, the shop could not be reached
   const [cardError, setCardError] = useState<string | null>(null) // what Stripe said about the card
   const [failedKey, setFailedKey] = useState<string | null>(null) // the address whose last pricing failed (after its quiet retries)
@@ -404,7 +406,13 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
 
   // A page restored from the back/forward cache holds Stripe frames that no longer work: start over
   useEffect(() => {
-    const onShow = (event: PageTransitionEvent) => { if (event.persisted) window.location.reload() }
+    const onShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return
+      // A page restored from the back/forward cache comes back mid-payment state (paying, locked): release it before the reload
+      payingRef.current = false
+      setPaying(false)
+      window.location.reload()
+    }
     window.addEventListener('pageshow', onShow)
     return () => window.removeEventListener('pageshow', onShow)
   }, [])
@@ -737,6 +745,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
     payingRef.current = true
     restarts.current = 0
     setPaying(true)
+    const slowTimer = setTimeout(() => setStillWorking(true), STILL_WORKING_MS)
     setPayError(null)
     setCardError(null)
     let leaving = false
@@ -778,14 +787,16 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
       }
       if (result.type === 'error') {
         if (inactiveMessage(result.error.message)) { await recover(); return }
-        // The page says it in its own line, from Stripe's error (never a card field)
-        setCardError(confirmErrorNote(result.error as never))
+        // Stripe's own message is what the customer reads; ours only when it carries none
+        setCardError(confirmErrorNote(result.error))
         return
       }
       // Paid, or being confirmed: the done page asks admin (the address says nothing). Pay stays off while the page leaves.
       leaving = true
       window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
     } finally {
+      clearTimeout(slowTimer)
+      setStillWorking(false)
       payingRef.current = leaving
       if (!leaving) setPaying(false)
     }
@@ -1069,6 +1080,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
               <p id={reasonId} aria-live="polite" className="mt-3 min-h-[1.5rem] text-center font-neue-haas text-sm text-squarage-black/70">
                 {!view.enabled ? view.reason : ''}
               </p>
+              <p aria-live="polite" className="text-center font-neue-haas text-sm text-squarage-black/60 empty:hidden">{paying && stillWorking ? STILL_WORKING : ''}</p>
               <p role="alert" className="mt-2 text-center font-neue-haas text-base text-squarage-red empty:hidden">{cardError ?? pressMessage ?? payError ?? ''}</p>
             </div>
           )}
