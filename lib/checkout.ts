@@ -29,6 +29,10 @@ export const MAX_CART_LINES = 50
 export const MAX_BODY_BYTES = 8 * 1024
 
 export const STATUS_TOKEN = /^[A-Za-z0-9_-]{32}$/
+/** A custom link's token as labs mints it (and lib/sharedDesignServer.ts reads it). A bearer: checked before admin is called, never logged. */
+export const LINK_TOKEN = /^[A-Za-z0-9_-]{22}$/
+/** A link's option number, as the link page's address carries it (labs numbers from 1 and never renumbers). */
+export const LINK_OPTION_MAX = 99
 export const CHECKOUT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export type Delivery = 'ship' | 'pickup'
@@ -63,7 +67,8 @@ const shipToSchema = z.object({
 export type ShipTo = z.infer<typeof shipToSchema>
 
 const lineSchema = z.object({
-  variantId: z.string().max(255).nullable(),
+  // null for a custom link's line (not a catalog row); the key may be absent
+  variantId: z.string().max(255).nullish().transform((v) => v ?? null),
   title: z.string().max(500),
   variantTitle: z.string().max(500).nullish().transform((v) => v ?? ''),
   quantity: z.number().int().min(1).max(999),
@@ -75,7 +80,8 @@ export type FrozenLine = z.infer<typeof lineSchema> & { lineCents: number }
 const withLineTotal = (l: z.infer<typeof lineSchema>): FrozenLine => ({ ...l, lineCents: l.lineCents ?? l.unitCents * l.quantity })
 
 const changeSchema = z.object({
-  variantId: z.string().max(255).nullable(),
+  // A link's line is no catalog variant: its change names none
+  variantId: z.string().max(255).nullish().transform((v) => v ?? null),
   reason: z.enum(['gone', 'price', 'quantity']),
 })
 export type LineChange = z.infer<typeof changeSchema>
@@ -112,6 +118,8 @@ export type StartResult =
   | { kind: 'closed'; statusToken: string | null }
   | { kind: 'empty' }
   | { kind: 'invalid' }
+  /** A link's 404: unknown, revoked or unpayable link, or an option that does not exist. One answer for all. */
+  | { kind: 'not_found' }
   | { kind: 'retry' }
 
 const problemOf = (json: unknown): string | null => {
@@ -136,6 +144,8 @@ export function parseStartAnswer(status: number, json: unknown): StartResult {
   }
   if (status === 422 && problem === 'empty') return { kind: 'empty' }
   if (status === 422 && problem === 'invalid') return { kind: 'invalid' }
+  // Only admin's own JSON 404 says "not available" (a page-not-found from the server is no answer at all)
+  if (status === 404 && problem === 'not_found') return { kind: 'not_found' }
   return { kind: 'retry' }
 }
 
@@ -231,6 +241,7 @@ export function startWire(result: StartResult): { status: number; body: unknown 
     case 'closed': return { status: 409, body: { problem: 'closed', ...(result.statusToken ? { statusToken: result.statusToken } : {}) } }
     case 'empty': return { status: 422, body: { problem: 'empty' } }
     case 'invalid': return { status: 422, body: { problem: 'invalid' } }
+    case 'not_found': return { status: 404, body: { problem: 'not_found' } }
     default: return { status: 503, body: { problem: 'retry' } }
   }
 }
@@ -270,23 +281,35 @@ const cartSource = z.object({
   })).max(MAX_CART_LINES),
 })
 
+const linkSource = z.object({
+  token: z.string().regex(LINK_TOKEN),
+  option: z.number().int().min(1).max(LINK_OPTION_MAX),
+}).strict()
+
 export const startRequestSchema = z.object({
   checkoutId: z.string().max(255).nullish(),
   delivery: z.enum(['ship', 'pickup']),
   contact: contactSchema.nullish(),
-  // The cart's lines today. A custom link's checkout (`{ link: token, option }`) slots in beside them later.
+  // A cart's lines, or a custom link's `{ token, option }`: exactly one of the two
   lines: cartSource.shape.lines.optional(),
-})
+  link: linkSource.optional(),
+}).refine((r) => (r.lines === undefined) !== (r.link === undefined))
 
-/** What admin's start call takes for a request the browser made: the `source` is built here, so a new kind adds one branch. */
+/**
+ * What admin's start call takes for a request the browser made: the `source` is built here. A link
+ * always ships (the site does not know a link's shape: admin decides it from the link and says it
+ * in `shipping.mode`). Null when the request is neither a cart nor a link.
+ */
 export function adminStartBody(request: z.infer<typeof startRequestSchema>): Record<string, unknown> | null {
-  if (!request.lines) return null // no other kind of source yet
-  return {
-    ...(request.checkoutId ? { checkoutId: request.checkoutId } : {}),
-    source: { kind: 'cart', lines: request.lines },
-    delivery: request.delivery,
-    ...(request.contact ? { contact: request.contact } : {}),
+  const id = request.checkoutId ? { checkoutId: request.checkoutId } : {}
+  const contact = request.contact ? { contact: request.contact } : {}
+  if (request.link && !request.lines) {
+    return { ...id, source: { kind: 'link', token: request.link.token, option: request.link.option }, delivery: 'ship', ...contact }
   }
+  if (request.lines && !request.link) {
+    return { ...id, source: { kind: 'cart', lines: request.lines }, delivery: request.delivery, ...contact }
+  }
+  return null
 }
 
 export const shippingRequestSchema = z.object({

@@ -14,12 +14,15 @@ import {
   type StatusResult,
 } from '@/lib/checkout'
 
-export type StartRequest = {
+type StartCommon = {
   checkoutId?: string | null
   delivery: 'ship' | 'pickup'
-  lines: { variantId: string; quantity: number; unitCents?: number }[]
   contact?: { name?: string; email?: string; phone?: string }
 }
+/** A cart's start (its lines) or a custom link's (its token and option number): exactly one. */
+export type StartRequest =
+  | (StartCommon & { lines: { variantId: string; quantity: number; unitCents?: number }[]; link?: undefined })
+  | (StartCommon & { link: { token: string; option: number }; lines?: undefined })
 
 async function send(url: string, init: RequestInit): Promise<{ status: number; json: unknown } | null> {
   try {

@@ -15,6 +15,7 @@ import {
   startWire,
   statusWire,
   STATUS_TOKEN,
+  LINK_TOKEN,
 } from '../lib/checkout'
 import { isSameOrigin, readJsonBody } from '../lib/requestGuards'
 import { catalogSource } from '../lib/catalog'
@@ -151,7 +152,7 @@ check('start: never throws', (() => { try { parseStartAnswer(200, { lines: 7 });
   check('request: a cart start', ok.success)
   check('request: builds admin\'s source', ok.success && same(adminStartBody(ok.data), { source: { kind: 'cart', lines: [{ variantId: 'v1', quantity: 2, unitCents: 50000 }] }, delivery: 'ship', contact: { email: 'proof@example.test' } }))
   check('request: an existing checkout id travels', (() => { const r = startRequestSchema.parse({ checkoutId: ID, delivery: 'pickup', lines: [] }); return (adminStartBody(r) as { checkoutId?: string }).checkoutId === ID })())
-  check('request: no lines and no other source is refused by the route', (() => { const r = startRequestSchema.parse({ delivery: 'ship' }); return adminStartBody(r) === null })())
+  check('request: no lines and no link is refused (by the schema, so no call)', !startRequestSchema.safeParse({ delivery: 'ship' }).success && !startRequestSchema.safeParse({ delivery: 'ship', contact: {} }).success)
   check('request: an unknown query or key is dropped', (() => { const r = startRequestSchema.safeParse({ delivery: 'ship', lines: [], source: { kind: 'link' }, junk: 1 }); return r.success && !('junk' in r.data) && !('source' in r.data) })())
   check('request: quantity 0, 100 and fractions refused', ![0, 100, 1.5].some((quantity) => startRequestSchema.safeParse({ delivery: 'ship', lines: [{ variantId: 'v', quantity }] }).success))
   check('request: more than 50 lines refused', !startRequestSchema.safeParse({ delivery: 'ship', lines: Array.from({ length: 51 }, (_, i) => ({ variantId: `v${i}`, quantity: 1 })) }).success)
@@ -257,6 +258,45 @@ async function bodies() {
   for (const page of ['app/checkout/page.tsx', 'app/checkout/done/page.tsx', 'app/order/[token]/page.tsx']) {
     check(`${page} redirects to /products unless admin`, /catalogSource\(\) !== 'admin'\) redirect\('\/products'\)/.test(read(page)))
   }
+}
+
+
+// a custom link's start (the contract for a link: assumptions listed in the B4b report)
+{
+  const LT = 'AbCdEfGhIjKlMnOpQrStUv' // 22 characters, labs' shape; invented
+  const linkReq = { delivery: 'ship', link: { token: LT, option: 2 }, contact: { email: 'proof@example.test' } }
+  const ok = startRequestSchema.safeParse(linkReq)
+  check('link: a link start parses', ok.success)
+  check('link: admin gets source kind link with the token and the option NUMBER, delivery ship, no lines', ok.success && same(adminStartBody(ok.data), { source: { kind: 'link', token: LT, option: 2 }, delivery: 'ship', contact: { email: 'proof@example.test' } }))
+  check('link: delivery is ship even when the browser says pickup', (() => { const r = startRequestSchema.parse({ ...linkReq, delivery: 'pickup' }); return (adminStartBody(r) as { delivery: string }).delivery === 'ship' })())
+  check('link: an existing checkout id travels', (() => { const r = startRequestSchema.parse({ ...linkReq, checkoutId: ID }); return (adminStartBody(r) as { checkoutId?: string }).checkoutId === ID })())
+  check('link: the cart body is unchanged by the link branch', (() => { const r = startRequestSchema.parse({ delivery: 'pickup', lines: [{ variantId: 'v1', quantity: 1 }] }); return same(adminStartBody(r), { source: { kind: 'cart', lines: [{ variantId: 'v1', quantity: 1 }] }, delivery: 'pickup' }) })())
+  check('link: both lines and a link are refused', !startRequestSchema.safeParse({ ...linkReq, lines: [{ variantId: 'v1', quantity: 1 }] }).success && !startRequestSchema.safeParse({ ...linkReq, lines: [] }).success)
+  check('link: neither is refused', !startRequestSchema.safeParse({ delivery: 'ship' }).success)
+  // a malformed token or option never reaches admin: the schema refuses it, and the route calls adminStart only for a parsed body
+  const bad = ['', 'short', `${LT}x`, LT.slice(1), `${LT.slice(0, 21)}.`, `${LT.slice(0, 21)} `, `${LT.slice(0, 21)}\n`, '../..' + 'a'.repeat(18), 'é'.repeat(22)]
+  for (const token of bad) check(`link: token ${JSON.stringify(token)} is refused with no call`, !startRequestSchema.safeParse({ ...linkReq, link: { token, option: 1 } }).success && !LINK_TOKEN.test(token))
+  for (const option of [0, -1, 1.5, 100, '2', null]) check(`link: option ${JSON.stringify(option)} is refused`, !startRequestSchema.safeParse({ ...linkReq, link: { token: LT, option } }).success)
+  check('link: an unknown key inside the link is refused', !startRequestSchema.safeParse({ ...linkReq, link: { token: LT, option: 1, extra: 1 } }).success)
+  const route = readFileSync(join(__dirname, '..', 'app/api/checkout/route.ts'), 'utf8')
+  check('link: the route calls admin only with a parsed body', /parsed\.success \? adminStartBody\(parsed\.data\) : null[\s\S]*if \(!body\) return answer\(422[\s\S]*adminStart\(body/.test(route))
+  check('link: the route never logs the body or the token', !/console\./.test(route))
+
+  // admin's answers for a link: frozen lines with no variant, the four shapes, the refusals
+  const linkLine = { variantId: null, productId: null, title: 'Warped Shelf', variantTitle: 'Standard, Walnut', collection: 'warped', quantity: 1, unitCents: 240000, fromStock: false, imageSrc: null }
+  const linkStart = { ...start, lines: [linkLine], subtotalCents: 240000, extra: 'dropped' }
+  for (const mode of ['calculated', 'fixed', 'free', 'pickup']) {
+    const r = parseStartAnswer(200, { ...linkStart, delivery: mode === 'pickup' ? 'pickup' : 'ship', shipping: { mode, ...(mode === 'fixed' ? { amountCents: 9500 } : {}) } })
+    check(`link answer: shipping mode ${mode} parses, a line with no variant or product`, r.kind === 'ok' && r.data.shipping.mode === mode && r.data.lines[0].variantId === null && !('productId' in r.data.lines[0]) && r.data.lines[0].lineCents === 240000)
+  }
+  check('link answer: a price change names the line with no variant', (() => { const r = parseStartAnswer(200, { ...linkStart, changes: [{ variantId: null, reason: 'price' }] }); return r.kind === 'ok' && r.data.changes[0].variantId === null && r.data.changes[0].reason === 'price' })())
+  check('link answer: a change with no variantId key is tolerated as null', (() => { const r = parseStartAnswer(200, { ...linkStart, changes: [{ reason: 'price' }] }); return r.kind === 'ok' })())
+  check('link answer: 404 not_found is its own answer', same(parseStartAnswer(404, { problem: 'not_found' }), { kind: 'not_found' }))
+  check('link answer: a 404 that is not admin\'s JSON (a missing route) is retry', parseStartAnswer(404, null).kind === 'retry' && parseStartAnswer(404, { problem: 'other' }).kind === 'retry')
+  check('link answer: 409 closed with and without the token', same(parseStartAnswer(409, { problem: 'closed' }), { kind: 'closed', statusToken: null }) && same(parseStartAnswer(409, { problem: 'closed', statusToken: TOKEN }), { kind: 'closed', statusToken: TOKEN }))
+  check('link answer: 422 and 429 and 503 as for a cart', parseStartAnswer(422, { problem: 'invalid' }).kind === 'invalid' && parseStartAnswer(429, { problem: 'retry' }).kind === 'retry' && parseStartAnswer(503, { problem: 'retry' }).kind === 'retry')
+  check('link answer: not_found goes to the browser as one 404 body', same(startWire({ kind: 'not_found' }), { status: 404, body: { problem: 'not_found' } }))
+  check('link answer: the wire carries no link token', !JSON.stringify([startWire({ kind: 'not_found' }), startWire({ kind: 'closed', statusToken: null })]).includes(LT))
 }
 
 // the pure files stay pure
