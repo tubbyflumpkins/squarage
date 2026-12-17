@@ -1271,6 +1271,27 @@ export function healStep(i: { mismatch: boolean; idle: boolean; tried: number })
   return { do: 'nothing', waitMs: 0, failed }
 }
 
+/**
+ * The failure line with its Try again button has nothing left to say: the card form's total is the page's
+ * again, the cart is the checkout's and nothing is out. (A send whose answer was lost can still have
+ * landed: the page then agrees with the session while the line still stood, beside an enabled Pay.)
+ */
+export function failureOver(i: { failed: boolean; sessionMatches: boolean; order: OrderSettled; idle: boolean }): boolean {
+  return i.failed && i.sessionMatches && i.order === 'ok' && i.idle
+}
+
+/**
+ * The customer comes back to the tab (or the cart changed elsewhere) while the failure line stands: the
+ * order is sent again without a press. `send`: as before, the cart sync's own send (a cart that differs).
+ * `force`: the page's own repair had given up (the cart is the checkout's, so only a forced send goes),
+ * not more often than every HEAL_SLOW_MS.
+ */
+export function retryOnReturn(i: { failed: boolean; gaveUp: boolean; sinceLastMs: number }): 'no' | 'send' | 'force' {
+  if (!i.failed) return 'no'
+  if (!i.gaveUp) return 'send'
+  return i.sinceLastMs >= HEAL_SLOW_MS ? 'force' : 'no'
+}
+
 // --- the cart sync's two decisions (the page only carries them out) ------------------------------------
 
 /**

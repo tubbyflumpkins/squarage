@@ -39,6 +39,8 @@ import {
   createTurns,
   confirmOrAsk,
   choiceNoticeAfterPick,
+  failureOver,
+  retryOnReturn,
   sessionEmailIs,
   emailStep,
   pickMoved,
@@ -195,6 +197,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const turns = useRef<Turns | null>(null)
   const healTried = useRef(0)
   const healGaveUp = useRef(false)
+  const retryAsked = useRef(false) // Try again was pressed: when the page and the session agree again, the order panel's line goes too
+  const returnRetryAt = useRef(0)
   const [healTick, setHealTick] = useState(0)
   const [formInPlace, setFormInPlace] = useState(false) // Stripe's form has put something in its box (its own loader counts)
   const [payError, setPayError] = useState<string | null>(null) // a notice: the order changed, the shop could not be reached
@@ -1266,6 +1270,17 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mismatch, idle, healTick])
 
+  // The failure line goes when nothing is left to repair: the form's total is the page's again, the cart is the
+  // checkout's, nothing is out (a send whose answer was lost had landed). After a Try again press the panel's line too.
+  const failureDone = failureOver({ failed: syncFailed, sessionMatches: matches, order: orderState, idle: !busy && !paying })
+  useEffect(() => {
+    if (!failureDone) return
+    healGaveUp.current = false
+    markSyncFailed(false)
+    if (retryAsked.current) { retryAsked.current = false; setEditFailed(false) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [failureDone])
+
   // The page's own controls: the cart is changed at once (the drawer and the cart icon follow, it is one cart),
   // the order panel shows the new count, and the checkout is updated by the same path as any other cart change.
   const editCart = (change: () => void) => {
@@ -1300,7 +1315,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // Another tab or a return to this one: as above, and a failed update is tried again (as before)
     const onChange = () => {
       noteCart()
-      if (syncFailedRef.current) void syncCartRef.current()
+      // A failed update is tried again (as before); forced when the page's own repair had given up (`retryOnReturn`)
+      const todo = retryOnReturn({ failed: syncFailedRef.current, gaveUp: healGaveUp.current, sinceLastMs: Date.now() - returnRetryAt.current })
+      if (todo === 'force') returnRetryAt.current = Date.now()
+      if (todo !== 'no') void syncCartRef.current(todo === 'force')
     }
     const onStorage = (event: StorageEvent) => { if (event.key === CART_STORAGE_KEY || event.key === null) onChange() }
     window.addEventListener('storage', onStorage)
@@ -1406,7 +1424,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
           {syncFailed && (
             <div role="alert" className="mb-6 rounded-xl bg-squarage-yellow/20 px-4 py-3 font-neue-haas text-base text-squarage-black">
               <p>We could not update your order. Try again.</p>
-              <button type="button" onClick={() => { syncRetries.current = 0; syncRetryAt.current = 0; lastSyncSig.current = ''; healTried.current = 1; healGaveUp.current = false; markSyncFailed(false); void syncCart(true) }} className={`mt-2 rounded-full border border-gray-300 bg-white px-5 py-2 font-neue-haas text-base font-medium text-squarage-black hover:border-gray-400 ${focusRing}`}>Try again</button>
+              <button type="button" onClick={() => { syncRetries.current = 0; syncRetryAt.current = 0; lastSyncSig.current = ''; healTried.current = 1; healGaveUp.current = false; retryAsked.current = true; markSyncFailed(false); void syncCart(true) }} className={`mt-2 rounded-full border border-gray-300 bg-white px-5 py-2 font-neue-haas text-base font-medium text-squarage-black hover:border-gray-400 ${focusRing}`}>Try again</button>
             </div>
           )}
           {back && <div className="-mt-3 mb-6">{back}</div>}
