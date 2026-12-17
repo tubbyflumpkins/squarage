@@ -38,6 +38,7 @@ import {
   sessionUpdate,
   createTurns,
   confirmOrAsk,
+  choiceNoticeAfterPick,
   TURN_LIMIT_MS,
   type Turn,
   type Turns,
@@ -169,8 +170,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   // the cart sync, the address post and the first look of a press read the count (one update at a time)
   const sessionOut = useRef(0)
   const turn = useRef<Promise<unknown>>(Promise.resolve())
-  const pickRef = useRef<(id: string) => Promise<void>>(async () => {})
-  const keepChoiceRef = useRef<(before: { kind: string; label: string } | null, offers: Offer[], selectedId: string | null) => Promise<void>>(async () => {})
+  const pickRef = useRef<(id: string) => Promise<boolean>>(async () => false)
+  const keepChoiceRef = useRef<(before: { kind: string; label: string } | null, offers: Offer[], selectedId: string | null, idsBefore?: readonly string[]) => Promise<void>>(async () => {})
   const afterTurns = useRef<() => void>(() => {})
   // The form could not be made to read the session again after a call that ran outside its wrapper
   const [unread, setUnread] = useState(false)
@@ -824,21 +825,24 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   }
 
   // --- the delivery choice ---
-  const pick = async (id: string): Promise<void> => {
+  /** Selects a delivery offer on the session. True when it took. */
+  const pick = async (id: string): Promise<boolean> => {
     const actions = actionsRef.current
-    if (!actions) return
+    if (!actions) return false
     setPickError(null)
     const result = await inTurn(() => actions.updateShippingOption(id), () => null)
-    if (!result) { setPickError('We could not set that option. Choose again.'); return }
-    if (result.type === 'error') setPickError('That option is no longer offered. Choose again.')
-    else dispatch({ type: 'picked', id })
+    if (!result) { setPickError('We could not set that option. Choose again.'); return false }
+    if (result.type === 'error') { setPickError('That option is no longer offered. Choose again.'); return false }
+    dispatch({ type: 'picked', id })
+    return true
   }
   pickRef.current = pick
   /** After an edit of the order priced the delivery again: keep the customer's choice where it is still offered, and say what happened. */
-  const keepChoice = async (before: { kind: string; label: string } | null, offers: Offer[], selectedId: string | null) => {
-    const keep = choiceAfterEdit({ link: linkRef.current !== null, before, offers, selectedId })
-    if (keep.pickId) await pickRef.current(keep.pickId)
-    setChoiceNotice(keep.notice)
+  const keepChoice = async (before: { kind: string; label: string } | null, offers: Offer[], selectedId: string | null, idsBefore: readonly string[] = []) => {
+    const keep = choiceAfterEdit({ link: linkRef.current !== null, before, offers, selectedId, idsBefore })
+    const took = keep.pickId ? await pickRef.current(keep.pickId) : true
+    // Said only when something was priced; "check your choice" when the kept offer could not be selected again
+    setChoiceNotice(choiceNoticeAfterPick(keep, took))
   }
   keepChoiceRef.current = keepChoice
 
@@ -1138,7 +1142,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         ratesWatch.current = editMayLoseRates({ link: asLink, delivery: d.delivery, shippingBefore: current.shipping, offersInAnswer: d.options.length })
         if (d.options.length > 0) setNoRatesByEdit(false)
         // The customer's delivery choice: kept now when the new offers came with the answer, or when they come (the address post)
-        if (d.delivery === 'ship' && d.options.length > 0) await keepChoice(choiceBefore, d.options, d.selectedId)
+        if (d.delivery === 'ship' && d.options.length > 0) await keepChoice(choiceBefore, d.options, d.selectedId, current.offers.map((o) => o.id))
         else choiceWanted.current = d.delivery === 'ship' ? choiceBefore : null
       }
       pressedAt.current = null

@@ -757,6 +757,11 @@ export function payGate(captured: Captured, result: StartResult, after: ChargeFa
   return { do: 'confirm' }
 }
 
+/** What the page says once the kept choice was selected again, or could not be (Stripe refused it: the first offer stays). */
+export function choiceNoticeAfterPick(keep: { pickId: string | null; notice: string | null }, took: boolean): string | null {
+  return keep.pickId !== null && !took ? DELIVERY_REPRICED : keep.notice
+}
+
 /**
  * `confirm` threw. By Stripe's contract that is our mistake (no email, no address) and nothing was
  * charged; a throw from inside a bank's own step would be the exception. So admin is asked before
@@ -950,8 +955,11 @@ export function choiceAfterEdit(i: {
   before: { kind: string; label: string } | null
   offers: readonly { id: string; kind: string; label: string }[]
   selectedId: string | null
+  /** The ids of the offers the page showed before. The same ids back: nothing was priced, nothing is said. */
+  idsBefore?: readonly string[]
 }): { pickId: string | null; notice: string | null } {
   if (i.link || !i.before || i.offers.length === 0) return { pickId: null, notice: null }
+  if (i.idsBefore && i.idsBefore.length === i.offers.length && i.offers.every((o) => i.idsBefore!.includes(o.id))) return { pickId: null, notice: null }
   const before = i.before
   const selected = i.selectedId && i.offers.some((o) => o.id === i.selectedId) ? i.selectedId : i.offers[0].id
   const same = i.offers.filter((o) => o.kind === before.kind && o.label === before.label)
