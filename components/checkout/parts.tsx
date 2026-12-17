@@ -18,9 +18,7 @@ export function OrderSummary({ lines, notices }: { lines: FrozenLine[]; notices:
         {lines.map((line, i) => (
           <li key={`${line.variantId ?? 'x'}-${i}`} className="flex gap-4 py-4 first:pt-0">
             <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-gray-100">
-              {line.imageSrc ? (
-                <FastProductImage src={line.imageSrc} alt="" width={64} height={64} className="h-16 w-16 object-cover" />
-              ) : null}
+              <LineImage line={line} />
             </div>
             <div className="min-w-0 flex-1">
               <p className="font-neue-haas text-base font-medium text-squarage-black">{line.title}</p>
@@ -73,4 +71,17 @@ export function DeliveryChoice({ offers, chosenId, onPick, error }: { offers: Of
       <p aria-live="polite" className="font-neue-haas text-sm text-squarage-red empty:hidden">{error ?? ''}</p>
     </div>
   )
+}
+
+/**
+ * A line's picture. A catalog line's goes through FastProductImage as ever; a link's line (no variant, no
+ * product page) may carry a picture from anywhere admin or labs keeps it, which next/image would refuse,
+ * so it is a plain img (https or a path of this site only).
+ */
+export function LineImage({ line }: { line: Pick<FrozenLine, 'variantId' | 'imageSrc'> }) {
+  if (!line.imageSrc) return null
+  if (line.variantId) return <FastProductImage src={line.imageSrc} alt="" width={64} height={64} className="h-16 w-16 object-cover" />
+  if (!/^(https:\/\/|\/(?!\/))/i.test(line.imageSrc)) return null
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={line.imageSrc} alt="" width={64} height={64} loading="lazy" decoding="async" referrerPolicy="no-referrer" className="h-16 w-16 object-cover" />
 }

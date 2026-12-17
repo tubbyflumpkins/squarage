@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useCart } from '@/context/CartContext'
 import { STATUS_TOKEN, type Order } from '@/lib/checkout'
-import { CHECKOUT_NOTICE_KEY, CHECKOUT_STORAGE_KEY, INITIATED_KEY, doneView, pollDelayMs, type DoneView } from '@/lib/checkoutPage'
+import { CHECKOUT_NOTICE_KEY, CHECKOUT_STORAGE_KEY, INITIATED_KEY, LINK_INITIATED_KEY, LINK_PAYING_KEY, LINK_STORAGE_KEY, doneView, isLinkPaying, pollDelayMs, type DoneView } from '@/lib/checkoutPage'
 import { getStatus } from '@/lib/checkoutClient'
 import { reportPurchase } from '@/lib/purchaseClient'
 import OrderView from './OrderView'
@@ -23,6 +23,8 @@ export default function DonePage() {
   const [token, setToken] = useState<string | null | undefined>(undefined)
   const [seen, setSeen] = useState<Seen | null>(null)
   const [view, setView] = useState<DoneView>({ kind: 'confirming' })
+  // This browser started the order as a custom link's checkout (not a cart's)
+  const [fromLink, setFromLink] = useState(false)
   const cleared = useRef(false)
 
   useEffect(() => {
@@ -37,6 +39,10 @@ export default function DonePage() {
     const started = Date.now()
     let attempt = 0
 
+    let linkOrder = false
+    try { linkOrder = isLinkPaying(window.localStorage.getItem(LINK_PAYING_KEY), token) } catch { /* storage blocked: treated as a cart's, as ever */ }
+    setFromLink(linkOrder)
+
     const ask = async () => {
       const answer = await getStatus(token)
       if (stopped) return
@@ -47,14 +53,21 @@ export default function DonePage() {
       if (next.kind === 'paid') {
         if (!cleared.current) {
           cleared.current = true
-          clearCart() // only now, never on arrival
-          try { window.localStorage.removeItem(CHECKOUT_STORAGE_KEY); window.sessionStorage.removeItem(INITIATED_KEY) } catch { /* nothing to clear */ }
+          // Only now, never on arrival. A link's order leaves the cart and the cart's checkout alone: only the link's own record goes.
+          if (linkOrder) {
+            try { window.localStorage.removeItem(LINK_STORAGE_KEY); window.sessionStorage.removeItem(LINK_INITIATED_KEY) } catch { /* nothing to clear */ }
+          } else {
+            clearCart()
+            try { window.localStorage.removeItem(CHECKOUT_STORAGE_KEY); window.sessionStorage.removeItem(INITIATED_KEY) } catch { /* nothing to clear */ }
+          }
           // One purchase event per order (Meta through the server, then Google Analytics), never on the order page
           if (answer.kind === 'order' && ['paid', 'shipped', 'delivered'].includes(answer.order.state)) void reportPurchase(token, answer.order)
         }
         return
       }
       if (next.kind === 'open') {
+        // A link's address is not stored (it holds the token), so a link's customer opens the link again: the page says so
+        if (linkOrder) return
         try { window.sessionStorage.setItem(CHECKOUT_NOTICE_KEY, 'open') } catch { /* the notice is a courtesy */ }
         window.location.replace('/checkout')
         return
@@ -72,13 +85,13 @@ export default function DonePage() {
     <main className="min-h-[100dvh] bg-cream pt-[60px] md:pt-[90px] lg:pt-[98px]">
       <div className="mx-auto max-w-xl px-4 py-8 md:px-8 md:py-12">
         <h1 className="mb-8 font-neue-haas text-3xl font-bold text-squarage-black md:text-4xl">Thank you</h1>
-        <Body token={token} view={view} order={seen?.order} />
+        <Body token={token} view={view} order={seen?.order} fromLink={fromLink} />
       </div>
     </main>
   )
 }
 
-function Body({ token, view, order }: { token: string | null | undefined; view: DoneView; order?: Order }) {
+function Body({ token, view, order, fromLink }: { token: string | null | undefined; view: DoneView; order?: Order; fromLink: boolean }) {
   if (token === undefined) return <p aria-live="polite" className="font-neue-haas text-lg text-squarage-black/70">Loading...</p>
   if (token === null || view.kind === 'missing') {
     return (
@@ -89,6 +102,13 @@ function Body({ token, view, order }: { token: string | null | undefined; view: 
   }
   if (view.kind === 'paid' && order) {
     return <OrderView order={order} orderHref={`/order/${token}`} heading={`Thank you. Your order #${order.number} is confirmed.`} />
+  }
+  if (fromLink && (view.kind === 'open' || view.kind === 'expired')) {
+    return (
+      <p className="font-neue-haas text-lg text-squarage-black">
+        {view.kind === 'open' ? 'That payment did not finish.' : 'This checkout expired.'} Open your link again to pay.
+      </p>
+    )
   }
   if (view.kind === 'expired') {
     return (

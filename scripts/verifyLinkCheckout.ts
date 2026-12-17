@@ -1,0 +1,178 @@
+// Checks for a custom link's checkout on /checkout?link=<token>&option=<n>: what the page reads
+// from the address, what it stores (never the token), resume and start-anew, what each answer does
+// to the page (each shipping mode, the price notice, the refusals), that a link never reads or
+// clears the cart, the analytics address of every link page view, and that the switch unset
+// changes nothing.
+//
+// Usage: npx tsx scripts/verifyLinkCheckout.ts
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { parseStartAnswer, type StartResult } from '../lib/checkout'
+import {
+  LINK_NOT_AVAILABLE,
+  LINK_PAID,
+  LINK_PRICE_NOTICE,
+  LINK_CHANGED_NOTICE,
+  PICKUP_WORDS,
+  addLinkPaying,
+  designHref,
+  initialState,
+  isLinkPaying,
+  linkNotices,
+  linkStamp,
+  pageReducer,
+  parseStoredLinkCheckout,
+  parseStoredCheckout,
+  payGate,
+  readLinkParams,
+  sameOrder,
+  serializeStoredCheckout,
+  serializeStoredLinkCheckout,
+  shortStamp,
+  LINK_STORAGE_KEY,
+  CHECKOUT_STORAGE_KEY,
+  type PageState,
+} from '../lib/checkoutPage'
+import { addressHoldsToken, gaPageParams, recordingBlocked, safeAnalyticsAddress, safeReferrer, tokenPageReferrer } from '../lib/analyticsAddress'
+
+let checks = 0
+let failures = 0
+function check(name: string, ok: boolean, detail?: string) {
+  checks++
+  if (!ok) {
+    failures++
+    console.log(`  FAIL ${name}${detail ? `: ${detail}` : ''}`)
+  }
+}
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+const read = (file: string) => readFileSync(join(__dirname, '..', file), 'utf8')
+
+const LT = 'AbCdEfGhIjKlMnOpQrStUv' // an invented link token of labs' shape (22 characters)
+const ST = 'abcdefghijklmnopqrstuvwxyz012345' // an invented status token (32)
+const ID = '123e4567-e89b-42d3-a456-426614174000'
+
+const startJson = (extra: Record<string, unknown> = {}) => ({
+  checkoutId: ID, statusToken: ST, clientSecret: 'cs_test_FAKE_secret_FAKE', publishableKey: 'pk_test_FAKE',
+  expiresAt: '2026-12-16T18:00:00.000Z', delivery: 'ship',
+  lines: [{ variantId: null, productId: null, title: 'Warped Shelf', variantTitle: 'Standard, Walnut', collection: 'warped', quantity: 1, unitCents: 240000, fromStock: false, imageSrc: null }],
+  subtotalCents: 240000, changes: [], shipping: { mode: 'calculated' }, shipTo: null, options: [], selectedId: null,
+  ...extra,
+})
+const answer = (extra: Record<string, unknown> = {}) => parseStartAnswer(200, startJson(extra))
+const ok = (r: StartResult) => { if (r.kind !== 'ok') throw new Error('not ok'); return r }
+const run = (state: PageState, result: StartResult, link = true) => pageReducer(state, { type: 'start', result, titleOf: () => null, link })
+
+async function main() {
+  // --- the address ---
+  check('params: no link is the cart', same(readLinkParams(''), { kind: 'none' }) && same(readLinkParams('?foo=1'), { kind: 'none' }))
+  check('params: a link and its option number', same(readLinkParams(`?link=${LT}&option=2`), { kind: 'link', link: { token: LT, option: 2 } }))
+  check('params: the order of the two does not matter, extra keys are ignored', same(readLinkParams(`?option=12&utm=x&link=${LT}`), { kind: 'link', link: { token: LT, option: 12 } }))
+  for (const search of [`?link=${LT}`, `?link=${LT}&option=`, `?link=${LT}&option=0`, `?link=${LT}&option=100`, `?link=${LT}&option=1.5`, `?link=${LT}&option=-1`, `?link=${LT}&option=x`, `?link=${LT}&option=%202`, '?link=&option=1', '?link=short&option=1', `?link=${LT}x&option=1`, `?link=${LT.slice(1)}&option=1`, `?link=${LT.slice(0, 21)}.&option=1`, `?link=${LT.slice(0, 21)}%20&option=1`, '?link&option=1']) {
+    check(`params: ${search.replace(LT, '<token>')} is a bad link (no call)`, same(readLinkParams(search), { kind: 'bad' }))
+  }
+  check('params: "Back to your design" is the link page on the same option', designHref({ token: LT, option: 3 }) === `/custom/${LT}?option=3`)
+
+  // --- what is stored: never the token ---
+  const a = await linkStamp({ token: LT, option: 1 })
+  const a2 = await linkStamp({ token: LT, option: 1 })
+  const b = await linkStamp({ token: LT, option: 2 })
+  const c = await linkStamp({ token: LT.replace('A', 'B'), option: 1 })
+  check('stamp: 16 hex digits, steady, and not the token', a !== null && /^[0-9a-f]{16}$/.test(a) && a === a2 && !a.includes(LT))
+  check('stamp: another option or another link is another stamp', a !== b && a !== c && b !== c)
+  const now = 1_800_000_000_000
+  const record = { checkoutId: ID, email: 'proof@example.test', expiresAt: now + 60_000 }
+  const raw = serializeStoredLinkCheckout(record, a as string)
+  check('stored: four keys, and nothing of the token', same(Object.keys(JSON.parse(raw)).sort(), ['checkoutId', 'email', 'expiresAt', 'link']) && !raw.includes(LT) && !raw.includes(LT.toLowerCase()))
+  check('stored: the same link and option resumes', same(parseStoredLinkCheckout(raw, now, a as string), record))
+  check('stored: another option of the same link starts anew', same(parseStoredLinkCheckout(raw, now, b as string), { checkoutId: null, email: '', expiresAt: null }))
+  check('stored: another link starts anew', same(parseStoredLinkCheckout(raw, now, c as string), { checkoutId: null, email: '', expiresAt: null }))
+  check('stored: past its expiry is nothing', same(parseStoredLinkCheckout(raw, now + 120_000, a as string), { checkoutId: null, email: '', expiresAt: null }))
+  check('stored: a cart\'s record is not a link\'s, and a link\'s record read as a cart\'s keeps no stamp', same(parseStoredLinkCheckout(serializeStoredCheckout(record), now, a as string), { checkoutId: null, email: '', expiresAt: null }) && !('link' in parseStoredCheckout(raw, now)))
+  check('stored: unreadable is nothing, never a throw', same(parseStoredLinkCheckout('{nope', now, a as string), { checkoutId: null, email: '', expiresAt: null }) && same(parseStoredLinkCheckout(null, now, a as string), { checkoutId: null, email: '', expiresAt: null }) && same(parseStoredLinkCheckout('null', now, a as string), { checkoutId: null, email: '', expiresAt: null }))
+  check('stored: the link has its own key, apart from the cart\'s', LINK_STORAGE_KEY !== CHECKOUT_STORAGE_KEY)
+  const mark = addLinkPaying(null, ST)
+  check('paying mark: a stamp of the status token, not the token', isLinkPaying(mark, ST) && !mark.includes(ST) && !isLinkPaying(mark, 'b'.repeat(32)) && !isLinkPaying(null, ST) && !isLinkPaying('{x', ST))
+  check('paying mark: keeps the last five', (() => { let m: string | null = null; for (let i = 0; i < 7; i++) m = addLinkPaying(m, String(i).repeat(32)); return JSON.parse(m as string).length === 5 && isLinkPaying(m, '6'.repeat(32)) && !isLinkPaying(m, '0'.repeat(32)) })())
+  check('paying mark: adding twice does not repeat', JSON.parse(addLinkPaying(mark, ST)).length === 1 && shortStamp(ST).length > 0)
+
+  // --- the state for each shipping mode ---
+  const fresh = initialState('ship', true)
+  const calc = run(fresh, answer())
+  check('state: calculated, an address step and no pickup', calc.phase === 'ready' && calc.delivery === 'ship' && calc.link)
+  const fixed = run(fresh, answer({ shipping: { mode: 'fixed', amountCents: 9500 } }))
+  check('state: fixed ships (address, then one offer)', fixed.phase === 'ready' && fixed.delivery === 'ship')
+  const free = run(fresh, answer({ shipping: { mode: 'free' } }))
+  check('state: free ships (address, then one offer)', free.phase === 'ready' && free.delivery === 'ship')
+  const invoice = run(fresh, answer({ delivery: 'ship', shipping: { mode: 'pickup' } }))
+  check('state: pickup mode has no address and no offers, whatever delivery says', invoice.phase === 'ready' && invoice.delivery === 'pickup' && invoice.offers.length === 0)
+  check('state: pickup delivery with pickup mode', run(fresh, answer({ delivery: 'pickup', shipping: { mode: 'pickup' } })).delivery === 'pickup')
+  check('state: a cart in pickup mode still follows its delivery (the cart\'s page is as it was)', pageReducer(initialState('ship'), { type: 'start', result: answer({ delivery: 'ship', shipping: { mode: 'pickup' } }), titleOf: () => null }).delivery === 'ship')
+  check('state: the frozen line stays as admin said, no variant', calc.start?.lines[0].variantId === null && calc.start?.lines[0].title === 'Warped Shelf')
+  check('state: a reload brings the offers back', run(fresh, answer({ shipTo: { name: 'N', address: { line1: 'a', city: 'b', state: 'TX', postal_code: '78701' } }, options: [{ id: 'r1', kind: 'fixed', label: 'Shipping', amountCents: 9500 }], selectedId: 'r1' })).shipping === 'offers')
+
+  // --- the notice, the refusals ---
+  check('notice: the price moved is one calm notice, in the brief\'s words', same(run(fresh, answer({ changes: [{ variantId: null, reason: 'price' }] })).notices, ['The price of this design changed. Please check the total before you pay.']) && LINK_PRICE_NOTICE === 'The price of this design changed. Please check the total before you pay.')
+  check('notice: two price changes are still one notice, and no change is none', linkNotices([{ variantId: null, reason: 'price' }, { variantId: null, reason: 'price' }]).length === 1 && linkNotices([]).length === 0)
+  check('notice: any other change is the generic one, with no item name', same(linkNotices([{ variantId: null, reason: 'gone' }]), [LINK_CHANGED_NOTICE]))
+  check('notice: no change leaves the notice that was shown', run(run(fresh, answer({ changes: [{ variantId: null, reason: 'price' }] })), answer()).notices.length === 1)
+  const nf = run(fresh, parseStartAnswer(404, { problem: 'not_found' }))
+  check('404: the page is "not available", no Stripe object', nf.phase === 'notfound' && nf.clientSecret === null && nf.start === null)
+  check('404 wording: "This link is not available. Contact us." with the contact link in a new tab', LINK_NOT_AVAILABLE === 'This link is not available.' && /\{LINK_NOT_AVAILABLE\}[\s\S]{0,200}href="\/contact" target="_blank" rel="noopener"[\s\S]{0,120}Contact us/.test(read('components/checkout/CheckoutPage.tsx')))
+  check('404: mid-page (revoked while paying) ends the page too', run(calc, parseStartAnswer(404, { problem: 'not_found' })).phase === 'notfound')
+  check('404: Pay\'s start answering not_found stops, says so, and applies it', (() => { const g = payGate({ order: { lines: calc.start!.lines, subtotalCents: 240000 }, secret: 'cs_test_FAKE_secret_FAKE', preTaxCents: 1, optionId: null }, { kind: 'not_found' }, { preTaxCents: 1, optionId: null }); return g.do === 'stop' && g.apply && g.message === LINK_NOT_AVAILABLE })())
+  const paid = run(fresh, parseStartAnswer(409, { problem: 'closed' }))
+  check('409 without a token: "This link has been paid."', paid.phase === 'closed' && paid.closedToken === null && LINK_PAID === 'This link has been paid.' && /ps\.link \? LINK_PAID/.test(read('components/checkout/CheckoutPage.tsx')))
+  check('409 with a token goes to the order, as the cart\'s does', run(fresh, parseStartAnswer(409, { problem: 'closed', statusToken: ST })).closedToken === ST && /result\.kind === 'closed' && result\.statusToken\)[\s\S]{0,200}checkout\/done\?t=/.test(read('components/checkout/CheckoutPage.tsx')))
+  check('retry on a first load is unavailable, as a cart\'s', run(fresh, parseStartAnswer(503, { problem: 'retry' })).phase === 'unavailable')
+  check('a link with nothing to pay (422 empty) is not available, never "your cart is empty"', run(fresh, parseStartAnswer(422, { problem: 'empty' })).phase === 'notfound')
+  check('a cart with nothing is still empty', pageReducer(initialState('ship'), { type: 'start', result: parseStartAnswer(422, { problem: 'empty' }), titleOf: () => null }).phase === 'empty')
+
+  // --- Pay's gate on a link's lines (no variant): the title tells lines apart ---
+  const one = { lines: [{ variantId: null, quantity: 1, unitCents: 240000, title: 'Warped Shelf' }], subtotalCents: 240000 }
+  check('sameOrder: a link\'s line is the same line, and another title or price is not', sameOrder(one, one) && !sameOrder(one, { ...one, lines: [{ ...one.lines[0], title: 'Warped Console' }] }) && !sameOrder(one, { ...one, lines: [{ ...one.lines[0], unitCents: 250000 }], subtotalCents: 250000 }))
+
+  // --- the cart is never read, shown or cleared by a link ---
+  const page = read('components/checkout/CheckoutPage.tsx')
+  const firstLoad = page.slice(page.indexOf('// First load'), page.indexOf('// A page restored from the back/forward cache'))
+  check('cart: the first load returns from the link branch before it reads the cart', firstLoad.indexOf("params.kind === 'link'") !== -1 && firstLoad.indexOf('storedLines()') > firstLoad.indexOf("params.kind === 'link'") && /return\s*\n\s*\}\s*\n\s*let raw: string \| null = null/.test(firstLoad))
+  check('cart: a link\'s start request is built before the cart or the catalog is read', page.indexOf('if (asLink) {', page.indexOf('const buildStart')) < page.indexOf('const stored = storedLines()', page.indexOf('const buildStart')) && /link: \{ token: asLink\.link\.token, option: asLink\.link\.option \}/.test(page) && !/asLink[^}]*catalogApi/.test(page.slice(page.indexOf('const buildStart'), page.indexOf('const titlesBefore'))))
+  check('cart: the cart follows admin\'s lines only when this is not a link', /if \(!asLink\) \{\s*const stored = storedLines\(\)\s*const next = cartAfterStart/.test(page))
+  check('cart: the sync with the cart stops at once for a link', /const syncCart = useCallback\(async \(\) => \{\s*const current = psRef\.current\s*if \(linkRef\.current\) return/.test(page))
+  check('cart: nothing in the page clears the cart (the done page alone does)', !/clearCart/.test(page))
+  const done = read('components/checkout/DonePage.tsx')
+  check('cart: the done page empties the cart only for a cart\'s order', /if \(linkOrder\) \{[\s\S]{0,200}LINK_STORAGE_KEY[\s\S]{0,120}\} else \{\s*clearCart\(\)[\s\S]{0,200}CHECKOUT_STORAGE_KEY/.test(done) && (done.match(/clearCart\(\)/g) ?? []).length === 1 && !/if \(linkOrder\) \{[\s\S]{0,260}clearCart[\s\S]*?\} else/.test(done))
+  check('cart: a link\'s order clears only the link\'s own record and mark', /if \(linkOrder\) \{[\s\S]{0,120}removeItem\(LINK_STORAGE_KEY\)[\s\S]{0,80}removeItem\(LINK_INITIATED_KEY\)/.test(done) && !/if \(linkOrder\) \{[\s\S]*?\} else \{/.exec(done)?.[0].includes('removeItem(CHECKOUT_STORAGE_KEY)'))
+  check('cart: the link\'s forget touches only the link\'s keys, the cart\'s forget only the cart\'s', /if \(linkRef\.current\) \{\s*window\.sessionStorage\.removeItem\(LINK_INITIATED_KEY\)\s*window\.localStorage\.removeItem\(LINK_STORAGE_KEY\)\s*\} else \{\s*window\.sessionStorage\.removeItem\(INITIATED_KEY\)\s*window\.localStorage\.removeItem\(CHECKOUT_STORAGE_KEY\)/.test(page))
+  check('cart: a link\'s persist writes the link\'s key, and only when it has a stamp', /if \(asLink\) \{[\s\S]{0,200}if \(asLink\.stamp\) window\.localStorage\.setItem\(LINK_STORAGE_KEY, serializeStoredLinkCheckout\(record, asLink\.stamp\)\)\s*\} else \{\s*window\.localStorage\.setItem\(CHECKOUT_STORAGE_KEY/.test(page))
+  check('cart: a link\'s page offers no Deliver / Pick up choice', /\{!linkView \? \(\s*<Step title="Delivery" id="step-delivery">\s*<Segmented/.test(page) && PICKUP_WORDS === 'Pick up in Los Angeles.')
+  check('storage: the page never writes the token (or the address with it) anywhere', !/(setItem|localStorage|sessionStorage)[^\n]*(\.token|linkView|designHref)/.test(page) && !/serializeStoredLinkCheckout\([^)]*token/.test(page))
+  check('storage: nothing in the link helpers writes the token', !/token/.test(read('lib/checkoutPage.ts').slice(read('lib/checkoutPage.ts').indexOf('export function serializeStoredLinkCheckout'), read('lib/checkoutPage.ts').indexOf('export function addLinkPaying'))))
+  check('tracking: a link\'s InitiateCheckout carries no product ids and has its own once-mark', /\.\.\.\(asLink \? \{\} : \{\s*content_ids/.test(page) && /const markKey = asLink \? LINK_INITIATED_KEY : INITIATED_KEY/.test(page))
+  check('no console output anywhere in the link\'s paths adds a token', !/console\.(log|error|warn)\([^)]*(token|link)/i.test(page.replace(/'\[checkout\][^']*'/g, '')))
+
+  // --- the analytics address of every link page view ---
+  const views = [`/checkout?link=${LT}&option=1`, `/checkout?link=${LT}&option=12`, `/checkout?option=2&link=${LT}`, `/checkout?link=${LT}`, `/checkout/?link=${LT}&option=2`, `/checkout?link=${LT}&option=2&utm_source=x&fbclid=y`, `/checkout?link=${LT}&option=2#top`, `http://127.0.0.1:3000/checkout?link=${LT}&option=2`, `https://www.squarage.com/checkout?link=${LT}&option=2`]
+  for (const v of views) {
+    const safe = safeAnalyticsAddress(v, true)
+    check(`address: ${v.replace(LT, '<token>')} loses its token`, !safe.includes(LT) && addressHoldsToken(v, true) && recordingBlocked(v, true))
+    check(`address: ${v.replace(LT, '<token>')} as a referrer and as GA's page_location`, !safeReferrer(v, true).includes(LT) && !JSON.stringify(gaPageParams(v, v, true)).includes(LT))
+  }
+  check('address: the scrubbed forms are the placeholders', safeAnalyticsAddress(`/checkout?link=${LT}&option=2`, true) === '/checkout?link=[link]&option=2' && safeAnalyticsAddress(`/checkout?link=${LT}`, true) === '/checkout?link=[link]')
+  check('address: the page after a link checkout (done) and the link\'s own page lose theirs', safeAnalyticsAddress(`/checkout/done?t=${ST}`, true) === '/checkout/done' && safeAnalyticsAddress(`/custom/${LT}?option=2`, true) === '/custom/[link]')
+  check('address: referrer policy is origin on the checkout in admin mode, nothing otherwise', tokenPageReferrer(true) === 'origin' && tokenPageReferrer(false) === undefined)
+  check('meta: the browser pixel is off and the relay scrubbed on a token page (the code that decides is still there)', /if \(addressHoldsToken\(window\.location\.href\)\) return false/.test(read('lib/metaPixel.ts')) && /eventSourceUrl: safeAnalyticsAddress\(window\.location\.href\)/.test(read('lib/metaPixel.ts')) && /event_source_url: safeAnalyticsAddress\(eventSourceUrl\)/.test(read('lib/metaCapi.ts')))
+  check('clarity and exits: blocked pages get no recording and every exit is a full load', /recordingBlocked\(window\.location\.href\)/.test(read('components/ConsentAwareAnalytics.tsx')) && /window\.location\.assign\(href\)/.test(read('components/FullLoadExits.tsx')))
+  check('"Back to your design" is a plain link (a full load), not the router\'s', /<a href=\{designHref\(linkView\)\}/.test(page) && /Back to your design/.test(page))
+
+  // --- the switch unset changes nothing ---
+  for (const v of views) check(`switch unset: ${v.replace(LT, '<token>')} is untouched, nothing blocked`, safeAnalyticsAddress(v, false) === v && !addressHoldsToken(v, false) && !recordingBlocked(v, false) && same(gaPageParams(v, v, false), {}))
+  check('switch unset: /checkout still redirects to /products and the three routes still 404', /catalogSource\(\) !== 'admin'\) redirect\('\/products'\)/.test(read('app/checkout/page.tsx')) && /catalogSource\(\) !== 'admin'\) return \{ response: notFound\(\) \}/.test(read('lib/checkoutGuard.ts')) && /openAndLimited\(request, 'start'/.test(read('app/api/checkout/route.ts')))
+  check('switch unset: the link page\'s buttons still go to Shopify (payAction)', (() => { const src = read('lib/sharedDesign.ts'); return /if \(link\.checkout === 'site'\)[\s\S]{0,300}return option\.checkoutUrl \? \{ kind: 'url', href: option\.checkoutUrl \} : \{ kind: 'none' \}/.test(src) })())
+
+  // --- copy: no em dashes ---
+  for (const file of ['lib/checkoutPage.ts', 'components/checkout/CheckoutPage.tsx', 'components/checkout/DonePage.tsx']) check(`copy: no em dash in ${file}`, !read(file).includes('—'))
+
+  console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
+  process.exit(failures === 0 ? 0 : 1)
+}
+void main()

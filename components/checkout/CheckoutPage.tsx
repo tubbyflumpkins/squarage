@@ -48,6 +48,19 @@ import {
   SHOP_UNREACHABLE,
   pageReducer,
   parseStoredCheckout,
+  parseStoredLinkCheckout,
+  serializeStoredLinkCheckout,
+  readLinkParams,
+  linkStamp,
+  designHref,
+  addLinkPaying,
+  LINK_STORAGE_KEY,
+  LINK_PAYING_KEY,
+  LINK_INITIATED_KEY,
+  LINK_NOT_AVAILABLE,
+  LINK_PAID,
+  PICKUP_WORDS,
+  type LinkRef,
   payView,
   secretChanged,
   serializeStoredCheckout,
@@ -74,6 +87,15 @@ const SHIPPING_RETRY_DELAYS = [3000, 8000]
 
 type Actions = StripeCheckoutLoadActionsSuccess
 
+/** Marks a status token as a link checkout's (by a short stamp), so the done page leaves the cart alone. */
+function rememberLinkPaying(statusToken: string) {
+  try {
+    window.localStorage.setItem(LINK_PAYING_KEY, addLinkPaying(window.localStorage.getItem(LINK_PAYING_KEY), statusToken))
+  } catch {
+    // storage blocked: the done page then treats the order as a cart's, as it always did
+  }
+}
+
 export default function CheckoutPage() {
   const { state: cartState, removeFromCart, updateCartItem } = useCart()
   const [ps, dispatch] = useReducer(pageReducer, undefined, () => initialState('ship'))
@@ -94,6 +116,10 @@ export default function CheckoutPage() {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const [pickError, setPickError] = useState<string | null>(null)
   const [pageNotice, setPageNotice] = useState<string | null>(null)
+  // A custom link's checkout (/checkout?link=...&option=...). The token lives in this component's memory
+  // only: storage holds a hash of it, never the token. null: the cart's checkout, exactly as before.
+  const [linkView, setLinkView] = useState<LinkRef | null>(null)
+  const linkRef = useRef<{ link: LinkRef; stamp: string | null } | null>(null)
 
   // Mirrors for callbacks that run later than the render that made them
   const psRef = useRef(ps)
@@ -130,7 +156,14 @@ export default function CheckoutPage() {
   // --- storage: the checkout id, the email, and when the checkout ends. Nothing else. ---
   const persist = useCallback(() => {
     try {
-      window.localStorage.setItem(CHECKOUT_STORAGE_KEY, serializeStoredCheckout({ checkoutId: checkoutIdRef.current, email: emailRef.current.trim(), expiresAt: expiresAtRef.current }))
+      const record = { checkoutId: checkoutIdRef.current, email: emailRef.current.trim(), expiresAt: expiresAtRef.current }
+      const asLink = linkRef.current
+      if (asLink) {
+        // The link's own record, tied to its link and option by a hash; no hash (an insecure page), no record
+        if (asLink.stamp) window.localStorage.setItem(LINK_STORAGE_KEY, serializeStoredLinkCheckout(record, asLink.stamp))
+      } else {
+        window.localStorage.setItem(CHECKOUT_STORAGE_KEY, serializeStoredCheckout(record))
+      }
     } catch {
       // storage blocked: the checkout still works for this page view
     }
@@ -139,8 +172,13 @@ export default function CheckoutPage() {
     checkoutIdRef.current = null
     expiresAtRef.current = null
     try {
-      window.sessionStorage.removeItem(INITIATED_KEY)
-      window.localStorage.removeItem(CHECKOUT_STORAGE_KEY)
+      if (linkRef.current) {
+        window.sessionStorage.removeItem(LINK_INITIATED_KEY)
+        window.localStorage.removeItem(LINK_STORAGE_KEY)
+      } else {
+        window.sessionStorage.removeItem(INITIATED_KEY)
+        window.localStorage.removeItem(CHECKOUT_STORAGE_KEY)
+      }
     } catch {
       // nothing to forget
     }
@@ -156,6 +194,22 @@ export default function CheckoutPage() {
   }
 
   const buildStart = useCallback(async (deliveryNow: Delivery): Promise<StartRequest> => {
+    const asLink = linkRef.current
+    if (asLink) {
+      // A link: no cart, no catalog. Admin decides the shape from the link, so the site always asks to ship.
+      const f = formRef.current
+      const contactEmail = emailRef.current.trim()
+      return {
+        checkoutId: checkoutIdRef.current,
+        delivery: 'ship',
+        link: { token: asLink.link.token, option: asLink.link.option },
+        contact: {
+          ...(isEmail(contactEmail) ? { email: contactEmail } : {}),
+          ...(f.name.trim() ? { name: f.name.trim() } : {}),
+          ...(f.phone.trim() ? { phone: f.phone.trim() } : {}),
+        },
+      }
+    }
     const stored = storedLines()
     // What the page showed, so admin can say "the price changed". Never used as a price.
     let hints = new Map<string, number>()
@@ -187,9 +241,11 @@ export default function CheckoutPage() {
   /** What a start answer does: the page's state, the browser's cart, the stored id, the Stripe object's fate. */
   const applyStart = useCallback((result: StartResult): boolean => {
     const before = psRef.current.clientSecret
-    dispatch({ type: 'start', result, titleOf: (id) => (id ? titlesBefore.current.get(id) ?? null : null) })
-    if (result.kind === 'empty') forgetCheckout()
+    const asLink = linkRef.current !== null
+    dispatch({ type: 'start', result, link: asLink, titleOf: (id) => (id ? titlesBefore.current.get(id) ?? null : null) })
+    if (result.kind === 'empty' || result.kind === 'not_found') forgetCheckout()
     if (result.kind === 'closed' && result.statusToken) {
+      if (asLink) rememberLinkPaying(result.statusToken)
       window.location.replace(`/checkout/done?t=${encodeURIComponent(result.statusToken)}`)
       return false
     }
@@ -200,14 +256,18 @@ export default function CheckoutPage() {
     checkoutIdRef.current = d.checkoutId
     expiresAtRef.current = d.expiresAt
     persist()
+    // A link's order is told apart from a cart's on the done page by this mark (the cart is then left alone)
+    if (asLink) rememberLinkPaying(d.statusToken)
 
-    // The browser's cart follows what admin froze (a gone item out, a clamped quantity)
-    const stored = storedLines()
-    const next = cartAfterStart(stored, d)
-    for (const line of stored) {
-      const now = next.find((n) => n.variantId === line.variantId)
-      if (!now) void removeFromCart(line.variantId)
-      else if (now.quantity !== line.quantity) void updateCartItem(line.variantId, now.quantity)
+    // The browser's cart follows what admin froze (a gone item out, a clamped quantity). A link's checkout never reads or changes the cart.
+    if (!asLink) {
+      const stored = storedLines()
+      const next = cartAfterStart(stored, d)
+      for (const line of stored) {
+        const now = next.find((n) => n.variantId === line.variantId)
+        if (!now) void removeFromCart(line.variantId)
+        else if (now.quantity !== line.quantity) void updateCartItem(line.variantId, now.quantity)
+      }
     }
 
     if (secretChanged(before, d.clientSecret)) {
@@ -237,19 +297,25 @@ export default function CheckoutPage() {
     }
     for (const line of d.lines) if (line.variantId) titlesBefore.current.set(line.variantId, line.title)
 
+    // The same once-per-checkout event as a cart's. On a link's page the address holds a token, so the browser
+    // pixel is off there (lib/metaPixel.ts) and the relay carries a scrubbed address: nothing new is sent.
     const stamp = shortStamp(d.checkoutId)
+    const markKey = asLink ? LINK_INITIATED_KEY : INITIATED_KEY
     let marked = false
-    try { marked = window.sessionStorage.getItem(INITIATED_KEY) === stamp } catch { /* no mark: fire once per page load */ }
+    try { marked = window.sessionStorage.getItem(markKey) === stamp } catch { /* no mark: fire once per page load */ }
     if (!arrivalTracked && !marked && d.lines.length > 0) {
       arrivalTracked = true
-      try { window.sessionStorage.setItem(INITIATED_KEY, stamp) } catch { /* the module flag still holds for this load */ }
+      try { window.sessionStorage.setItem(markKey, stamp) } catch { /* the module flag still holds for this load */ }
       trackMetaEvent('InitiateCheckout', {
         value: d.subtotalCents / 100,
         currency: 'USD',
         num_items: d.lines.reduce((n, l) => n + l.quantity, 0),
-        content_ids: d.lines.flatMap((l) => (l.variantId ? [l.variantId] : [])),
-        content_type: 'product',
-        contents: d.lines.flatMap((l) => (l.variantId ? [{ id: l.variantId, quantity: l.quantity, item_price: l.unitCents / 100 }] : [])),
+        // A link's lines are no catalog products: no ids to name
+        ...(asLink ? {} : {
+          content_ids: d.lines.flatMap((l) => (l.variantId ? [l.variantId] : [])),
+          content_type: 'product',
+          contents: d.lines.flatMap((l) => (l.variantId ? [{ id: l.variantId, quantity: l.quantity, item_price: l.unitCents / 100 }] : [])),
+        }),
       })
     }
     return true
@@ -266,6 +332,24 @@ export default function CheckoutPage() {
         }
       } catch {
         // the notice is a courtesy
+      }
+      // A custom link: its own stored record, no cart, no catalog. A malformed link calls nothing.
+      const params = readLinkParams(window.location.search)
+      if (params.kind === 'bad') { dispatch({ type: 'start', result: { kind: 'not_found' }, titleOf: () => null, link: true }); return }
+      if (params.kind === 'link') {
+        const stamp = await linkStamp(params.link)
+        if (!alive) return
+        linkRef.current = { link: params.link, stamp }
+        setLinkView(params.link)
+        let rawLink: string | null = null
+        try { if (stamp) rawLink = window.localStorage.getItem(LINK_STORAGE_KEY) } catch { /* storage blocked */ }
+        const storedLink = stamp ? parseStoredLinkCheckout(rawLink, Date.now(), stamp) : parseStoredLinkCheckout(null, Date.now(), '')
+        checkoutIdRef.current = storedLink.checkoutId
+        expiresAtRef.current = storedLink.expiresAt
+        if (storedLink.email) { emailRef.current = storedLink.email; setEmail(storedLink.email) }
+        const result = await postStart(await buildStart('ship'))
+        if (alive) applyStart(result)
+        return
       }
       let raw: string | null = null
       try { raw = window.localStorage.getItem(CHECKOUT_STORAGE_KEY) } catch { /* storage blocked */ }
@@ -661,6 +745,7 @@ export default function CheckoutPage() {
   // --- the cart changed while the page is open (the drawer, another tab, a return to this tab) ---
   const syncCart = useCallback(async () => {
     const current = psRef.current
+    if (linkRef.current) return // a link's checkout is not the cart: it never reads or follows it
     if (!current.start || current.phase !== 'ready' || syncing.current || payingRef.current) return
     const stored = storedLines()
     if (!cartDiffers(stored, current.start.lines)) return
@@ -726,10 +811,23 @@ export default function CheckoutPage() {
       </Shell>
     )
   }
+  const back = linkView ? (
+    // A plain link: a full page load back to the link's own page, on the option the customer left
+    <p className="mt-5"><a href={designHref(linkView)} className="font-neue-haas text-base text-squarage-green underline">Back to your design</a></p>
+  ) : null
+  if (ps.phase === 'notfound') {
+    return (
+      <Shell>
+        <p className="font-neue-haas text-xl font-bold text-squarage-black">{LINK_NOT_AVAILABLE}{' '}
+          <Link href="/contact" target="_blank" rel="noopener" className="text-squarage-green underline">Contact us<span className="sr-only"> (opens in a new tab)</span></Link>.
+        </p>
+      </Shell>
+    )
+  }
   if (ps.phase === 'closed') {
     return (
       <Shell>
-        <p className="font-neue-haas text-xl font-bold text-squarage-black">This checkout is already paid.</p>
+        <p className="font-neue-haas text-xl font-bold text-squarage-black">{ps.link ? LINK_PAID : 'This checkout is already paid.'}</p>
         <p className="mt-3 font-neue-haas text-lg text-squarage-black/80">If you did not get a confirmation, <Link href="/contact" className="text-squarage-green underline">contact us</Link>.</p>
       </Shell>
     )
@@ -738,8 +836,9 @@ export default function CheckoutPage() {
     return (
       <Shell>
         <p className="font-neue-haas text-xl font-bold text-squarage-black">We could not load your checkout.</p>
-        <p className="mt-3 font-neue-haas text-lg text-squarage-black/80">Something went wrong on our side. Your cart is still here.</p>
+        <p className="mt-3 font-neue-haas text-lg text-squarage-black/80">{ps.link ? 'Something went wrong on our side.' : 'Something went wrong on our side. Your cart is still here.'}</p>
         <button type="button" onClick={() => window.location.reload()} className={`mt-5 rounded-full bg-squarage-green px-6 py-3 font-neue-haas font-medium text-white ${focusRing}`}>Try again</button>
+        {back}
       </Shell>
     )
   }
@@ -766,15 +865,23 @@ export default function CheckoutPage() {
               <button type="button" onClick={() => { syncRetries.current = 0; lastSyncSig.current = ''; setSyncFailed(false); void syncCart() }} className={`mt-2 rounded-full border border-gray-300 bg-white px-5 py-2 font-neue-haas text-base font-medium text-squarage-black hover:border-gray-400 ${focusRing}`}>Try again</button>
             </div>
           )}
+          {back && <div className="-mt-3 mb-6">{back}</div>}
           {pageNotice && <p role="status" className="mb-6 rounded-xl bg-squarage-yellow/20 px-4 py-3 font-neue-haas text-base text-squarage-black">{pageNotice}</p>}
-          <Step title="Delivery" id="step-delivery">
-            <Segmented
-              label="Delivery or pickup"
-              value={delivery}
-              onChange={(v) => void changeDelivery(v as Delivery)}
-              options={[{ value: 'ship', label: 'Deliver' }, { value: 'pickup', label: 'Pick up in Los Angeles' }]}
-            />
-          </Step>
+          {!linkView ? (
+            <Step title="Delivery" id="step-delivery">
+              <Segmented
+                label="Delivery or pickup"
+                value={delivery}
+                onChange={(v) => void changeDelivery(v as Delivery)}
+                options={[{ value: 'ship', label: 'Deliver' }, { value: 'pickup', label: 'Pick up in Los Angeles' }]}
+              />
+            </Step>
+          ) : delivery === 'pickup' ? (
+            // A link with no delivery (an invoice): no choice to make, no address
+            <Step title="Delivery" id="step-delivery">
+              <p className="font-neue-haas text-base text-squarage-black">{PICKUP_WORDS}</p>
+            </Step>
+          ) : null}
 
           <Step title="Contact" id="step-contact">
             <div className="grid gap-4 md:grid-cols-2">
