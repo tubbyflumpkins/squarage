@@ -831,24 +831,45 @@ export function afterConfirmThrew(statusKind: 'open' | 'confirming' | 'expired' 
 export const CONFIRM_THREW = 'We could not start the payment. Check your email and address, then try again.'
 
 /**
- * The confirm itself, with what a throw leads to: admin is asked (`status`) before the page says
- * anything, and `done` sends it to the done page. A confirm that answers is handed back as it is.
+ * Whether a confirm's error leaves it open if the payment was made. Read from the error's `code` (Stripe.js's
+ * `ConfirmError`), never its words: `paymentFailed` is the card's own refusal (declined, expired, wrong code),
+ * nothing was charged and the customer fixes it. Every other shape (no code: Stripe's connection or API, a
+ * validation it made itself; a code this page does not know) is asked about, because the confirm may have
+ * reached Stripe with only its answer lost.
+ */
+export function confirmErrorAsks(error: unknown): boolean {
+  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined
+  return code !== 'paymentFailed'
+}
+
+/**
+ * The confirm itself, with what an unclear end leads to. A throw, or an error that is not the card's own
+ * (`confirmErrorAsks`): admin is asked (`status`) before the page says anything, and `done` sends it to
+ * the done page. A success or a card decline is handed back as it is (`use`), and so is the unclear error
+ * when admin says unpaid or cannot be asked: the page then shows Stripe's line with Pay on, as before.
  */
 export async function confirmOrAsk<R>(i: {
   confirm: () => Promise<R>
   status: () => Promise<{ kind: Parameters<typeof afterConfirmThrew>[0] }>
   onThrew?: (error: unknown) => void
-}): Promise<{ threw: false; result: R } | { threw: true; then: 'done' | 'say' }> {
+}): Promise<{ threw: false; result: R; then: 'use' | 'done' } | { threw: true; then: 'done' | 'say' }> {
+  const ask = async (): Promise<'done' | 'say'> => {
+    try {
+      return afterConfirmThrew((await i.status()).kind)
+    } catch {
+      return 'say' // admin could not be asked: nothing is claimed
+    }
+  }
+  let result: R
   try {
-    return { threw: false, result: await i.confirm() }
+    result = await i.confirm()
   } catch (error) {
     i.onThrew?.(error)
+    return { threw: true, then: await ask() }
   }
-  try {
-    return { threw: true, then: afterConfirmThrew((await i.status()).kind) }
-  } catch {
-    return { threw: true, then: 'say' } // admin could not be asked: nothing is claimed
-  }
+  const answered = result as { type?: unknown; error?: unknown } | null
+  if (answered?.type === 'error' && confirmErrorAsks(answered.error)) return { threw: false, result, then: (await ask()) === 'done' ? 'done' : 'use' }
+  return { threw: false, result, then: 'use' }
 }
 
 /** A Pay press swallowed while the order was being updated counts for this long. */

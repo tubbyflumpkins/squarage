@@ -1031,24 +1031,22 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       // The second look, after every await above: the address is still the one the first look saw and still priced
       const second = pressGate({ order: freshOrder(), sessionMatches: freshMatch(), emailOnSession: freshEmail(), view: { enabled: true, reason: null }, settled: freshSettled(), drawn: liveFacts(), live: liveFacts(), formKey: freshAddressKey(), expectKey: seen.key, delivery: psRef.current.delivery, expect: { delivery: seen.delivery, facts: seen.facts } })
       if (!second.ok) { setPayError(second.message); return }
-      // The confirm. Thrown: a missing email or address, our fault, and before anything is said admin is asked
-      // whether it was paid all the same (a throw from inside a bank's own step): `confirmOrAsk`.
+      // The confirm. Thrown (a missing email or address, our fault), or answered with an error that is not the
+      // card's own (Stripe's connection: the payment may have gone through): before anything is said admin is
+      // asked whether it was paid all the same (`confirmOrAsk`). A card decline is shown at once, as it was.
       const confirmed = await confirmOrAsk({
         confirm: () => actions.confirm({ redirect: 'if_required' }),
         status: () => getStatus(token),
         // Plain words for the customer; the class only in the console
         onThrew: (error) => console.error('[checkout] confirm threw', error instanceof Error ? error.name : 'unknown'),
       })
-      if (confirmed.threw) {
-        if (confirmed.then === 'done') {
-          leaving = true
-          paidLeavesCart(captured.order?.lines ?? [], token)
-          window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
-          return
-        }
-        setPayError(CONFIRM_THREW)
+      if (confirmed.then === 'done') {
+        leaving = true
+        paidLeavesCart(captured.order?.lines ?? [], token)
+        window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
         return
       }
+      if (confirmed.threw) { setPayError(CONFIRM_THREW); return }
       const result = confirmed.result
       if (result.type === 'error') {
         if (inactiveMessage(result.error.message)) { await recover(); return }
