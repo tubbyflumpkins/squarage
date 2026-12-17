@@ -56,7 +56,8 @@ interface MetaServerEventInput {
   lastName?: string
 }
 
-// Send one event to the Conversions API. Never throws — tracking must not
+// Send one event to the Conversions API. Resolves true only when Meta answered ok (false for an
+// empty token or pixel id, a failed or timed-out call); most callers ignore it. Never throws — tracking must not
 // break the request it rides on. Callers are responsible for checking
 // hasMarketingConsentCookie() first.
 export async function sendMetaCapiEvent({
@@ -68,8 +69,8 @@ export async function sendMetaCapiEvent({
   email,
   firstName,
   lastName,
-}: MetaServerEventInput): Promise<void> {
-  if (!isMetaCapiConfigured()) return
+}: MetaServerEventInput): Promise<boolean> {
+  if (!isMetaCapiConfigured()) return false
 
   const userData: Record<string, unknown> = {
     client_ip_address: clientIp(request.headers),
@@ -119,8 +120,11 @@ export async function sendMetaCapiEvent({
     if (!res.ok) {
       const errText = await res.text().catch(() => '')
       console.error(`Meta CAPI ${eventName} failed (${res.status}):`, errText.slice(0, 500))
+      return false
     }
+    return true
   } catch (error) {
     console.error(`Meta CAPI ${eventName} error:`, error)
+    return false
   }
 }
