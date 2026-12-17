@@ -1089,16 +1089,26 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     const chosen = current.delivery === 'ship' ? current.offers.find((o) => o.id === live) : undefined
     const choiceBefore = chosen ? { kind: chosen.kind, label: chosen.label } : null
     try {
-      const built = await buildStart(current.delivery)
-      const done = await throughSession(() => postStart(built.request), START_RETRY)
+      const frozen = current.start.lines
+      const send = async () => {
+        const built = await buildStart(current.delivery)
+        return { built, done: await throughSession(() => postStart(built.request), START_RETRY) }
+      }
+      const judge = (kind: StartResult['kind'], retries: number) => syncOutcome({ kind, retries, link: asLink, force, canPutBack: !!replaceLines, stored: asLink ? [] : storedLines(), frozen })
+      let { built, done } = await send()
+      // A forced send (the repair, its Try again) gets an edit's second try, made here: an unchanged cart arms no
+      // timer, and the edits' retry count is not touched by it
+      if (judge(done.value.kind, 0).again === 'now') {
+        await new Promise((resolve) => setTimeout(resolve, EDIT_RETRY_MS))
+        ;({ built, done } = await send())
+      }
       const before = { lines: current.start.lines, subtotalCents: current.start.subtotalCents }
       const typed = cardTyped.current // read before the answer is applied: a replaced session takes the old form with it
       applyStart(done.value, built.sent)
-      const now = asLink ? [] : storedLines()
-      const left = syncOutcome({ kind: done.value.kind, retries: syncRetries.current, link: asLink, force, canPutBack: !!replaceLines, stored: now, frozen: current.start.lines })
+      const left = judge(done.value.kind, force ? 1 : syncRetries.current)
       if (done.value.kind === 'retry' || done.value.kind === 'invalid') lastSyncSig.current = ''
-      if (left.again) {
-        // One more try on its own (the `finally` below arms it, after EDIT_RETRY_MS)
+      if (left.again === 'timer') {
+        // One more try on its own (the `finally` below arms it, after EDIT_RETRY_MS: the cart still differs)
         syncRetries.current += 1
         syncRetryAt.current = Date.now() + EDIT_RETRY_MS
       } else if (done.value.kind === 'retry' || done.value.kind === 'invalid') {

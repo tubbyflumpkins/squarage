@@ -1158,8 +1158,9 @@ export const HEAL_SLOW_TRIES = 10
  */
 export function healStep(i: { mismatch: boolean; idle: boolean; tried: number }): { do: 'nothing' | 'reread' | 'resend'; waitMs: number; failed: boolean } {
   if (!i.mismatch) return { do: 'nothing', waitMs: 0, failed: false }
+  // Nothing is said while something is still out (the resend's own tries are): only once it has ended
+  if (!i.idle) return { do: 'nothing', waitMs: 0, failed: false }
   const failed = i.tried >= 2
-  if (!i.idle) return { do: 'nothing', waitMs: 0, failed }
   if (i.tried <= 0) return { do: 'reread', waitMs: HEAL_WAIT_MS, failed }
   if (i.tried === 1) return { do: 'resend', waitMs: HEAL_WAIT_MS, failed }
   if (i.tried < 2 + HEAL_SLOW_TRIES) return { do: 'reread', waitMs: HEAL_SLOW_MS, failed }
@@ -1195,7 +1196,9 @@ export function syncStep(i: {
 }
 
 /**
- * What a sync's answer leaves to do. `again`: one more try on its own. `putBack`: the cart to write (the
+ * What a sync's answer leaves to do. `again`: one more try on its own, `timer` when the cart's own quiet
+ * timer makes it (the cart still differs from the checkout), `now` when the page must (a forced send:
+ * after EDIT_RETRY_MS, in the same call, so no count is left behind). `putBack`: the cart to write (the
  * counts the checkout holds), or null when there is nothing to put back. `failed`: say so with the Try
  * again button (a line the checkout does not hold remains, the cart cannot be written, a link, or a
  * forced send).
@@ -1208,9 +1211,15 @@ export function syncOutcome(i: {
   canPutBack: boolean
   stored: readonly CartRef[]
   frozen: readonly { variantId: string | null; quantity: number }[]
-}): { again: boolean; putBack: CartRef[] | null; failed: boolean } {
+}): { again: false | 'timer' | 'now'; putBack: CartRef[] | null; failed: boolean } {
   if (i.kind !== 'retry' && i.kind !== 'invalid') return { again: false, putBack: null, failed: false }
-  if (afterSyncFailure(i.kind, i.retries) === 'again') return { again: true, putBack: null, failed: false }
+  if (afterSyncFailure(i.kind, i.retries) === 'again') {
+    // A forced send has no changed cart to arm the second try: the page makes it itself, in the same call
+    if (i.force) return { again: 'now', putBack: null, failed: false }
+    // The cart is the checkout's again (the customer undid the press meanwhile): nothing is left to send
+    if (!i.link && !cartDiffers([...i.stored], [...i.frozen])) return { again: false, putBack: null, failed: false }
+    return { again: 'timer', putBack: null, failed: false }
+  }
   if (i.link) return { again: false, putBack: null, failed: true }
   const back = cartPutBack(i.stored, i.frozen)
   const putBack = i.canPutBack && cartSignature(back) !== cartSignature(i.stored) ? back : null
