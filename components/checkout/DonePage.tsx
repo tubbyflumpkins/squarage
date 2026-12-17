@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useCart } from '@/context/CartContext'
 import { STATUS_TOKEN, type Order } from '@/lib/checkout'
-import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, checkoutKindOf, donePlan, doneView, forgetCheckoutKind, pollDelayMs, type CheckoutKind, type DoneView } from '@/lib/checkoutPage'
+import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, checkoutKindOf, donePlan, doneView, forgetCheckoutKind, nextPollDelayMs, type CheckoutKind, type DoneView } from '@/lib/checkoutPage'
 import { getStatus } from '@/lib/checkoutClient'
 import { reportPurchase } from '@/lib/purchaseClient'
 import OrderView from './OrderView'
@@ -75,8 +75,10 @@ export default function DonePage() {
         window.location.replace('/checkout')
         return
       }
-      if (next.kind === 'confirming') {
-        timer = setTimeout(ask, pollDelayMs(attempt++))
+      if (next.kind === 'confirming' || next.kind === 'slow') {
+        // Keeps asking after the "taking longer" sentence, quietly, and turns into the confirmed page when the order exists
+        const wait = nextPollDelayMs(elapsed, attempt++)
+        if (wait !== null) timer = setTimeout(ask, wait)
       }
     }
     void ask()
