@@ -11,6 +11,8 @@ import { parseStartAnswer, startRequestSchema, type StartResult } from '../lib/c
 import {
   LINK_NOT_AVAILABLE,
   cleanPrefill,
+  prefillFromRead,
+  PREFILL_TIMEOUT_MS,
   linkContactDefaults,
   linePictureSrc,
   LINK_PAID,
@@ -199,9 +201,15 @@ async function main() {
   check('contact: a stored email for the same link wins over the pre-fill', linkContactDefaults('mine@example.test', pre).email === 'mine@example.test' && linkContactDefaults('mine@example.test', pre).name === 'Ada Invented')
   check('contact: an unreadable link pre-fills nothing', same(linkContactDefaults('', cleanPrefill(null)), { name: '', email: '' }))
   const pagePre = read('app/checkout/page.tsx')
-  check('contact: the server page reads the link only when the address has one, passes name and email only, and never logs', /link\.kind === 'link'/.test(pagePre) && /cleanPrefill\(\{ name: result\.share\.customerName, email: result\.share\.customerEmail \}\)/.test(pagePre) && !/console\./.test(pagePre))
+  check('contact: the server page reads the link only when the address has one, passes name and email only, and never logs', /link\.kind === 'link'/.test(pagePre) && /prefillFromRead\(await fetchSharedDesign/.test(pagePre) && !/console\./.test(pagePre))
   check('contact: typed values win (the pre-fill is set once, in the first load only)', (page.match(/linkContactDefaults\(/g) ?? []).length === 1)
 
+  const share = { customerName: 'Ada Invented', customerEmail: 'ada@example.test' }
+  check('prefill read: a good read in time gives the name and email', same(prefillFromRead({ status: 'ok', share }), { name: 'Ada Invented', email: 'ada@example.test' }))
+  check('prefill read: a late or failed read (unavailable), a missing link and nothing at all give none', prefillFromRead({ status: 'unavailable' }) === null && prefillFromRead({ status: 'not_found' }) === null && prefillFromRead(null) === null && prefillFromRead(undefined) === null && prefillFromRead({ status: 'ok' }) === null)
+  const labsSrc = read('lib/sharedDesignServer.ts')
+  check('prefill read: the checkout page asks with a short limit, the link page keeps its long one', PREFILL_TIMEOUT_MS <= 2500 && /fetchSharedDesign\(link\.link\.token, PREFILL_TIMEOUT_MS\)/.test(read('app/checkout/page.tsx')) && /timeoutMs: number = TIMEOUT_MS/.test(labsSrc) && /AbortSignal\.timeout\(timeoutMs\)/.test(labsSrc) && /const TIMEOUT_MS = 8000/.test(labsSrc) && /fetchSharedDesign\(token\)/.test(read('app/custom/[token]/page.tsx')))
+  check('logs: a failed read of a link or a checkout call logs a class name or a status, never the error, message or address', !/console\.error\([^)]*,\s*error\)/.test(labsSrc) && /threw \(\$\{error instanceof Error \? error\.name/.test(labsSrc) && !/console\.error\([^)]*,\s*error\)/.test(read('lib/checkoutServer.ts')) && !/error\.message/.test(read('lib/checkoutServer.ts')))
   const dev = read('scripts/devStorefront.mjs')
   check('dev script: LABS_API_URL defaults to the local labs, read before .env.local is loaded, and is passed on', /const labsUrl = process\.env\.LABS_API_URL \|\| 'http:\/\/127\.0\.0\.1:3200'/.test(dev) && dev.indexOf('const labsUrl') < dev.indexOf('loadEnvConfig(process.cwd()') && /LABS_API_URL: labsUrl/.test(dev) && /custom links are read from/.test(dev))
 

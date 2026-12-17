@@ -186,6 +186,15 @@ export function cleanPrefill(raw: { name?: string | null; email?: string | null 
   return { name: UNSEEN.test(name) ? '' : name, email }
 }
 
+/** How long the checkout page waits for labs to say who a link is for. A miss is no pre-fill, never a slower page. */
+export const PREFILL_TIMEOUT_MS = 2000
+
+/** The pre-fill from labs' answer: only a read that came back in time and well gives one; a late, failed or missing read gives none. */
+export function prefillFromRead(result: { status: string; share?: { customerName?: string | null; customerEmail?: string | null } } | null | undefined): { name: string; email: string } | null {
+  if (!result || result.status !== 'ok' || !result.share) return null
+  return cleanPrefill({ name: result.share.customerName, email: result.share.customerEmail })
+}
+
 /**
  * The first values of Full name and Email on a link's checkout: what this browser stored for the same
  * link (a resume) wins over the link's own customer; what is typed later wins over both (state).

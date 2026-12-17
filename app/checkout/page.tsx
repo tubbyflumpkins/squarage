@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { catalogSource } from '@/lib/catalog'
 import CheckoutPage from '@/components/checkout/CheckoutPage'
-import { cleanPrefill, readLinkParams } from '@/lib/checkoutPage'
+import { PREFILL_TIMEOUT_MS, prefillFromRead, readLinkParams } from '@/lib/checkoutPage'
 import { fetchSharedDesign } from '@/lib/sharedDesignServer'
 
 // With the catalog on Shopify this page does not exist for the customer: they go to the products.
@@ -16,8 +16,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const link = readLinkParams(params.toString())
   let customer: { name: string; email: string } | null = null
   if (link.kind === 'link') {
-    const result = await fetchSharedDesign(link.link.token)
-    if (result.status === 'ok') customer = cleanPrefill({ name: result.share.customerName, email: result.share.customerEmail })
+    // A nicety: its own short limit, so a slow labs never slows the checkout (the link page keeps its longer one)
+    customer = prefillFromRead(await fetchSharedDesign(link.link.token, PREFILL_TIMEOUT_MS))
   }
   return <CheckoutPage linkCustomer={customer} />
 }

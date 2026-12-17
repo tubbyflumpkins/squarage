@@ -135,7 +135,11 @@ export function parseSharedPayload(json: unknown): { status: 'ok'; share: Shared
   return { status: 'ok', share }
 }
 
-export async function fetchSharedDesign(token: string): Promise<SharedDesignResult> {
+/**
+ * `timeoutMs` shortens the read for a caller that must not wait (the checkout's pre-fill); the link
+ * page keeps the long default. A read that runs out is `unavailable`, like any other failure.
+ */
+export async function fetchSharedDesign(token: string, timeoutMs: number = TIMEOUT_MS): Promise<SharedDesignResult> {
   if (!TOKEN_PATTERN.test(token)) return { status: 'not_found' }
   const base = process.env.LABS_API_URL?.replace(/\/+$/, '')
   if (!base) {
@@ -145,7 +149,7 @@ export async function fetchSharedDesign(token: string): Promise<SharedDesignResu
   try {
     const res = await fetch(`${base}/api/public/shares/${token}`, {
       cache: 'no-store', // price, notes and paid status change under the same link
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     })
     if (res.status === 404) return { status: 'not_found' }
     if (!res.ok) {
@@ -159,7 +163,8 @@ export async function fetchSharedDesign(token: string): Promise<SharedDesignResu
     }
     return parsed
   } catch (error) {
-    console.error('Shared design fetch threw:', error)
+    // The error's class only: its message or cause can quote the address, and the address holds the link's token
+    console.error(`Shared design fetch threw (${error instanceof Error ? error.name : 'unknown'})`)
     return { status: 'unavailable' }
   }
 }
