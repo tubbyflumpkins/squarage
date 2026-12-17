@@ -90,6 +90,7 @@ import { secureCheckoutLabel } from '@/lib/catalog'
 import { Segmented } from '@/components/shelf/designer/controls'
 import { StateSelect, Step, TextField, focusRing } from './fields'
 import { OrderSummary, TotalsBlock, DeliveryChoice } from './parts'
+import { CheckoutSkeleton, GhostPayment } from './skeleton'
 
 const DEBOUNCE_MS = 600
 /** A start call after a lost session may repeat this many times before the page gives up and says so. */
@@ -110,7 +111,11 @@ function rememberKind(statusToken: string, kind: 'cart' | 'link') {
   }
 }
 
-export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: { name: string; email: string } | null }) {
+/**
+ * `asLink`: the server saw `?link=` in the address, so the first paint's placeholder has a link's shape
+ * (no Deliver / Pick up choice). It decides nothing else: the page reads the address itself.
+ */
+export default function CheckoutPage({ linkCustomer = null, asLink = false }: { linkCustomer?: { name: string; email: string } | null; asLink?: boolean }) {
   const { state: cartState, removeFromCart, updateCartItem } = useCart()
   const [ps, dispatch] = useReducer(pageReducer, undefined, () => initialState('ship'))
   const [form, setForm] = useState<AddressForm>(emptyAddress())
@@ -123,6 +128,8 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   const [paying, setPaying] = useState(false)
   const [stillWorking, setStillWorking] = useState(false)
   const [loadSlow, setLoadSlow] = useState(false) // the first start of the page is taking a while
+  const [ghostLines, setGhostLines] = useState(2) // how many lines the loading placeholder draws (the cart's count, once read)
+  const [formInPlace, setFormInPlace] = useState(false) // Stripe's form has put something in its box (its own loader counts)
   const [payError, setPayError] = useState<string | null>(null) // a notice: the order changed, the shop could not be reached
   const [cardError, setCardError] = useState<string | null>(null) // what Stripe said about the card
   const [failedKey, setFailedKey] = useState<string | null>(null) // the address whose last pricing failed (after its quiet retries)
@@ -388,6 +395,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
       if (stored.email) { emailRef.current = stored.email; setEmail(stored.email) }
       const lines = storedLines()
       if (lines.length === 0) { dispatch({ type: 'start', result: { kind: 'empty' }, titleOf: () => null }); return }
+      setGhostLines(Math.min(lines.length, 4))
       try {
         const products = await catalogApi.getProducts()
         for (const l of lines) {
@@ -411,6 +419,16 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
     const timer = setTimeout(() => setLoadSlow(true), STILL_WORKING_MS)
     return () => clearTimeout(timer)
   }, [ps.phase])
+
+  // The payment box shows its placeholder until Stripe puts its form (or its own loader) there
+  useEffect(() => {
+    if (!container) { setFormInPlace(false); return }
+    const look = () => setFormInPlace(container.childElementCount > 0)
+    look()
+    const observer = new MutationObserver(look)
+    observer.observe(container, { childList: true })
+    return () => observer.disconnect()
+  }, [container])
 
   // A page restored from the back/forward cache holds Stripe frames that no longer work: start over
   useEffect(() => {
@@ -897,7 +915,17 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   const blockRefused = ps.refused.includes('address')
 
   if (ps.phase === 'loading') {
-    return <Shell><p aria-live="polite" className="font-neue-haas text-lg text-squarage-black/70">Loading your checkout...</p>{loadSlow && <p aria-live="polite" className="mt-2 font-neue-haas text-base text-squarage-black/60">{STILL_WORKING}</p>}</Shell>
+    // The page's own layout at once, as placeholders; the heading above is already where it stays
+    return (
+      <Shell wide>
+        <div aria-busy="true">
+          <p role="status" className="sr-only">Loading your checkout</p>
+          {/* In the gap under the heading (its own height taken back), so the placeholders do not move when it appears */}
+          {loadSlow && <p aria-live="polite" className="-mt-8 mb-2 h-6 font-neue-haas text-base text-squarage-black/60">{STILL_WORKING}</p>}
+          <CheckoutSkeleton link={asLink} lines={ghostLines} />
+        </div>
+      </Shell>
+    )
   }
   if (ps.phase === 'empty') {
     return (
@@ -1063,7 +1091,10 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
                   <button type="button" onClick={() => { loadFailures.current = 0; setPaymentFailed(false); setLoadTick((t) => t + 1) }} className={`mt-3 rounded-full border border-gray-300 bg-white px-5 py-2 font-neue-haas text-base font-medium text-squarage-black hover:border-gray-400 ${focusRing}`}>Try again</button>
                 </div>
               )}
-              <div ref={setContainer} className="min-h-[120px]" />
+              <div className="relative">
+                {!formInPlace && !paymentFailed && <GhostPayment className="absolute inset-x-0 top-0" />}
+                <div ref={setContainer} className="relative min-h-[120px]" />
+              </div>
               {/* Stripe's own badge (served from /public, never hotlinked), unaltered, fixed size so nothing shifts */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src="/images/powered-by-stripe.svg" alt="Powered by Stripe" width={115} height={26} loading="lazy" decoding="async" className="mx-auto mt-4 block h-[22px] w-[97px] md:mx-0 md:h-[26px] md:w-[115px]" />
@@ -1105,12 +1136,15 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   )
 }
 
+// One frame for every state of the page, so the heading is in its final place from the first paint:
+// the loading placeholders, the checkout and a short message (empty cart, could not load) all sit under
+// the same "Checkout". A message keeps a readable line length (`wide` off).
 function Shell({ children, wide = false }: { children: React.ReactNode; wide?: boolean }) {
   return (
     <main className="min-h-[100dvh] bg-cream pt-[60px] md:pt-[90px] lg:pt-[98px]">
-      <div className={`mx-auto px-4 py-8 md:px-8 md:py-12 ${wide ? 'max-w-6xl' : 'max-w-xl'}`}>
+      <div className="mx-auto max-w-6xl px-4 py-8 md:px-8 md:py-12">
         <h1 className="mb-8 font-neue-haas text-3xl font-bold text-squarage-black md:text-4xl">Checkout</h1>
-        {children}
+        {wide ? children : <div className="max-w-xl">{children}</div>}
       </div>
     </main>
   )

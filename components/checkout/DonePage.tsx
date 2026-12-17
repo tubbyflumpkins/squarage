@@ -15,11 +15,12 @@ import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, checkoutKindOf, donePlan, done
 import { getStatus } from '@/lib/checkoutClient'
 import { reportPurchase } from '@/lib/purchaseClient'
 import OrderView from './OrderView'
+import { OrderSkeleton } from './skeleton'
 
 type Seen = { kind: string; order?: Order }
 
 export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonly string[] }) {
-  const { clearCart } = useCart()
+  const { clearCart, state: cart } = useCart()
   const [token, setToken] = useState<string | null | undefined>(undefined)
   const [seen, setSeen] = useState<Seen | null>(null)
   const [view, setView] = useState<DoneView>({ kind: 'confirming' })
@@ -90,14 +91,14 @@ export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonl
     <main className="min-h-[100dvh] bg-cream pt-[60px] md:pt-[90px] lg:pt-[98px]">
       <div className="mx-auto max-w-xl px-4 py-8 md:px-8 md:py-12">
         <h1 className="mb-8 font-neue-haas text-3xl font-bold text-squarage-black md:text-4xl">Thank you</h1>
-        <Body token={token} view={view} order={seen?.order} fromLink={fromLink} photoOrigins={photoOrigins} />
+        <Body token={token} view={view} order={seen?.order} fromLink={fromLink} photoOrigins={photoOrigins} ghostLines={fromLink ? 1 : Math.min(cart.lineItems.length || 2, 4)} />
       </div>
     </main>
   )
 }
 
-function Body({ token, view, order, fromLink, photoOrigins }: { token: string | null | undefined; view: DoneView; order?: Order; fromLink: boolean; photoOrigins: readonly string[] }) {
-  if (token === undefined) return <p aria-live="polite" className="font-neue-haas text-lg text-squarage-black/70">Loading...</p>
+function Body({ token, view, order, fromLink, photoOrigins, ghostLines }: { token: string | null | undefined; view: DoneView; order?: Order; fromLink: boolean; photoOrigins: readonly string[]; ghostLines: number }) {
+  if (token === undefined) return <Waiting words="Loading your order" lines={ghostLines} />
   if (token === null || view.kind === 'missing') {
     return (
       <p className="font-neue-haas text-lg text-squarage-black">
@@ -129,5 +130,21 @@ function Body({ token, view, order, fromLink, photoOrigins }: { token: string | 
       </p>
     )
   }
-  return <p aria-live="polite" className="font-neue-haas text-lg text-squarage-black/80">Confirming your payment...</p>
+  return <Waiting words="Confirming your payment..." shown lines={ghostLines} />
+}
+
+/**
+ * While the order is not here yet: its shape as placeholders, where the order will be drawn, so nothing
+ * moves when it arrives. "Confirming your payment..." stays in words, in the heading's own place (with
+ * room for the two lines the confirmed heading takes).
+ */
+function Waiting({ words, shown = false, lines }: { words: string; shown?: boolean; lines: number }) {
+  return (
+    <div aria-busy="true">
+      <p role="status" className={shown ? 'min-h-[4rem] font-neue-haas text-2xl font-bold text-squarage-black md:min-h-[4.5rem] md:text-3xl' : 'sr-only'}>{words}</p>
+      {!shown && <div aria-hidden="true" className="flex min-h-[4rem] items-start md:min-h-[4.5rem]"><div className="mt-2 h-5 w-64 max-w-full animate-pulse rounded-full bg-squarage-black/[0.07] motion-reduce:animate-none" /></div>}
+      {/* As many lines as the cart still holds (it is emptied only once the order is confirmed); a link's order has one */}
+      <OrderSkeleton lines={lines} />
+    </div>
+  )
 }
