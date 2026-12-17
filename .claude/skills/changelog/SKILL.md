@@ -5,6 +5,16 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-17 — Dylan's first notes on the checkout (admin mode)
+
+On `storefront` (not shipped). Four changes, all in admin mode only; Shopify mode is as before.
+
+- **The cart's minus removes at 1** (`minusAt`, `lib/cart.ts`; "Remove item" for assistive tech). The X stays. One constant in `components/CartItem.tsx` (`MINUS_REMOVES_AT_ONE`) would turn it on for Shopify too.
+- **Quantity and remove on the checkout's Your order panel** (a cart's checkout, never a link's). A press changes the one browser cart at once and goes out by the page's existing cart sync (the start call with the stored checkout id), one call after 400 ms of quiet. Admin updates the open Stripe session in place and prices the delivery again in the same call, so the typed card, contact and address stay. Until the answer, Pay is refused with "Updating your order." at both looks of the press, the totals read "Updating" and no delivery offer shows. A failed update puts the counts back and says so in the panel. The answer of a call never undoes a press made while it was out (`cartAfterStart`'s `sent`). The rules are pure in `lib/checkoutPage.ts` (`orderSettled`, `summaryLines`, `rowsWhileOrderUpdates`, `cartPutBack`, `mayUpdateOrder`, `repriceAfterEdit`, `choiceMoved`).
+- **Photos on the done page and `/order/<token>`**: one component (`OrderLines`, `components/checkout/parts.tsx`) draws the lines in all three places. An order's line has no variant id, so the server hands the pages the photo origins (`photoOrigins()`, `lib/checkoutServer.ts`) and a line on one of them is drawn as a product photo. A line with no picture has no picture box.
+- **Placeholders while loading** (`components/checkout/skeleton.tsx`): the checkout's own two columns as pale pulsing shapes with the headings in their final places, "Loading your checkout" for screen readers, no pulse with reduced motion; the same on the done page while it confirms. `/order/<token>` is rendered whole by the server and has none.
+- Checked: `scripts/verifyCheckoutPage.ts`, `verifyCart.ts`, `verifyLinkCheckout.ts`, both builds; in a headless browser at 1440 and 390 wide against local admin and Stripe's test mode, up to the card fields. Nothing was typed into Stripe's fields and nothing was paid.
+
 ## 2026-12-17 — A custom link pays on /checkout (admin mode)
 
 On `storefront` (not shipped). `/checkout?link=<token>&option=<n>`, where a link with `checkout: 'site'` sends Place Order and Pay Now, is now that link's checkout: the same page and Stripe card fields, the start call sends `{ link: { token, option } }` with `delivery: 'ship'`, and admin's `shipping.mode` decides the address step (calculated, fixed, free, or pickup for an invoice with no delivery). The cart is never read, shown or cleared; a link's stored record is its own and holds a hash of the token, never the token; the done page empties the cart only for a cart's order. A link that is not available, malformed or paid has its own plain pages. Shopify mode is as before.
