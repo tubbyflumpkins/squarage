@@ -22,11 +22,13 @@ interface FieldProps {
   name?: string
   maxLength?: number
   hint?: string
+  /** While a payment is being made the field cannot change under it. */
+  locked?: boolean
 }
 
 /** A labelled text field. The label is always there (no placeholder standing in for it); an error is read out. */
 export const TextField = forwardRef<HTMLInputElement, FieldProps>(function TextField(
-  { label, value, onChange, onBlur, error, optional, type = 'text', inputMode, autoComplete, name, maxLength = 200, hint },
+  { label, value, onChange, onBlur, error, optional, type = 'text', inputMode, autoComplete, name, maxLength = 200, hint, locked },
   ref
 ) {
   const id = useId()
@@ -48,6 +50,7 @@ export const TextField = forwardRef<HTMLInputElement, FieldProps>(function TextF
         maxLength={maxLength}
         onChange={(e) => onChange(e.target.value)}
         onBlur={onBlur}
+        readOnly={locked}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy}
         className={`${inputBase} ${error ? 'border-squarage-red' : 'border-gray-300'}`}
@@ -63,9 +66,10 @@ interface StateSelectProps {
   onChange: (value: string) => void
   onBlur?: () => void
   error?: string | null
+  locked?: boolean
 }
 
-export const StateSelect = forwardRef<HTMLSelectElement, StateSelectProps>(function StateSelect({ value, onChange, onBlur, error }, ref) {
+export const StateSelect = forwardRef<HTMLSelectElement, StateSelectProps>(function StateSelect({ value, onChange, onBlur, error, locked }, ref) {
   const id = useId()
   return (
     <div>
@@ -78,6 +82,7 @@ export const StateSelect = forwardRef<HTMLSelectElement, StateSelectProps>(funct
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onBlur={onBlur}
+        disabled={locked}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? `${id}-error` : undefined}
         className={`${inputBase} appearance-none bg-[length:1rem] bg-[right_1rem_center] bg-no-repeat pr-10 ${error ? 'border-squarage-red' : 'border-gray-300'} ${value === '' ? 'text-gray-400' : ''}`}

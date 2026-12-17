@@ -50,7 +50,7 @@ export function TotalsBlock({ rows }: { rows: TotalRow[] }) {
 }
 
 /** The offers admin priced for the address, the first one chosen; one pill-shaped radio each. */
-export function DeliveryChoice({ offers, chosenId, onPick, error }: { offers: Offer[]; chosenId: string | null; onPick: (id: string) => void; error: string | null }) {
+export function DeliveryChoice({ offers, chosenId, onPick, error, locked = false }: { offers: Offer[]; chosenId: string | null; onPick: (id: string) => void; error: string | null; locked?: boolean }) {
   return (
     <div role="radiogroup" aria-label="Delivery choice" className="space-y-2.5">
       {offers.map((offer) => {
@@ -61,7 +61,7 @@ export function DeliveryChoice({ offers, chosenId, onPick, error }: { offers: Of
             key={offer.id}
             className={`flex cursor-pointer items-center gap-3 rounded-2xl border px-4 py-3.5 transition-colors duration-200 focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-squarage-green ${on ? 'border-squarage-green bg-white' : 'border-gray-300 bg-white/60 hover:border-gray-400'}`}
           >
-            <input type="radio" name="delivery-choice" value={offer.id} checked={on} onChange={() => onPick(offer.id)} className="h-4 w-4 accent-squarage-green" />
+            <input type="radio" name="delivery-choice" value={offer.id} checked={on} onChange={() => onPick(offer.id)} disabled={locked} className="h-4 w-4 accent-squarage-green" />
             <span className="min-w-0 flex-1">
               <span className="block font-neue-haas text-base font-medium text-squarage-black">{offer.label}</span>
               {days && <span className="block font-neue-haas text-sm text-gray-500">{days}</span>}

@@ -53,6 +53,9 @@ import {
   priceHints,
   shownPrices,
   settledState,
+  drawnOptionId,
+  pressGate,
+  afterLoadPost,
   autoPickId,
   cardPressMessage,
   cleanPrefill,
@@ -117,6 +120,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   const [paying, setPaying] = useState(false)
   const [payError, setPayError] = useState<string | null>(null) // a notice: the order changed, the shop could not be reached
   const [cardError, setCardError] = useState<string | null>(null) // what Stripe said about the card
+  const [failedKey, setFailedKey] = useState<string | null>(null) // the address whose last pricing failed (after its quiet retries)
   const [pressMessage, setPressMessage] = useState<string | null>(null) // why a press of an off Pay did nothing (never Stripe's words)
   const [syncFailed, setSyncFailed] = useState(false)
   const [paymentFailed, setPaymentFailed] = useState(false)
@@ -219,6 +223,8 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
       }
     }
     const stored = storedLines()
+    // (The first start of a fresh checkout takes its hint from the catalog's cached price: that is the price the cart showed the
+    // customer, so a notice can follow an admin price edit for a few minutes. As designed.)
     // What the page showed, so admin can say "the price changed". Never used as a price. A line a start
     // answer has already priced is hinted with THAT price (what the page shows now), so a change is announced
     // once; the catalog's cached price is only for a line no answer has priced yet.
@@ -541,6 +547,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
       }
       if (act.do !== 'retry') shippingRetries.current = 0
       dispatch({ type: 'shipping', result })
+      setFailedKey(result.kind === 'retry' ? key : null)
       if (result.kind === 'offers' || result.kind === 'no_rates' || result.kind === 'address') {
         postedKeyRef.current = key
         setPostedKey(key)
@@ -579,9 +586,11 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
     if (!actionsReady || delivery !== 'ship' || !ps.start) return
     const current = entryRef.current?.session
     const lacksAddress = !current || current.shippingAddress == null
-    if (lacksAddress && (ps.start.shipTo || addressComplete(formRef.current))) void postAddress(true)
-    // An edit made while the form was loading: the session has an address, but not the one in the form
-    else if (addressComplete(formRef.current) && addressKey(formRef.current) !== postedKeyRef.current) void postAddress()
+    // (an address typed while the form loaded is posted too: the session has one, but not the one in the form)
+    const f = formRef.current
+    const todo = afterLoadPost({ lacksAddress, hasStoredOrCompleteAddress: !!ps.start.shipTo || addressComplete(f), complete: addressComplete(f), formKey: addressComplete(f) ? addressKey(f) : null, postedKey: postedKeyRef.current })
+    if (todo === 'force') void postAddress(true)
+    else if (todo === 'post') void postAddress()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actionsReady, secret])
 
@@ -668,9 +677,11 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   ]
   const addressProblemsNow = delivery === 'ship' ? addressProblems(form).filter((k) => k !== 'name' && k !== 'phone') : []
   const total = session?.total.total.amount ?? null
-  const shippingChosen = session?.shipping != null
+  // Only the session's own choice is drawn, and only when it is one of the offers shown
+  const drawnId = drawnOptionId(session?.shipping?.shippingOption.id, ps.offers)
+  const shippingChosen = drawnId !== null
   // Whether the offers, the session's shipping and its total belong to the address in the form
-  const settled = settledState({ delivery, formKey: addressComplete(form) ? addressKey(form) : null, postedKey, posting: ps.shipping === 'working', shipping: ps.shipping })
+  const settled = settledState({ delivery, formKey: addressComplete(form) ? addressKey(form) : null, postedKey, posting: ps.shipping === 'working', shipping: ps.shipping, failedKey })
   const view = payView({
     delivery,
     settled,
@@ -696,15 +707,22 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
 
   const pay = async () => {
     if (payingRef.current) return // a double click cannot confirm twice
-    // The gate itself, read fresh at the press (never from the last render): the address in the form must be the
-    // one last priced, with nothing in flight, or the session still holds an older address and rate
-    const freshSettled = settledState({ delivery: psRef.current.delivery, formKey: addressComplete(formRef.current) ? addressKey(formRef.current) : null, postedKey: postedKeyRef.current, posting: shippingBusy.current || psRef.current.shipping === 'working', shipping: psRef.current.shipping })
-    if (!view.enabled || freshSettled !== 'ok') {
+    const actionsNow = actionsRef.current
+    const freshKey = addressComplete(formRef.current) ? addressKey(formRef.current) : null
+    const freshSettled = () => settledState({ delivery: psRef.current.delivery, formKey: addressComplete(formRef.current) ? addressKey(formRef.current) : null, postedKey: postedKeyRef.current, posting: shippingBusy.current || psRef.current.shipping === 'working', shipping: psRef.current.shipping, failedKey: null })
+    const liveFacts = (): { totalMinor: number | null; optionId: string | null } => {
+      const live = actionsRef.current?.getSession()
+      return { totalMinor: live?.total?.total?.minorUnitsAmount ?? null, optionId: drawnOptionId(live?.shipping?.shippingOption?.id, psRef.current.offers) }
+    }
+    const drawn = { totalMinor: session?.total?.total?.minorUnitsAmount ?? null, optionId: drawnId }
+    // The gate, decided by a pure function and read fresh at the press (refs and the live session, never the last render):
+    // the address is the one last priced, nothing is in flight, and what is drawn is what Stripe holds
+    const first = pressGate({ view, settled: freshSettled(), drawn, live: actionsNow ? liveFacts() : drawn, formKey: freshKey })
+    if (!first.ok) {
       // A press while the page is still updating does nothing; remember it, so a change that lands next is announced
       pressedAt.current = Date.now()
       focusFirstProblem()
-      // Always say why, in the alert line: the card alone missing, or the reason beside Pay
-      setPressMessage(cardPressMessage(view) ?? (freshSettled === 'updating' ? 'Finding delivery options.' : view.reason))
+      setPressMessage(first.message)
       return
     }
     setPressMessage(null)
@@ -741,6 +759,9 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
         setPayError(gate.message)
         return
       }
+      // The second look, after every await above: the address is still the one the first look saw and still priced
+      const second = pressGate({ view: { enabled: true, reason: null }, settled: freshSettled(), drawn: liveFacts(), live: liveFacts(), formKey: addressComplete(formRef.current) ? addressKey(formRef.current) : null, expectKey: freshKey })
+      if (!second.ok) { setPayError(second.message); return }
       let result
       try {
         result = await actions.confirm({ redirect: 'if_required' })
@@ -765,6 +786,8 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   }
 
   useEffect(() => { if (view.enabled) setPressMessage(null) }, [view.enabled])
+  // Any edit says its piece: the press message goes with it
+  useEffect(() => { setPressMessage(null) }, [form, email])
 
   // Offers are showing for this address but the session holds no shipping option (a rebuilt form on a session
   // that already has rates): apply the one admin named, once per set of offers. A click on any option applies it.
@@ -772,12 +795,12 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   useEffect(() => { autoTried.current = null }, [secret])
   useEffect(() => {
     if (!actionsReady || busy || paying) return
-    const next = autoPickId({ settled, sessionOptionId: session?.shipping?.shippingOption.id ?? null, offers: ps.offers, selectedId: ps.selectedId, tried: autoTried.current })
+    const next = autoPickId({ settled, sessionOptionId: drawnId, offers: ps.offers, selectedId: ps.selectedId, tried: autoTried.current })
     if (!next) return
     autoTried.current = next.key
     void pick(next.id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [actionsReady, busy, paying, settled, session, ps.offers, ps.selectedId])
+  }, [actionsReady, busy, paying, settled, session, drawnId, ps.offers, ps.selectedId])
 
   // A decline's words go when the customer fixes the card (Stripe turns canConfirm back on)
   useEffect(() => {
@@ -889,7 +912,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
 
   const rows = totalRows(session as never, delivery, shippingChosen, settled)
   // Only the session's own choice is drawn selected: an option admin named but the session does not hold is applied below, never just drawn
-  const chosenId = session?.shipping?.shippingOption.id ?? null
+  const chosenId = drawnId
   const showChoice = delivery === 'ship' && ps.shipping === 'offers' && !offersStale && ps.offers.length > 0
   const reasonId = 'pay-reason'
 
@@ -934,12 +957,12 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
                 <TextField ref={setField('email')} label="Email" type="email" inputMode="email" autoComplete="email" name="email" value={email} maxLength={320}
                   onChange={(v) => { setEmail(v); emailRef.current = v; setEmailRefused(false); setPayError(null) }}
                   onBlur={() => { setTouched((t) => new Set(t).add('email')); void syncEmail() }}
-                  error={fieldError('email', contactProblems)} />
+                  error={fieldError('email', contactProblems)} locked={paying} />
               </div>
               <TextField ref={setField('name')} label="Full name" autoComplete="name" name="name" value={form.name}
-                onChange={(v) => edit({ name: v })} onBlur={() => flushAddress('name')} error={fieldError('name', contactProblems)} />
+                onChange={(v) => edit({ name: v })} onBlur={() => flushAddress('name')} error={fieldError('name', contactProblems)} locked={paying} />
               <TextField ref={setField('phone')} label="Phone" optional type="tel" inputMode="tel" autoComplete="tel" name="phone" value={form.phone} maxLength={30}
-                onChange={(v) => edit({ phone: v })} onBlur={() => flushAddress('phone')} error={fieldError('phone', contactProblems)} />
+                onChange={(v) => edit({ phone: v })} onBlur={() => flushAddress('phone')} error={fieldError('phone', contactProblems)} locked={paying} />
             </div>
           </Step>
 
@@ -951,24 +974,24 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
                 <div className="grid gap-4 md:grid-cols-6">
                   <div className="md:col-span-6">
                     <TextField ref={setField('line1')} label="Address" autoComplete="shipping address-line1" name="address-line1" value={form.line1}
-                      onChange={(v) => edit({ line1: v })} onBlur={() => flushAddress('line1')} error={fieldError('line1', addressProblemsNow)} />
+                      onChange={(v) => edit({ line1: v })} onBlur={() => flushAddress('line1')} error={fieldError('line1', addressProblemsNow)} locked={paying} />
                   </div>
                   <div className="md:col-span-6">
                     <TextField label="Apartment, suite, etc." optional autoComplete="shipping address-line2" name="address-line2" value={form.line2}
-                      onChange={(v) => edit({ line2: v })} onBlur={() => flushAddress()} error={fieldError('line2', addressProblemsNow)} />
+                      onChange={(v) => edit({ line2: v })} onBlur={() => flushAddress()} error={fieldError('line2', addressProblemsNow)} locked={paying} />
                   </div>
                   <div className="md:col-span-3">
                     <TextField ref={setField('city')} label="City" autoComplete="shipping address-level2" name="city" value={form.city} maxLength={100}
-                      onChange={(v) => edit({ city: v })} onBlur={() => flushAddress('city')} error={fieldError('city', addressProblemsNow)} />
+                      onChange={(v) => edit({ city: v })} onBlur={() => flushAddress('city')} error={fieldError('city', addressProblemsNow)} locked={paying} />
                   </div>
                   <div className="md:col-span-2">
                     <StateSelect ref={setField('state') as never} value={form.state}
                       onChange={(v) => { edit({ state: v }); setTouched((t) => new Set(t).add('state')) }}
-                      onBlur={() => flushAddress('state')} error={fieldError('state', addressProblemsNow)} />
+                      onBlur={() => flushAddress('state')} error={fieldError('state', addressProblemsNow)} locked={paying} />
                   </div>
                   <div className="md:col-span-1">
                     <TextField ref={setField('postal_code')} label="ZIP" inputMode="numeric" autoComplete="shipping postal-code" name="postal-code" value={form.postal_code} maxLength={10}
-                      onChange={(v) => edit({ postal_code: v })} onBlur={() => flushAddress('postal_code')} error={fieldError('postal_code', addressProblemsNow)} />
+                      onChange={(v) => edit({ postal_code: v })} onBlur={() => flushAddress('postal_code')} error={fieldError('postal_code', addressProblemsNow)} locked={paying} />
                   </div>
                 </div>
                 <p className="mt-4 font-neue-haas text-sm text-gray-500">We ship within the 50 US states and DC.</p>
@@ -986,7 +1009,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
               ) : ps.shipping === 'working' || offersStale ? (
                 <p aria-live="polite" className="font-neue-haas text-base text-squarage-black/70">Finding delivery options...</p>
               ) : (
-                <DeliveryChoice offers={ps.offers} chosenId={chosenId} onPick={(id) => void pick(id)} error={pickError} />
+                <DeliveryChoice offers={ps.offers} chosenId={chosenId} onPick={(id) => void pick(id)} error={pickError} locked={paying} />
               )}
             </Step>
           )}

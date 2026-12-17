@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { parseStartAnswer, parseShippingAnswer, type StartData } from '../lib/checkout'
 import {
   POLL_GIVE_UP_MS,
-  priceHints, shownPrices, settledState, autoPickId, ORDER_CHANGED, CHECKOUT_UPDATED, canPostAddress, cardPressMessage, CARD_PRESS_MESSAGE,
+  drawnOptionId, pressGate, afterLoadPost, UPDATING_TOTAL, ADDRESS_CHANGED, priceHints, shownPrices, settledState, autoPickId, ORDER_CHANGED, CHECKOUT_UPDATED, canPostAddress, cardPressMessage, CARD_PRESS_MESSAGE,
   chargeFacts, shortStamp, PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
   emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
   parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
@@ -285,8 +285,7 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('totals: after a failed post with an old shipping on the session, no stale figure either', same(totalRows(sess, 'ship', true, 'unknown').map((r) => r.value), ['$450.00', 'Enter your address', 'Calculated at the next step', 'Not priced yet']))
   check('totals: with nothing chosen the session\'s own total shows as before', totalRows({ ...sess, total: { ...sess.total, shippingRate: m('$0.00', 0), total: m('$450.00', 45000) } }, 'ship', false, 'unknown')[3].value === '$450.00' && totalRows(sess, 'ship', true, 'ok')[3].value === '$760.17' && totalRows(sess, 'pickup', false, 'unknown')[1].value === 'Free pickup')
   const press = readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')
-  check('press: the pay gate re-reads the address state at the press (refs, not the last render) and refuses unless it is ok', /const freshSettled = settledState\(\{[^}]*formRef\.current[^}]*postedKeyRef\.current[^}]*shippingBusy\.current/.test(press) && /if \(!view\.enabled \|\| freshSettled !== 'ok'\) \{/.test(press))
-  check('press: the page\'s own press message never turns the reason beside Pay into the decline wording', /declined: cardError !== null/.test(press) && /setPressMessage\(cardPressMessage\(view\)/.test(press) && !/setCardError\(press\)/.test(press))
+  check('press: the page\'s own press message never turns the reason beside Pay into the decline wording', /declined: cardError !== null/.test(press) && !/setCardError\(first/.test(press) && !/setCardError\(press\)/.test(press) && /setPressMessage\(first\.message\)/.test(press))
 }
 
 // B: the price a start sends is the price the page last showed; a change is announced once
@@ -318,13 +317,37 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('pick: not while updating, unknown or with no offers', pick({ settled: 'updating' }) === null && pick({ settled: 'unknown' }) === null && pick({ offers: [] }) === null)
   check('pick: once per set of offers (a failed apply does not loop)', pick({ tried: 'r1,r2' }) === null && pick({ tried: 'r9' })?.key === 'r1,r2')
   const shownSrc = readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')
-  check('pick: the drawn selection is only the session\'s own', /const chosenId = session\?\.shipping\?\.shippingOption\.id \?\? null/.test(shownSrc))
   check('swallowed press: the notice asks for the card only when the form was rebuilt', swallowedPressNotice({ lines: [], subtotalCents: 1 }, { lines: [], subtotalCents: 2 }, 1000, 2000, true) === CHECKOUT_UPDATED && swallowedPressNotice({ lines: [], subtotalCents: 1 }, { lines: [], subtotalCents: 2 }, 1000, 2000, false) === ORDER_CHANGED)
   check('gate: a new client secret says the card again; the same secret does not', (() => { const sh = { lines: [], subtotalCents: 0 }; const res = parseStartAnswer(200, startJson({ lines: [], subtotalCents: 0, clientSecret: 'cs_test_B_secret_B' })); const g = payGate({ order: sh, secret: 'cs_test_A_secret_A', preTaxCents: 1, optionId: null }, res, { preTaxCents: 1, optionId: null }); return g.do === 'stop' && g.message === CHECKOUT_UPDATED })())
 }
 
 // R1: an edit made while the rebuilt form loads is posted after the load
-check('R1: the after-load effect also posts a complete address whose key differs from the posted one', /else if \(addressComplete\(formRef\.current\) && addressKey\(formRef\.current\) !== postedKeyRef\.current\) void postAddress\(\)/.test(readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')))
+
+// S1 to S3: the gate compares what is drawn with the live session, and looks again before confirm
+{
+  const key = addressKey(texas)
+  const view = (enabled: boolean, reason: string | null = null) => ({ enabled, reason })
+  const D = { totalMinor: 76017, optionId: 'r1' as string | null }
+  const gate = (o: Partial<Parameters<typeof pressGate>[0]>) => pressGate({ view: view(true), settled: 'ok', drawn: D, live: D, formKey: key, ...o })
+  check('gate: everything equal pays (cart, and each link shape reads the same: option present or none for a pickup)', gate({}).ok && gate({ drawn: { totalMinor: 45000, optionId: null }, live: { totalMinor: 45000, optionId: null } }).ok)
+  check('gate: the drawn total differs from the live session\'s: refused, "Updating the total."', (() => { const g = gate({ live: { ...D, totalMinor: 45000 } }); return !g.ok && g.message === UPDATING_TOTAL })())
+  check('gate: the drawn option differs from the live session\'s: refused the same way', (() => { const g = gate({ live: { ...D, optionId: 'r2' } }); return !g.ok && g.message === UPDATING_TOTAL })() && !gate({ live: { ...D, optionId: null } }).ok)
+  check('gate: the address changed after the first look (second look): refused with its own words', (() => { const g = gate({ expectKey: key, formKey: addressKey({ ...texas, postal_code: '78702' }) }); return !g.ok && g.message === ADDRESS_CHANGED })() && gate({ expectKey: key }).ok)
+  check('gate: the second look also refuses when pricing started or failed meanwhile', !gate({ expectKey: key, settled: 'updating' }).ok && !gate({ expectKey: key, settled: 'unknown' }).ok)
+  check('gate: Pay off for its own reason is refused with that reason; the card alone says the card', (() => { const a = gate({ view: view(false, 'Enter your name and email to continue.') }); const b = gate({ view: view(false, 'Enter your card details to pay.') }); return !a.ok && a.message === 'Enter your name and email to continue.' && !b.ok && b.message === 'Please complete your card details.' })())
+  check('gate: updating says finding options; unknown says to enter the address', (() => { const a = gate({ settled: 'updating' }); const b = gate({ settled: 'unknown' }); return !a.ok && a.message === 'Finding delivery options.' && !b.ok && /address/.test(b.message) })())
+  check('gate: every refusal has words', ([{ view: view(false) }, { settled: 'updating' }, { settled: 'unknown' }, { live: { ...D, totalMinor: 1 } }, { expectKey: 'x' }] as Partial<Parameters<typeof pressGate>[0]>[]).every((o) => { const g = gate(o as never); return !g.ok && g.message.length > 0 }))
+  const offers = [{ id: 'r1' }, { id: 'r2' }]
+  check('S2: a session option that is one of the offers is drawn; one that is not, or none, draws nothing', drawnOptionId('r2', offers) === 'r2' && drawnOptionId('zzz', offers) === null && drawnOptionId(null, offers) === null && drawnOptionId(undefined, offers) === null && drawnOptionId('r1', []) === null)
+  check('S2: with none drawn (an option not among the offers) the auto-pick may apply one of the page\'s own', autoPickId({ settled: 'ok', sessionOptionId: drawnOptionId('zzz', offers), offers: offers.map((o) => ({ ...o, kind: 'carrier' as const, label: 'x', amountCents: 1 })), selectedId: 'r2', tried: null })?.id === 'r2')
+  check('failed: the address whose pricing failed reads unknown (Not priced yet), not updating; a later edit is updating again', settledState({ delivery: 'ship', formKey: key, postedKey: null, posting: false, shipping: 'failed', failedKey: key }) === 'unknown' && settledState({ delivery: 'ship', formKey: addressKey({ ...texas, postal_code: '78702' }), postedKey: null, posting: false, shipping: 'failed', failedKey: key }) === 'updating' && settledState({ delivery: 'ship', formKey: key, postedKey: null, posting: true, shipping: 'failed', failedKey: key }) === 'updating')
+  check('R1: after the form loads, post a stored or typed address when the session has none (force); post a typed one that differs from the posted one; else nothing', afterLoadPost({ lacksAddress: true, hasStoredOrCompleteAddress: true, complete: true, formKey: key, postedKey: key }) === 'force' && afterLoadPost({ lacksAddress: false, hasStoredOrCompleteAddress: true, complete: true, formKey: key, postedKey: 'other' }) === 'post' && afterLoadPost({ lacksAddress: false, hasStoredOrCompleteAddress: true, complete: true, formKey: key, postedKey: key }) === null && afterLoadPost({ lacksAddress: false, hasStoredOrCompleteAddress: false, complete: false, formKey: null, postedKey: null }) === null)
+  const src = readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')
+  const parts = readFileSync(join(__dirname, '../components/checkout/parts.tsx'), 'utf8')
+  const fieldsSrc = readFileSync(join(__dirname, '../components/checkout/fields.tsx'), 'utf8')
+  check('lock: every contact and address field and the delivery options are locked while paying (source, nine places)', (src.match(/locked=\{paying\}/g) ?? []).length === 9 && /readOnly=\{locked\}/.test(fieldsSrc) && /disabled=\{locked\}/.test(fieldsSrc) && /disabled=\{locked\}/.test(parts))
+  check('S3: the press message clears on any edit of the form or email (source)', /useEffect\(\(\) => \{ setPressMessage\(null\) \}, \[form, email\]\)/.test(src))
+}
 
 // copy rule: no em dashes in customer-facing words
 {

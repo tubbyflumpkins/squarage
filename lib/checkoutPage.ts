@@ -536,6 +536,48 @@ export function autoPickId(i: { settled: Settled; sessionOptionId: string | null
   return i.tried === key ? null : { id, key }
 }
 
+// --- what is drawn is what Stripe holds ---------------------------------------------------------------
+
+/** The option to draw selected: the session's own, and only when it is one of the offers the page shows. Else none. */
+export function drawnOptionId(sessionOptionId: string | null | undefined, offers: { id: string }[]): string | null {
+  return sessionOptionId && offers.some((o) => o.id === sessionOptionId) ? sessionOptionId : null
+}
+
+export type Drawn = { totalMinor: number | null; optionId: string | null }
+
+export const UPDATING_TOTAL = 'Updating the total.'
+export const ADDRESS_CHANGED = 'Your address changed. Check the total, then pay.'
+
+/**
+ * The press gate, a pure decision run at the press and again right before confirm (after every await):
+ * Pay is off for its own reasons; the address in the form is the one last priced with nothing in flight;
+ * the total and the delivery option the page DRAWS are the live session's; and (second look) the address
+ * is still the one the first look saw. `expectKey` is that key; leave it undefined for the first look.
+ * A refusal carries the words to leave beside Pay.
+ */
+export function pressGate(i: {
+  view: { enabled: boolean; reason: string | null }
+  settled: Settled
+  drawn: Drawn
+  live: Drawn
+  formKey: string | null
+  expectKey?: string | null
+}): { ok: true } | { ok: false; message: string } {
+  if (!i.view.enabled) return { ok: false, message: cardPressMessage(i.view) ?? i.view.reason ?? 'One moment.' }
+  if (i.settled === 'updating') return { ok: false, message: 'Finding delivery options.' }
+  if (i.settled === 'unknown') return { ok: false, message: 'Enter your address to see delivery options.' }
+  if (i.drawn.totalMinor !== i.live.totalMinor || i.drawn.optionId !== i.live.optionId) return { ok: false, message: UPDATING_TOTAL }
+  if (i.expectKey !== undefined && i.formKey !== i.expectKey) return { ok: false, message: ADDRESS_CHANGED }
+  return { ok: true }
+}
+
+/** After the card form loads: post the stored or typed address (the session has none), or one typed while it loaded. */
+export function afterLoadPost(i: { lacksAddress: boolean; hasStoredOrCompleteAddress: boolean; complete: boolean; formKey: string | null; postedKey: string | null }): 'force' | 'post' | null {
+  if (i.lacksAddress && i.hasStoredOrCompleteAddress) return 'force'
+  if (i.complete && i.formKey !== i.postedKey) return 'post'
+  return null
+}
+
 /** Stripe's confirm answered `no longer active`: matched on the words only as a hint; the page asks its own server either way. */
 export const inactiveMessage = (message: string | null | undefined) => /no longer active/i.test(message ?? '')
 
@@ -651,10 +693,12 @@ export type Settled = 'ok' | 'updating' | 'unknown'
  * post. 'unknown': no complete address, or the last post failed or was refused (nothing priced for it).
  * A pickup has nothing to settle.
  */
-export function settledState(i: { delivery: Delivery; formKey: string | null; postedKey: string | null; posting: boolean; shipping: ShippingStatus }): Settled {
+export function settledState(i: { delivery: Delivery; formKey: string | null; postedKey: string | null; posting: boolean; shipping: ShippingStatus; failedKey?: string | null }): Settled {
   if (i.delivery !== 'ship') return 'ok'
   if (i.posting || i.shipping === 'working') return 'updating'
   if (i.formKey === null) return 'unknown'
+  // The last post for THIS address failed (after its quiet retries): nothing is being priced, say so
+  if (i.shipping === 'failed' && i.failedKey === i.formKey) return 'unknown'
   if (i.formKey !== i.postedKey) return 'updating'
   return i.shipping === 'offers' ? 'ok' : 'unknown'
 }
