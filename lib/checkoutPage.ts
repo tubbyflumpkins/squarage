@@ -5,6 +5,8 @@
 // Money on the page comes from Stripe's session, through the checkout object: this file only
 // chooses which words to put beside a figure Stripe gave, never adds one.
 import {
+  LINK_OPTION_MAX,
+  LINK_TOKEN,
   US_STATES,
   type Delivery,
   type LineChange,
@@ -49,6 +51,95 @@ export function parseStoredCheckout(raw: string | null | undefined, now: number)
 /** Only these three keys are ever written. */
 export function serializeStoredCheckout(stored: StoredCheckout): string {
   return JSON.stringify({ checkoutId: stored.checkoutId, email: stored.email, expiresAt: stored.expiresAt })
+}
+
+// --- a custom link's checkout: kept apart from the cart's, and never holding the token ----------------
+
+/** localStorage: a link's stored checkout. A different key from the cart's, so neither touches the other. */
+export const LINK_STORAGE_KEY = 'squarage_checkout_link_v1'
+/** localStorage: stamps of the status tokens of link checkouts, so the done page knows not to empty the cart. */
+export const LINK_PAYING_KEY = 'squarage_checkout_link_paying'
+/** sessionStorage: InitiateCheckout fired for this link checkout (the cart's mark is left alone). */
+export const LINK_INITIATED_KEY = 'squarage_checkout_link_initiated'
+
+export type LinkRef = { token: string; option: number }
+
+export type LinkParams = { kind: 'none' } | { kind: 'bad' } | { kind: 'link'; link: LinkRef }
+
+/**
+ * `/checkout?link=<token>&option=<n>`. With no `link` the page is the cart's. With one that is not
+ * a token of the right shape, or no option number, or an option that is not a number from 1 to 99:
+ * bad (the page says the link is not available and calls nothing).
+ */
+export function readLinkParams(search: string): LinkParams {
+  const params = new URLSearchParams(search)
+  if (!params.has('link')) return { kind: 'none' }
+  const token = params.get('link') ?? ''
+  const option = params.get('option') ?? ''
+  if (!LINK_TOKEN.test(token) || !/^\d{1,2}$/.test(option)) return { kind: 'bad' }
+  const n = Number(option)
+  if (n < 1 || n > LINK_OPTION_MAX) return { kind: 'bad' }
+  return { kind: 'link', link: { token, option: n } }
+}
+
+/** Where "Back to your design" goes: the link's own page, on the option the customer left. */
+export const designHref = (link: LinkRef) => `/custom/${link.token}?option=${link.option}`
+
+/**
+ * What ties a stored link checkout to its link and option, without being the token: the first 16 hex
+ * digits of a SHA-256 of both. Null when the browser has no SubtleCrypto (an insecure page): then
+ * nothing is stored, and the checkout simply does not resume.
+ */
+export async function linkStamp(link: LinkRef): Promise<string | null> {
+  const subtle = globalThis.crypto?.subtle
+  if (!subtle) return null
+  try {
+    const bytes = new TextEncoder().encode(`squarage-link-v1|${link.token}|${link.option}`)
+    const digest = new Uint8Array(await subtle.digest('SHA-256', bytes))
+    return [...digest.slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  } catch {
+    return null
+  }
+}
+
+/** The stored link checkout, only when it was made for this link and option (its stamp). Anything else is nothing. */
+export function parseStoredLinkCheckout(raw: string | null | undefined, now: number, stamp: string): StoredCheckout {
+  if (typeof raw !== 'string' || raw === '') return emptyStored()
+  try {
+    const data = JSON.parse(raw) as Record<string, unknown> | null
+    if (typeof data !== 'object' || data === null || data.link !== stamp) return emptyStored()
+  } catch {
+    return emptyStored()
+  }
+  return parseStoredCheckout(raw, now)
+}
+
+/** Four keys: the checkout id, the email, when it ends, and the link's stamp (a hash, never the token). */
+export function serializeStoredLinkCheckout(stored: StoredCheckout, stamp: string): string {
+  return JSON.stringify({ checkoutId: stored.checkoutId, email: stored.email, expiresAt: stored.expiresAt, link: stamp })
+}
+
+/** The stamps kept in LINK_PAYING_KEY (newest last, at most five). */
+export function addLinkPaying(raw: string | null | undefined, statusToken: string): string {
+  const stamp = shortStamp(statusToken)
+  let list: string[] = []
+  try {
+    const parsed = JSON.parse(raw ?? '[]')
+    if (Array.isArray(parsed)) list = parsed.filter((v): v is string => typeof v === 'string' && v.length <= 20)
+  } catch {
+    list = []
+  }
+  return JSON.stringify([...list.filter((v) => v !== stamp), stamp].slice(-5))
+}
+
+/** Whether this status token belongs to a link's checkout (this browser started it). */
+export function isLinkPaying(raw: string | null | undefined, statusToken: string): boolean {
+  try {
+    const parsed = JSON.parse(raw ?? '[]')
+    return Array.isArray(parsed) && parsed.includes(shortStamp(statusToken))
+  } catch {
+    return false
+  }
 }
 
 // --- the form ------------------------------------------------------------------------------------
@@ -162,6 +253,18 @@ export function changeNotices(changes: LineChange[], titleOf: (variantId: string
   return out
 }
 
+export const LINK_PRICE_NOTICE = 'The price of this design changed. Please check the total before you pay.'
+export const LINK_CHANGED_NOTICE = 'This order changed. Please check it before you pay.'
+export const LINK_NOT_AVAILABLE = 'This link is not available.'
+export const LINK_PAID = 'This link has been paid.'
+export const PICKUP_WORDS = 'Pick up in Los Angeles.'
+
+/** A link's one calm notice: the price moved, or (not expected) something else did. No item names: the link's line has no product page. */
+export function linkNotices(changes: LineChange[]): string[] {
+  if (changes.length === 0) return []
+  return [changes.some((c) => c.reason === 'price') ? LINK_PRICE_NOTICE : LINK_CHANGED_NOTICE]
+}
+
 /** The browser's cart after admin froze the lines: gone variants out, quantities as frozen. The prices are not stored. */
 export function cartAfterStart(storedLines: { variantId: string; quantity: number }[], data: StartData): { variantId: string; quantity: number }[] {
   const frozen = new Map(data.lines.filter((l) => l.variantId).map((l) => [l.variantId as string, l.quantity]))
@@ -176,10 +279,12 @@ export function cartAfterStart(storedLines: { variantId: string; quantity: numbe
   return next
 }
 
-export type Phase = 'loading' | 'ready' | 'empty' | 'closed' | 'unavailable'
+export type Phase = 'loading' | 'ready' | 'empty' | 'closed' | 'unavailable' | 'notfound'
 export type ShippingStatus = 'idle' | 'working' | 'offers' | 'no_rates' | 'refused' | 'failed'
 
 export type PageState = {
+  /** A custom link's checkout (not a cart's). Set by the first start event. */
+  link: boolean
   phase: Phase
   closedToken: string | null
   delivery: Delivery
@@ -195,12 +300,12 @@ export type PageState = {
   busy: number
 }
 
-export const initialState = (delivery: Delivery = 'ship'): PageState => ({
-  phase: 'loading', closedToken: null, delivery, start: null, clientSecret: null, notices: [], shipping: 'idle', offers: [], selectedId: null, refused: [], busy: 0,
+export const initialState = (delivery: Delivery = 'ship', link = false): PageState => ({
+  link, phase: 'loading', closedToken: null, delivery, start: null, clientSecret: null, notices: [], shipping: 'idle', offers: [], selectedId: null, refused: [], busy: 0,
 })
 
 export type PageEvent =
-  | { type: 'start'; result: StartResult; titleOf: (variantId: string | null) => string | null }
+  | { type: 'start'; result: StartResult; titleOf: (variantId: string | null) => string | null; link?: boolean }
   | { type: 'working' }
   | { type: 'shipping'; result: ShippingResult }
   | { type: 'picked'; id: string }
@@ -212,26 +317,31 @@ export function pageReducer(state: PageState, event: PageEvent): PageState {
   switch (event.type) {
     case 'start': {
       const { result } = event
+      const link = event.link ?? state.link
       if (result.kind === 'ok') {
         const d = result.data
         return {
           ...state,
+          link,
           phase: d.lines.length === 0 ? 'empty' : 'ready',
           closedToken: null,
-          delivery: d.delivery,
+          // A link's shape is admin's to say: a pickup shape (an invoice with no delivery) has no address
+          delivery: link && d.shipping.mode === 'pickup' ? 'pickup' : d.delivery,
           start: d,
           clientSecret: d.clientSecret,
-          notices: d.changes.length > 0 ? changeNotices(d.changes, event.titleOf) : state.notices,
+          notices: d.changes.length > 0 ? (link ? linkNotices(d.changes) : changeNotices(d.changes, event.titleOf)) : state.notices,
           shipping: d.options.length > 0 ? 'offers' : 'idle',
           offers: d.options,
           selectedId: d.selectedId,
           refused: [],
         }
       }
-      if (result.kind === 'closed') return { ...state, phase: 'closed', closedToken: result.statusToken }
-      if (result.kind === 'empty') return { ...state, phase: 'empty', start: null, clientSecret: null }
+      if (result.kind === 'closed') return { ...state, link, phase: 'closed', closedToken: result.statusToken }
+      // A link that cannot be paid, or has nothing to pay, is "not available"; a cart with nothing is empty
+      if (result.kind === 'not_found' || (link && result.kind === 'empty')) return { ...state, link, phase: 'notfound', start: null, clientSecret: null }
+      if (result.kind === 'empty') return { ...state, link, phase: 'empty', start: null, clientSecret: null }
       // Mid-page (an order is showing) a failed call keeps the page; only a first load gives up
-      return state.start ? state : { ...state, phase: 'unavailable' }
+      return state.start ? { ...state, link } : { ...state, link, phase: 'unavailable' }
     }
     case 'working':
       return { ...state, shipping: 'working', refused: [] }
@@ -323,12 +433,13 @@ export const inactiveMessage = (message: string | null | undefined) => /no longe
 
 // --- Pay never confirms an order the customer has not seen ------------------------------------------
 
-export type ShownOrder = { lines: { variantId: string | null; quantity: number; unitCents: number }[]; subtotalCents: number }
+export type ShownOrder = { lines: { variantId: string | null; quantity: number; unitCents: number; title?: string }[]; subtotalCents: number }
 
 /** The same lines (variant, quantity, unit price, in any order) and the same subtotal. */
 export function sameOrder(a: ShownOrder, b: ShownOrder): boolean {
   if (a.subtotalCents !== b.subtotalCents || a.lines.length !== b.lines.length) return false
-  const key = (l: ShownOrder['lines'][number]) => `${l.variantId ?? ''}|${l.quantity}|${l.unitCents}`
+  // A link's line has no variant: its title stands in
+  const key = (l: ShownOrder['lines'][number]) => `${l.variantId ?? `t:${l.title ?? ''}`}|${l.quantity}|${l.unitCents}`
   const left = a.lines.map(key).sort()
   const right = b.lines.map(key).sort()
   return left.every((k, i) => k === right[i])
@@ -372,6 +483,8 @@ export type Captured = { order: ShownOrder | null; secret: string | null } & Cha
 export function payGate(captured: Captured, result: StartResult, after: ChargeFacts): PayGate {
   if (result.kind === 'closed') return { do: 'closed', statusToken: result.statusToken }
   if (result.kind === 'empty') return { do: 'empty' }
+  // A link revoked while its customer was paying: the page shows that, and nothing is confirmed
+  if (result.kind === 'not_found') return { do: 'stop', message: LINK_NOT_AVAILABLE, apply: true }
   if (result.kind !== 'ok') return { do: 'stop', message: SHOP_UNREACHABLE, apply: false }
   const d = result.data
   if (secretChanged(captured.secret, d.clientSecret)) return { do: 'stop', message: CHECKOUT_UPDATED, apply: true }
