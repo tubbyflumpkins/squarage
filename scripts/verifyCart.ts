@@ -12,6 +12,7 @@ import {
   CART_FULL_NOTICE,
   CART_MAX_NOTICE,
   dropVariants,
+  minusAt,
   resolveCart,
   tryAddLine,
   addLine,
@@ -240,6 +241,16 @@ check('the notice is in the site voice, no em dash',
   const src = readFileSync(join(__dirname, '../lib/cart.ts'), 'utf8')
   check('lib/cart.ts uses no window, no localStorage, no React',
     !/\bwindow\b|localStorage|from 'react'/.test(src.replace(/\/\/.*$/gm, '')))
+}
+
+// the minus button
+check('minus above 1 takes one off, in both modes', minusAt(2, true).does === 'decrease' && minusAt(2, false).does === 'decrease' && minusAt(99, true).label === 'Decrease quantity')
+check('minus at 1 removes the line in admin mode, and says so to assistive tech', minusAt(1, true).does === 'remove' && minusAt(1, true).label === 'Remove item')
+check('minus at 1 does nothing with the catalog on Shopify, and keeps its old name', minusAt(1, false).does === 'nothing' && minusAt(1, false).label === 'Decrease quantity')
+{
+  const src = readFileSync(join(__dirname, '../components/CartItem.tsx'), 'utf8')
+  check('the drawer turns minus-removes on only in admin mode, and the X stays (source)',
+    /const MINUS_REMOVES_AT_ONE = catalogSource\(\) === 'admin'/.test(src) && /minusAt\(item\.quantity, MINUS_REMOVES_AT_ONE\)/.test(src) && /disabled=\{isUpdating \|\| minus\.does === 'nothing'\}/.test(src) && /onClick=\{handleRemove\}/.test(src))
 }
 
 console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)

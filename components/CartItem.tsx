@@ -3,6 +3,12 @@
 import { useState } from 'react'
 import Image from 'next/image'
 import { useCart } from '@/context/CartContext'
+import { catalogSource } from '@/lib/catalog'
+import { minusAt } from '@/lib/cart'
+
+// Minus at a quantity of 1 takes the line out of the cart. Admin mode only: with the catalog on
+// Shopify the minus stays off at 1, as it has always been. (Set this to `true` to turn it on there too.)
+const MINUS_REMOVES_AT_ONE = catalogSource() === 'admin'
 
 interface CartItemProps {
   item: any // Using any for now since Shopify SDK returns complex objects
@@ -55,6 +61,8 @@ export default function CartItem({ item }: CartItemProps) {
     }
   }
   
+  const minus = minusAt(item.quantity, MINUS_REMOVES_AT_ONE)
+
   return (
     <div className={`bg-cream p-4 rounded-lg relative ${isUpdating ? 'opacity-50' : ''}`}>
       {/* Remove Button - Top Right */}
@@ -104,10 +112,10 @@ export default function CartItem({ item }: CartItemProps) {
                 <span className="text-base font-neue-haas font-bold text-squarage-black">Quantity:</span>
                 <div className="flex items-center border border-squarage-black rounded-full overflow-hidden">
                   <button
-                    onClick={() => handleQuantityChange(item.quantity - 1)}
-                    disabled={isUpdating || item.quantity <= 1}
+                    onClick={() => (minus.does === 'remove' ? handleRemove() : handleQuantityChange(item.quantity - 1))}
+                    disabled={isUpdating || minus.does === 'nothing'}
                     className="w-6 h-6 flex items-center justify-center text-squarage-black disabled:text-gray-400 disabled:cursor-not-allowed"
-                    aria-label="Decrease quantity"
+                    aria-label={minus.label}
                   >
                     -
                   </button>

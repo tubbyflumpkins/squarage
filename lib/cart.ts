@@ -111,6 +111,16 @@ export function removeLine(cart: StoredCart, variantId: string): StoredCart {
   return { version: 1, lines: cart.lines.filter((l) => l.variantId !== variantId) }
 }
 
+/**
+ * What a line's minus does at this quantity, and what it is called for assistive tech. Above 1 it takes one
+ * off. At 1 it takes the line out of the cart when `removesAtOne` (admin mode); otherwise it does nothing
+ * (the Shopify cart's minus is off at 1, as it has always been).
+ */
+export function minusAt(quantity: number, removesAtOne: boolean): { does: 'decrease' | 'remove' | 'nothing'; label: string } {
+  if (quantity > MIN_QUANTITY) return { does: 'decrease', label: 'Decrease quantity' }
+  return removesAtOne ? { does: 'remove', label: 'Remove item' } : { does: 'nothing', label: 'Decrease quantity' }
+}
+
 type VariantRecord = ProductRecord['variants'][number]
 
 /** Finds a variant and its product in the catalog by the variant's id. */
