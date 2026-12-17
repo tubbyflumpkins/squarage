@@ -10,6 +10,9 @@ import { join } from 'node:path'
 import { parseStartAnswer, startRequestSchema, type StartResult } from '../lib/checkout'
 import {
   LINK_NOT_AVAILABLE,
+  cleanPrefill,
+  linkContactDefaults,
+  linePictureSrc,
   LINK_PAID,
   LINK_PRICE_NOTICE,
   LINK_CHANGED_NOTICE,
@@ -181,6 +184,26 @@ async function main() {
   for (const v of views) check(`switch unset: ${v.replace(LT, '<token>')} is untouched, nothing blocked`, safeAnalyticsAddress(v, false) === v && !addressHoldsToken(v, false) && !recordingBlocked(v, false) && same(gaPageParams(v, v, false), {}))
   check('switch unset: /checkout still redirects to /products and the three routes still 404', /catalogSource\(\) !== 'admin'\) redirect\('\/products'\)/.test(read('app/checkout/page.tsx')) && /catalogSource\(\) !== 'admin'\) return \{ response: notFound\(\) \}/.test(read('lib/checkoutGuard.ts')) && /openAndLimited\(request, 'start'/.test(read('app/api/checkout/route.ts')))
   check('switch unset: the link page\'s buttons still go to Shopify (payAction)', (() => { const src = read('lib/sharedDesign.ts'); return /if \(link\.checkout === 'site'\)[\s\S]{0,300}return option\.checkoutUrl \? \{ kind: 'url', href: option\.checkoutUrl \} : \{ kind: 'none' \}/.test(src) })())
+
+  // --- a line with no picture draws no box; the contact fields start from the link's customer ---
+  check('picture: a link line with no picture draws none', linePictureSrc({ variantId: null, imageSrc: null }) === null && linePictureSrc({ variantId: null, imageSrc: '' }) === null)
+  check('picture: a cart line with one is unchanged, with none draws none', linePictureSrc({ variantId: 'v1', imageSrc: 'https://cdn.shopify.com/a.jpg' }) === 'https://cdn.shopify.com/a.jpg' && linePictureSrc({ variantId: 'v1', imageSrc: null }) === null)
+  check('picture: a variantless line draws only https or a site path', linePictureSrc({ variantId: null, imageSrc: 'https://x.test/a.jpg' }) !== null && linePictureSrc({ variantId: null, imageSrc: '/images/a.jpg' }) !== null && linePictureSrc({ variantId: null, imageSrc: 'http://x.test/a.jpg' }) === null && linePictureSrc({ variantId: null, imageSrc: '//x.test/a.jpg' }) === null && linePictureSrc({ variantId: null, imageSrc: 'javascript:1' }) === null)
+  const partsSrc = read('components/checkout/parts.tsx')
+  check('picture: the summary and the order view draw the box only when there is a picture', /\{linePictureSrc\(line\) && \(\s*<div className="relative h-16/.test(partsSrc) && /\{linePictureSrc\(line\) && \(\s*<div className="h-16 w-16/.test(read('components/checkout/OrderView.tsx')))
+  const pre = cleanPrefill({ name: '  Ada   Invented ', email: ' ada@example.test ' })
+  check('prefill: name and email, tidied', same(pre, { name: 'Ada Invented', email: 'ada@example.test' }))
+  check('prefill: nothing, a bad email, a name with control characters are empty', same(cleanPrefill(null), { name: '', email: '' }) && cleanPrefill({ name: 'x', email: 'nope' }).email === '' && cleanPrefill({ name: 'a\u0007b', email: null }).name === '' && cleanPrefill({ name: 'x'.repeat(500) }).name.length === 200)
+  check('prefill: it carries only name and email (no phone key)', same(Object.keys(cleanPrefill({ name: 'a', email: 'a@b.co', phone: '555' } as never)).sort(), ['email', 'name']))
+  check('contact: the link\'s customer fills both when nothing is stored', same(linkContactDefaults('', pre), pre))
+  check('contact: a stored email for the same link wins over the pre-fill', linkContactDefaults('mine@example.test', pre).email === 'mine@example.test' && linkContactDefaults('mine@example.test', pre).name === 'Ada Invented')
+  check('contact: an unreadable link pre-fills nothing', same(linkContactDefaults('', cleanPrefill(null)), { name: '', email: '' }))
+  const pagePre = read('app/checkout/page.tsx')
+  check('contact: the server page reads the link only when the address has one, passes name and email only, and never logs', /link\.kind === 'link'/.test(pagePre) && /cleanPrefill\(\{ name: result\.share\.customerName, email: result\.share\.customerEmail \}\)/.test(pagePre) && !/console\./.test(pagePre))
+  check('contact: typed values win (the pre-fill is set once, in the first load only)', (page.match(/linkContactDefaults\(/g) ?? []).length === 1)
+
+  const dev = read('scripts/devStorefront.mjs')
+  check('dev script: LABS_API_URL defaults to the local labs, read before .env.local is loaded, and is passed on', /const labsUrl = process\.env\.LABS_API_URL \|\| 'http:\/\/127\.0\.0\.1:3200'/.test(dev) && dev.indexOf('const labsUrl') < dev.indexOf('loadEnvConfig(process.cwd()') && /LABS_API_URL: labsUrl/.test(dev) && /custom links are read from/.test(dev))
 
   // --- copy: no em dashes ---
   for (const file of ['lib/checkoutPage.ts', 'components/checkout/CheckoutPage.tsx', 'components/checkout/DonePage.tsx']) check(`copy: no em dash in ${file}`, !read(file).includes('—'))
