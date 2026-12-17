@@ -89,7 +89,7 @@ async function main() {
   check('stored: past its expiry is nothing', same(parseStoredLinkCheckout(raw, now + 120_000, a as string), { checkoutId: null, email: '', expiresAt: null }))
   check('stored: a cart\'s record is not a link\'s, and a link\'s record read as a cart\'s keeps no stamp', same(parseStoredLinkCheckout(serializeStoredCheckout(record), now, a as string), { checkoutId: null, email: '', expiresAt: null }) && !('link' in parseStoredCheckout(raw, now)))
   check('stored: unreadable is nothing, never a throw', same(parseStoredLinkCheckout('{nope', now, a as string), { checkoutId: null, email: '', expiresAt: null }) && same(parseStoredLinkCheckout(null, now, a as string), { checkoutId: null, email: '', expiresAt: null }) && same(parseStoredLinkCheckout('null', now, a as string), { checkoutId: null, email: '', expiresAt: null }))
-  check('stored: the link has its own key, apart from the cart\'s', LINK_STORAGE_KEY !== CHECKOUT_STORAGE_KEY)
+  check('stored: the link has its own key, apart from the cart\'s', (LINK_STORAGE_KEY as string) !== (CHECKOUT_STORAGE_KEY as string))
   const mark = addLinkPaying(null, ST)
   check('paying mark: a stamp of the status token, not the token', isLinkPaying(mark, ST) && !mark.includes(ST) && !isLinkPaying(mark, 'b'.repeat(32)) && !isLinkPaying(null, ST) && !isLinkPaying('{x', ST))
   check('paying mark: keeps the last five', (() => { let m: string | null = null; for (let i = 0; i < 7; i++) m = addLinkPaying(m, String(i).repeat(32)); return JSON.parse(m as string).length === 5 && isLinkPaying(m, '6'.repeat(32)) && !isLinkPaying(m, '0'.repeat(32)) })())
