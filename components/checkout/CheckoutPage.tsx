@@ -49,6 +49,8 @@ import {
   pageReducer,
   parseStoredCheckout,
   parseStoredLinkCheckout,
+  cleanPrefill,
+  linkContactDefaults,
   serializeStoredLinkCheckout,
   readLinkParams,
   linkStamp,
@@ -96,7 +98,7 @@ function rememberKind(statusToken: string, kind: 'cart' | 'link') {
   }
 }
 
-export default function CheckoutPage() {
+export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: { name: string; email: string } | null }) {
   const { state: cartState, removeFromCart, updateCartItem } = useCart()
   const [ps, dispatch] = useReducer(pageReducer, undefined, () => initialState('ship'))
   const [form, setForm] = useState<AddressForm>(emptyAddress())
@@ -343,7 +345,10 @@ export default function CheckoutPage() {
         const storedLink = stamp ? parseStoredLinkCheckout(rawLink, Date.now(), stamp) : parseStoredLinkCheckout(null, Date.now(), '')
         checkoutIdRef.current = storedLink.checkoutId
         expiresAtRef.current = storedLink.expiresAt
-        if (storedLink.email) { emailRef.current = storedLink.email; setEmail(storedLink.email) }
+        // The link's own customer fills Full name and Email; a record stored for this link (a resume) wins for the email
+        const defaults = linkContactDefaults(storedLink.email, cleanPrefill(linkCustomer))
+        if (defaults.email) { emailRef.current = defaults.email; setEmail(defaults.email) }
+        if (defaults.name) { const filled = { ...formRef.current, name: defaults.name }; formRef.current = filled; setForm(filled) }
         const result = await postStart(await buildStart('ship'))
         if (alive) applyStart(result)
         return

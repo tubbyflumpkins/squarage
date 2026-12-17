@@ -163,6 +163,37 @@ export function donePlan(kind: CheckoutKind | null): { clearCart: boolean; local
 /** The keys a checkout of this kind stores its record and its InitiateCheckout mark under. */
 export const storageKeysFor = (asLink: boolean) => (asLink ? { record: LINK_STORAGE_KEY, initiated: LINK_INITIATED_KEY } : { record: CHECKOUT_STORAGE_KEY, initiated: INITIATED_KEY })
 
+// --- a line's picture ---------------------------------------------------------------------------
+
+/**
+ * The picture to draw for a line, or null: then no picture box at all. A catalog line (it has a
+ * variant) draws what it has; a line with no variant (a link's, or any order line) draws only an
+ * https address or a path of this site, since next/image refuses other hosts.
+ */
+export function linePictureSrc(line: { variantId: string | null; imageSrc: string | null }): string | null {
+  const src = line.imageSrc
+  if (!src) return null
+  if (line.variantId) return src
+  return /^(https:\/\/|\/(?!\/))/i.test(src) ? src : null
+}
+
+// --- the contact fields of a link's checkout ---------------------------------------------------------
+
+/** What the link's own customer is (labs' name and email), cleaned for the two fields. Never a phone. */
+export function cleanPrefill(raw: { name?: string | null; email?: string | null } | null | undefined): { name: string; email: string } {
+  const name = typeof raw?.name === 'string' ? raw.name.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+  const email = typeof raw?.email === 'string' && emailValid(raw.email) ? raw.email.trim() : ''
+  return { name: UNSEEN.test(name) ? '' : name, email }
+}
+
+/**
+ * The first values of Full name and Email on a link's checkout: what this browser stored for the same
+ * link (a resume) wins over the link's own customer; what is typed later wins over both (state).
+ */
+export function linkContactDefaults(storedEmail: string, prefill: { name: string; email: string }): { name: string; email: string } {
+  return { name: prefill.name, email: storedEmail.trim() !== '' ? storedEmail : prefill.email }
+}
+
 // --- the form ------------------------------------------------------------------------------------
 
 export type AddressForm = { name: string; phone: string; line1: string; line2: string; city: string; state: string; postal_code: string }

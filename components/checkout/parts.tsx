@@ -1,7 +1,7 @@
 'use client'
 
 import type { FrozenLine, Offer } from '@/lib/checkout'
-import { lineMoney, offerDays, offerPrice, type TotalRow } from '@/lib/checkoutPage'
+import { lineMoney, linePictureSrc, offerDays, offerPrice, type TotalRow } from '@/lib/checkoutPage'
 import FastProductImage from '@/components/FastProductImage'
 
 /** Your order: every line from the START ANSWER's frozen lines, with a plain notice above when something changed. */
@@ -17,9 +17,11 @@ export function OrderSummary({ lines, notices }: { lines: FrozenLine[]; notices:
       <ul className="divide-y divide-gray-200">
         {lines.map((line, i) => (
           <li key={`${line.variantId ?? 'x'}-${i}`} className="flex gap-4 py-4 first:pt-0">
-            <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-gray-100">
-              <LineImage line={line} />
-            </div>
+            {linePictureSrc(line) && (
+              <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-gray-100">
+                <LineImage line={line} />
+              </div>
+            )}
             <div className="min-w-0 flex-1">
               <p className="font-neue-haas text-base font-medium text-squarage-black">{line.title}</p>
               {line.variantTitle && line.variantTitle !== 'Default Title' && <p className="font-neue-haas text-sm text-gray-500">{line.variantTitle}</p>}
