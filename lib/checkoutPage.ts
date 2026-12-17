@@ -425,6 +425,19 @@ export function pageReducer(state: PageState, event: PageEvent): PageState {
   }
 }
 
+/**
+ * Whether an address edit may be posted for pricing now. It needs a checkout and a delivery to ship.
+ * With the card form's object (`hasActions`) the post goes through it. Without one it may still be
+ * posted straight to admin when the page itself dropped the form: after "no rates" (the session was
+ * replaced and no form is shown until an address prices) or after the form failed to load twice.
+ * While the object is merely loading it waits: the effect that follows the load posts the address.
+ */
+export function canPostAddress(i: { hasActions: boolean; hasCheckoutId: boolean; delivery: Delivery; shipping: ShippingStatus; paymentFailed: boolean; phase: Phase }): boolean {
+  if (!i.hasCheckoutId || i.delivery !== 'ship' || i.phase !== 'ready') return false
+  if (i.hasActions) return true
+  return i.shipping === 'no_rates' || i.paymentFailed
+}
+
 export type AfterShipping =
   | { do: 'show' } // offers, no_rates or a refused address: the state already says it
   | { do: 'restart' } // the session can no longer be updated: start again with the same checkout id, then post the address again
@@ -485,7 +498,7 @@ export function payView(i: PayInput): PayView {
   }
   if (i.busy) return off('One moment.')
   // Stripe's canConfirm is also false until the card fields are complete
-  if (!i.canConfirm) return off(i.declined ? 'Change your card details to try again.' : 'Enter your card details to pay.')
+  if (!i.canConfirm) return off(i.declined ? CARD_DECLINED_REASON : CARD_REASON)
   return { show: true, enabled: true, label, reason: null }
 }
 
@@ -506,8 +519,22 @@ export function sameOrder(a: ShownOrder, b: ShownOrder): boolean {
   return left.every((k, i) => k === right[i])
 }
 
-export const ORDER_CHANGED = 'Your order changed. Check the total and pay again.'
-export const CHECKOUT_UPDATED = 'We updated your checkout. Check the details and pay again.'
+// The card fields are rebuilt empty whenever the checkout is updated under the customer, so both notices say so
+export const ORDER_CHANGED = 'Your order changed. The total is updated. Enter your card details again to pay.'
+export const CHECKOUT_UPDATED = 'We updated your checkout. Check the total and enter your card details again to pay.'
+export const CARD_REASON = 'Enter your card details to pay.'
+export const CARD_DECLINED_REASON = 'Change your card details to try again.'
+export const CARD_PRESS_MESSAGE = 'Please complete your card details.'
+
+/**
+ * A press of Pay while it is off. The reason beneath the button is small and easy to miss, and a press
+ * with the card fields empty (rebuilt after an update) otherwise looks like nothing happened: when the card
+ * is the only thing missing the page says so in its alert line. Any other reason is already on the page.
+ */
+export function cardPressMessage(view: { enabled: boolean; reason: string | null }): string | null {
+  if (view.enabled) return null
+  return view.reason === CARD_REASON || view.reason === CARD_DECLINED_REASON ? CARD_PRESS_MESSAGE : null
+}
 export const SHOP_UNREACHABLE = 'We could not reach the shop. Try again.'
 
 export type PayGate =

@@ -49,6 +49,8 @@ import {
   pageReducer,
   parseStoredCheckout,
   parseStoredLinkCheckout,
+  canPostAddress,
+  cardPressMessage,
   cleanPrefill,
   linkContactDefaults,
   serializeStoredLinkCheckout,
@@ -113,6 +115,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   const [cardError, setCardError] = useState<string | null>(null) // what Stripe said about the card
   const [syncFailed, setSyncFailed] = useState(false)
   const [paymentFailed, setPaymentFailed] = useState(false)
+  const paymentFailedRef = useRef(false)
   const [loadTick, setLoadTick] = useState(0)
   const [postedKey, setPostedKey] = useState<string | null>(null)
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
@@ -149,6 +152,7 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   const fieldRefs = useRef<Partial<Record<FieldKey, HTMLElement | null>>>({})
   const setField = (key: FieldKey) => (el: HTMLElement | null) => { fieldRefs.current[key] = el }
   psRef.current = ps
+  paymentFailedRef.current = paymentFailed
   formRef.current = form
   emailRef.current = email
 
@@ -487,9 +491,9 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
   }
 
   const postAddress = useCallback(async (force = false) => {
-    const actions = actionsRef.current
     const id = checkoutIdRef.current
-    if (!actions || !id || psRef.current.delivery !== 'ship') return
+    // Posts through the card form's object, or straight to admin when the page dropped the form itself (no rates, form failed)
+    if (!id || !canPostAddress({ hasActions: actionsRef.current !== null, hasCheckoutId: true, delivery: psRef.current.delivery, shipping: psRef.current.shipping, paymentFailed: paymentFailedRef.current, phase: psRef.current.phase })) return
     if (shippingBusy.current) return
     if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null } // a newer post replaces a waiting retry
     for (let round = 0; round < 3; round++) {
@@ -679,6 +683,9 @@ export default function CheckoutPage({ linkCustomer = null }: { linkCustomer?: {
       // A press while the page is still updating does nothing; remember it, so a change that lands next is announced
       pressedAt.current = Date.now()
       focusFirstProblem()
+      // The card is all that is missing (fields rebuilt empty after an update): say so, never nothing
+      const press = cardPressMessage(view)
+      if (press) setCardError(press)
       return
     }
     const actions = actionsRef.current

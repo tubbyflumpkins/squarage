@@ -8,10 +8,11 @@ import { join } from 'node:path'
 import { parseStartAnswer, parseShippingAnswer, type StartData } from '../lib/checkout'
 import {
   POLL_GIVE_UP_MS,
+  ORDER_CHANGED, CHECKOUT_UPDATED, canPostAddress, cardPressMessage, CARD_PRESS_MESSAGE,
   chargeFacts, shortStamp, PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
   emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
   parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
-  type AddressForm, type PayInput, type PageState, type ChargeFacts,
+  type ShippingStatus, type AddressForm, type PayInput, type PageState, type ChargeFacts,
 } from '../lib/checkoutPage'
 
 let checks = 0
@@ -206,17 +207,17 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   const gate = (order: typeof shown | null, result: ReturnType<typeof parseStartAnswer>, secretNow: string | null, charge: ChargeFacts = { preTaxCents: 111500, optionId: 'shr_1' }, after: ChargeFacts = charge) => payGate({ order, secret: secretNow, ...charge }, result, after)
   check('gate: unchanged order confirms', same(gate(shown, answer(), secret), { do: 'confirm' }))
   check('gate: the same lines in another order confirm', gate(shown, answer({ lines: [line('v2', 1, 10000), line('v1', 2, 50000)] }), secret).do === 'confirm')
-  check('gate: a price change stops (named in changes)', (() => { const g = gate(shown, answer({ changes: [{ variantId: 'v1', reason: 'price' }] }), secret); return g.do === 'stop' && g.apply && g.message === 'Your order changed. Check the total and pay again.' })())
+  check('gate: a price change stops (named in changes)', (() => { const g = gate(shown, answer({ changes: [{ variantId: 'v1', reason: 'price' }] }), secret); return g.do === 'stop' && g.apply && g.message === ORDER_CHANGED })())
   check('gate: a changed unit price with no change named still stops', gate(shown, answer({ lines: [line('v1', 2, 51000), line('v2', 1, 10000)], subtotalCents: 112000 }), secret).do === 'stop')
   check('gate: an item gone stops', gate(shown, answer({ lines: [line('v1', 2, 50000)], subtotalCents: 100000, changes: [{ variantId: 'v2', reason: 'gone' }] }), secret).do === 'stop')
   check('gate: lines that differ stop', gate(shown, answer({ lines: [line('v1', 3, 50000), line('v2', 1, 10000)], subtotalCents: 160000 }), secret).do === 'stop')
   check('gate: a different subtotal stops', gate(shown, answer({ subtotalCents: 1 }), secret).do === 'stop')
-  check('gate: a new client secret stops with its own words', (() => { const g = gate(shown, answer({ clientSecret: 'cs_test_B_secret_B' }), secret); return g.do === 'stop' && g.message === 'We updated your checkout. Check the details and pay again.' })())
+  check('gate: a new client secret stops with its own words', (() => { const g = gate(shown, answer({ clientSecret: 'cs_test_B_secret_B' }), secret); return g.do === 'stop' && g.message === CHECKOUT_UPDATED })())
   check('gate: retry stops and applies nothing', (() => { const g = gate(shown, parseStartAnswer(503, {}), secret); return g.do === 'stop' && !g.apply && g.message === 'We could not reach the shop. Try again.' })())
   check('gate: invalid stops too', gate(shown, parseStartAnswer(422, { problem: 'invalid' }), secret).do === 'stop')
   check('gate: closed goes to the closed view with its token', same(gate(shown, parseStartAnswer(409, { problem: 'closed', statusToken: TOKEN }), secret), { do: 'closed', statusToken: TOKEN }))
   check('gate: empty ends the checkout', gate(shown, parseStartAnswer(422, { problem: 'empty' }), secret).do === 'empty')
-  check('gate: the pre-tax amount moved with the lines unchanged (a repaired session) stops', (() => { const g = gate(shown, answer(), secret, { preTaxCents: 111500, optionId: 'shr_1' }, { preTaxCents: 121500, optionId: 'shr_1' }); return g.do === 'stop' && g.message === 'Your order changed. Check the total and pay again.' })())
+  check('gate: the pre-tax amount moved with the lines unchanged (a repaired session) stops', (() => { const g = gate(shown, answer(), secret, { preTaxCents: 111500, optionId: 'shr_1' }, { preTaxCents: 121500, optionId: 'shr_1' }); return g.do === 'stop' && g.message === ORDER_CHANGED })())
   check('gate: only tax moved (a pickup\'s tax appearing at the card ZIP) confirms: pre-tax is compared, not the total', (() => { const before = chargeFacts({ total: { total: { minorUnitsAmount: 110000 }, taxExclusive: { minorUnitsAmount: 0 } }, shipping: { shippingOption: { id: 'p' } } }); const after = chargeFacts({ total: { total: { minorUnitsAmount: 112153 }, taxExclusive: { minorUnitsAmount: 2153 } }, shipping: { shippingOption: { id: 'p' } } }); return gate(shown, answer(), secret, before, after).do === 'confirm' })())
   check('gate: pre-tax moved with tax unchanged stops', (() => { const before = chargeFacts({ total: { total: { minorUnitsAmount: 112153 }, taxExclusive: { minorUnitsAmount: 2153 } } }); const after = chargeFacts({ total: { total: { minorUnitsAmount: 122153 }, taxExclusive: { minorUnitsAmount: 2153 } } }); return gate(shown, answer(), secret, before, after).do === 'stop' })())
   check('gate: a session with no tax field is no tax, and a missing total is unknown, never NaN', chargeFacts({ total: { total: { minorUnitsAmount: 5000 } } }).preTaxCents === 5000 && chargeFacts({ total: {} }).preTaxCents === null && chargeFacts(null).preTaxCents === null && chargeFacts(undefined).optionId === null && chargeFacts({ total: { total: { minorUnitsAmount: NaN } } }).preTaxCents === null && gate(shown, answer(), secret, chargeFacts({ total: { total: { minorUnitsAmount: 5000 } } }), chargeFacts({ total: { total: { minorUnitsAmount: 5000 } } })).do === 'confirm')
@@ -228,12 +229,42 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('gate: only the captured order counts, never a later one: an answer equal to a LATER order but not the captured one stops', gate({ lines: [line('v1', 2, 50000)], subtotalCents: 100000 }, answer(), secret).do === 'stop')
   check('gate: nothing shown yet never confirms', gate(null, answer(), secret).do === 'stop')
   check('only an unchanged answer confirms', (['ok-changed', 'retry', 'closed', 'empty'] as const).every((k) => gate(shown, k === 'ok-changed' ? answer({ subtotalCents: 5 }) : k === 'retry' ? parseStartAnswer(500, null) : k === 'closed' ? parseStartAnswer(409, { problem: 'closed' }) : parseStartAnswer(422, { problem: 'empty' }), secret).do !== 'confirm'))
-  check('swallowed press: a changed order after a press in the window is announced', swallowedPressNotice(shown, { lines: [line('v1', 3, 50000), line('v2', 1, 10000)], subtotalCents: 160000 }, 1000, 5000) === 'Your order changed. Check the total and pay again.')
+  check('swallowed press: a changed order after a press in the window is announced', swallowedPressNotice(shown, { lines: [line('v1', 3, 50000), line('v2', 1, 10000)], subtotalCents: 160000 }, 1000, 5000) === ORDER_CHANGED)
   check('swallowed press: no press, an old press, an unchanged order or a missing order say nothing', swallowedPressNotice(shown, { ...shown, subtotalCents: 1 }, null, 5000) === null && swallowedPressNotice(shown, { ...shown, subtotalCents: 1 }, 1000, 1000 + PRESS_WINDOW_MS + 1) === null && swallowedPressNotice(shown, shown, 1000, 2000) === null && swallowedPressNotice(null, shown, 1000, 2000) === null)
   check('cart vs shown: equal, quantity, added, removed', !cartDiffers([{ variantId: 'v1', quantity: 2 }], [{ variantId: 'v1', quantity: 2 }]) && cartDiffers([{ variantId: 'v1', quantity: 3 }], [{ variantId: 'v1', quantity: 2 }]) && cartDiffers([{ variantId: 'v1', quantity: 2 }, { variantId: 'v2', quantity: 1 }], [{ variantId: 'v1', quantity: 2 }]) && cartDiffers([], [{ variantId: 'v1', quantity: 2 }]))
   const posted = addressKey(texas)
   check('offers stale: same address is fresh; an edit, an incomplete form or no posting is stale', !offersStale(texas, posted) && offersStale({ ...texas, postal_code: '78702' }, posted) && offersStale({ ...texas, city: '' }, posted) && offersStale(texas, null))
   check('offers stale: a typed character that is deleted again is fresh again', offersStale({ ...texas, line1: '1 Test Stx' }, posted) && !offersStale({ ...texas, line1: '1 Test St' }, posted))
+}
+
+// the next address edit is posted from every state (no rates with a new session, refusal, expired, failure)
+{
+  const base = { hasActions: true, hasCheckoutId: true, delivery: 'ship' as 'ship' | 'pickup', shipping: 'idle' as ShippingStatus, paymentFailed: false, phase: 'ready' as 'ready' | 'closed' | 'notfound' | 'unavailable' | 'loading' }
+  const can = (o: Partial<typeof base>) => canPostAddress({ ...base, ...o })
+  const ok = parseStartAnswer(200, startJson())
+  let st = pageReducer(initialState('ship'), { type: 'start', result: ok, titleOf: () => null })
+  check('post: a fresh ready page with its form object may post', can({}))
+  // good address, offers showing
+  st = pageReducer(st, { type: 'shipping', result: { kind: 'offers', options: [{ id: 'r1', kind: 'carrier', label: 'x', amountCents: 100 }], selectedId: 'r1', totals: { subtotalCents: 1, shippingCents: 1, taxCents: 0, totalCents: 2 } } })
+  check('post: with offers showing, an edit posts', can({ shipping: st.shipping }))
+  // bad address: no rates and a new client secret: the page drops the form object itself
+  st = pageReducer(st, { type: 'shipping', result: { kind: 'no_rates', clientSecret: 'cs_test_NEW_secret_NEW' } })
+  check('post: after no_rates the secret is the new one and the page shows no payment form', st.shipping === 'no_rates' && st.clientSecret === 'cs_test_NEW_secret_NEW')
+  check('post: STUCK BEFORE THE FIX: after no_rates with the form object dropped, the next edit must still post', can({ hasActions: false, shipping: st.shipping }))
+  // corrected address prices again
+  st = pageReducer(st, { type: 'shipping', result: { kind: 'offers', options: [{ id: 'r2', kind: 'carrier', label: 'x', amountCents: 100 }], selectedId: 'r2', totals: { subtotalCents: 1, shippingCents: 1, taxCents: 0, totalCents: 2 } } })
+  check('post: the corrected address brings the offers back, so the page shows the payment form again', st.shipping === 'offers' && st.phase === 'ready' && st.offers.length === 1)
+  check('post: no_rates a second time still posts the next edit', can({ hasActions: false, shipping: 'no_rates' }))
+  check('post: a 422 address refusal keeps the form object and the next edit posts', can({ shipping: pageReducer(st, { type: 'shipping', result: { kind: 'address', fields: ['state'] } }).shipping }))
+  check('post: after a network failure (failed) the next edit posts', can({ shipping: pageReducer(st, { type: 'shipping', result: { kind: 'retry' } }).shipping }))
+  check('post: after expired or closed (idle) the page restarts and an edit posts', can({ shipping: pageReducer(st, { type: 'shipping', result: { kind: 'expired' } }).shipping }))
+  check('post: a card form that failed to load (no object) still lets an address be priced', can({ hasActions: false, paymentFailed: true }))
+  check('post: a form object that is merely loading waits (the load posts the address after)', !can({ hasActions: false }))
+  check('post: no checkout, a pickup or a page that is not ready never posts', !can({ hasCheckoutId: false }) && !can({ delivery: 'pickup' }) && !can({ phase: 'closed' }) && !can({ phase: 'notfound' }) && !can({ phase: 'unavailable' }) && !can({ phase: 'loading' }))
+  // the notices tell the customer to enter the card again; a press with only the card missing says so
+  check('notices: both name the card and the total', /card details again/.test(ORDER_CHANGED) && /total/.test(ORDER_CHANGED) && /card details again/.test(CHECKOUT_UPDATED) && !ORDER_CHANGED.includes('\u2014') && !CHECKOUT_UPDATED.includes('\u2014'))
+  check('press: Pay off for the card alone says to complete it, also after a decline', cardPressMessage(payView({ delivery: 'pickup', ready: true, canConfirm: false, shippingChosen: false, contactOk: true, addressOk: true, shipping: 'idle', offersStale: false, busy: false, total: '$1.00' })) === CARD_PRESS_MESSAGE && cardPressMessage(payView({ delivery: 'pickup', ready: true, canConfirm: false, shippingChosen: false, contactOk: true, addressOk: true, shipping: 'idle', offersStale: false, busy: false, total: '$1.00', declined: true })) === CARD_PRESS_MESSAGE)
+  check('press: any other reason (contact, address, loading, busy) and an enabled Pay give no card message', cardPressMessage({ enabled: true, reason: null }) === null && cardPressMessage({ enabled: false, reason: 'Enter your name and email to continue.' }) === null && cardPressMessage({ enabled: false, reason: 'Loading the payment form.' }) === null && cardPressMessage({ enabled: false, reason: 'One moment.' }) === null)
 }
 
 // copy rule: no em dashes in customer-facing words
