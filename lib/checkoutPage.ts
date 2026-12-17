@@ -777,6 +777,9 @@ export const EDIT_QUIET_MS = 400
 export const EDIT_RETRY_MS = 3000
 export const ORDER_UPDATING = 'Updating your order.'
 export const ORDER_UPDATE_FAILED = 'We could not update your order. Try again.'
+/** After an edit of the order: the customer's delivery choice was kept at its new price. */
+export const DELIVERY_KEPT = 'Delivery was priced again.'
+/** After an edit of the order: the choice is no longer offered and the first offer is selected. */
 export const DELIVERY_REPRICED = 'Delivery was priced again. Check your delivery choice.'
 export const MAX_LINE_QUANTITY = 99
 
@@ -874,13 +877,27 @@ export function cartPutBack(stored: readonly CartRef[], frozen: readonly { varia
 }
 
 /**
- * An edit of the order prices the delivery again, and Stripe then holds the first of the new offers.
- * True when that is another option (by its name) than the one the customer had: the page says so.
+ * An edit of the order prices the delivery again: the offers get new ids and Stripe selects the first.
+ * The customer's own choice is kept where it still exists: the offer of the same kind and name is the
+ * one to select (`pickId`, null when it already is the selected one), at its new price, and the page
+ * says the delivery was priced again. With no such offer the first stays selected and the page asks the
+ * customer to check. Nothing for a link (its delivery is admin's fixed shape and it has no edits), with
+ * no earlier choice (a pickup, nothing chosen yet), or with no offers to choose from yet.
  */
-export function choiceMoved(beforeLabel: string | null, offers: readonly { id: string; label: string }[], selectedId: string | null): boolean {
-  if (beforeLabel === null || offers.length === 0) return false
-  const now = offers.find((o) => o.id === selectedId) ?? offers[0]
-  return now.label !== beforeLabel
+export function choiceAfterEdit(i: {
+  link: boolean
+  before: { kind: string; label: string } | null
+  offers: readonly { id: string; kind: string; label: string }[]
+  selectedId: string | null
+}): { pickId: string | null; notice: string | null } {
+  if (i.link || !i.before || i.offers.length === 0) return { pickId: null, notice: null }
+  const before = i.before
+  const selected = i.selectedId && i.offers.some((o) => o.id === i.selectedId) ? i.selectedId : i.offers[0].id
+  const same = i.offers.filter((o) => o.kind === before.kind && o.label === before.label)
+  if (same.length === 0) return { pickId: null, notice: DELIVERY_REPRICED }
+  // Two offers of one name: the selected one if it is among them, else the first of them
+  const keep = same.find((o) => o.id === selected) ?? same[0]
+  return { pickId: keep.id === selected ? null : keep.id, notice: DELIVERY_KEPT }
 }
 
 // --- the card form's total is the total of what the page shows ----------------------------------------

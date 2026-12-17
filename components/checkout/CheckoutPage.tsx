@@ -20,7 +20,7 @@ import { useCart } from '@/context/CartContext'
 import { catalogApi } from '@/lib/catalog'
 import { findVariant, parseStoredCart, CART_STORAGE_KEY } from '@/lib/cart'
 import { trackMetaEvent } from '@/lib/metaPixel'
-import type { Delivery, ShippingResult, StartResult } from '@/lib/checkout'
+import type { Delivery, Offer, ShippingResult, StartResult } from '@/lib/checkout'
 import {
   ADDRESS_REFUSED,
   CHECKOUT_NOTICE_KEY,
@@ -40,11 +40,10 @@ import {
   syncOutcome,
   repriceAfterEdit,
   ORDER_UPDATING,
-  choiceMoved,
+  choiceAfterEdit,
   EDIT_QUIET_MS,
   EDIT_RETRY_MS,
   ORDER_UPDATE_FAILED,
-  DELIVERY_REPRICED,
   type OrderSettled,
   type CartRef,
   offersStale as pricedForOtherAddress,
@@ -155,6 +154,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   // the cart sync, the address post and the first look of a press read the count (one update at a time)
   const sessionOut = useRef(0)
   const turn = useRef<Promise<unknown>>(Promise.resolve())
+  const pickRef = useRef<(id: string) => Promise<void>>(async () => {})
+  const keepChoiceRef = useRef<(before: { kind: string; label: string } | null, offers: Offer[], selectedId: string | null) => Promise<void>>(async () => {})
   const afterTurns = useRef<() => void>(() => {})
   // The form could not be made to read the session again after a call that ran outside its wrapper
   const [unread, setUnread] = useState(false)
@@ -179,6 +180,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const [postedKey, setPostedKey] = useState<string | null>(null)
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const [pickError, setPickError] = useState<string | null>(null)
+  const [choiceNotice, setChoiceNotice] = useState<string | null>(null) // after an edit of the order: what became of the delivery choice
+  // The delivery choice an edit of the order should keep, while the offers for the new lines are still to come (by the address post)
+  const choiceWanted = useRef<{ kind: string; label: string } | null>(null)
   const [pageNotice, setPageNotice] = useState<string | null>(null)
   // A custom link's checkout (/checkout?link=...&option=...). The token lives in this component's memory
   // only: storage holds a hash of it, never the token. null: the cart's checkout, exactly as before.
@@ -683,6 +687,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         postedKeyRef.current = key
         setPostedKey(key)
       }
+      // Offers that an edit of the order was waiting for: the customer's choice is kept where it is still offered
+      const wanted = choiceWanted.current
+      choiceWanted.current = null
+      if (wanted && result.kind === 'offers') await keepChoiceRef.current(wanted, result.options, result.selectedId)
       if (result.kind === 'no_rates' && secretChanged(before, result.clientSecret)) {
         if (before) dropEntry(before)
         actionsRef.current = null
@@ -750,6 +758,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     formRef.current = next
     setForm(next)
     setPayError(null) // the customer acted: a notice has said its piece
+    setChoiceNotice(null)
+    choiceWanted.current = null // another address: its offers are a new choice
     shippingRetries.current = 0
     restarts.current = 0
     if (addressTimer.current) clearTimeout(addressTimer.current)
@@ -784,6 +794,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     if (addressTimer.current) { clearTimeout(addressTimer.current); addressTimer.current = null }
     setBusy(true)
     setPayError(null)
+    setChoiceNotice(null)
+    choiceWanted.current = null
     try {
       const built = await buildStart(next)
       const done = await throughSession(() => postStart(built.request))
@@ -796,7 +808,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   }
 
   // --- the delivery choice ---
-  const pick = async (id: string) => {
+  const pick = async (id: string): Promise<void> => {
     const actions = actionsRef.current
     if (!actions) return
     setPickError(null)
@@ -804,6 +816,14 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     if (result.type === 'error') setPickError('That option is no longer offered. Choose again.')
     else dispatch({ type: 'picked', id })
   }
+  pickRef.current = pick
+  /** After an edit of the order priced the delivery again: keep the customer's choice where it is still offered, and say what happened. */
+  const keepChoice = async (before: { kind: string; label: string } | null, offers: Offer[], selectedId: string | null) => {
+    const keep = choiceAfterEdit({ link: linkRef.current !== null, before, offers, selectedId })
+    if (keep.pickId) await pickRef.current(keep.pickId)
+    setChoiceNotice(keep.notice)
+  }
+  keepChoiceRef.current = keepChoice
 
   // --- Pay ---
   const offersStale = delivery === 'ship' && pricedForOtherAddress(form, postedKey)
@@ -1030,9 +1050,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     restarts.current = 0
     setBusy(true)
     noteCart()
-    // The delivery option the customer has now, by its name: an edit prices the delivery again
+    // The delivery option the customer has now, by kind and name: an edit prices the delivery again (new ids, new prices)
     const live = liveFacts().optionId
-    const choiceBefore = current.delivery === 'ship' ? current.offers.find((o) => o.id === live)?.label ?? null : null
+    const chosen = current.delivery === 'ship' ? current.offers.find((o) => o.id === live) : undefined
+    const choiceBefore = chosen ? { kind: chosen.kind, label: chosen.label } : null
     try {
       const built = await buildStart(current.delivery)
       const done = await throughSession(() => postStart(built.request))
@@ -1068,7 +1089,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         if (repriceAfterEdit(d)) { postedKeyRef.current = null; setPostedKey(null) }
         const notice = swallowedPressNotice(before, { lines: d.lines, subtotalCents: d.subtotalCents }, pressedAt.current, Date.now(), secretChanged(current.clientSecret, d.clientSecret))
         if (notice) setPayError(notice)
-        else if (d.delivery === 'ship' && choiceMoved(choiceBefore, d.options, d.selectedId)) setPayError(DELIVERY_REPRICED)
+        // The customer's delivery choice: kept now when the new offers came with the answer, or when they come (the address post)
+        if (d.delivery === 'ship' && d.options.length > 0) await keepChoice(choiceBefore, d.options, d.selectedId)
+        else choiceWanted.current = d.delivery === 'ship' ? choiceBefore : null
       }
       pressedAt.current = null
     } finally {
@@ -1126,6 +1149,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     const current = psRef.current
     if (payingRef.current || linkRef.current || !current.start || current.phase !== 'ready') return
     setPayError(null) // the customer acted: a notice has said its piece
+    setChoiceNotice(null)
     setPressMessage(null)
     setEditFailed(false)
     markSyncFailed(false)
@@ -1339,7 +1363,11 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
                 // Also while an edit of the order is priced: the offers on screen were for the old lines, so none is shown
                 <p aria-live="polite" className="font-neue-haas text-base text-squarage-black/70">Finding delivery options...</p>
               ) : (
-                <DeliveryChoice offers={ps.offers} chosenId={chosenId} onPick={(id) => void pick(id)} error={pickError} locked={paying} />
+                <>
+                  <DeliveryChoice offers={ps.offers} chosenId={chosenId} onPick={(id) => { setChoiceNotice(null); void pick(id) }} error={pickError} locked={paying} />
+                  {/* After an edit of the order: what became of the delivery choice, until the customer chooses or edits again */}
+                  <p role="status" className="mt-3 font-neue-haas text-sm text-squarage-black/70 empty:hidden">{choiceNotice ?? ''}</p>
+                </>
               )}
             </Step>
           )}
