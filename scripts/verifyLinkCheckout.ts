@@ -15,6 +15,8 @@ import {
   PREFILL_TIMEOUT_MS,
   linkContactDefaults,
   linePictureSrc,
+  linePicture,
+  photoOriginsFrom,
   LINK_PAID,
   LINK_PRICE_NOTICE,
   LINK_CHANGED_NOTICE,
@@ -192,7 +194,14 @@ async function main() {
   check('picture: a cart line with one is unchanged, with none draws none', linePictureSrc({ variantId: 'v1', imageSrc: 'https://cdn.shopify.com/a.jpg' }) === 'https://cdn.shopify.com/a.jpg' && linePictureSrc({ variantId: 'v1', imageSrc: null }) === null)
   check('picture: a variantless line draws only https or a site path', linePictureSrc({ variantId: null, imageSrc: 'https://x.test/a.jpg' }) !== null && linePictureSrc({ variantId: null, imageSrc: '/images/a.jpg' }) !== null && linePictureSrc({ variantId: null, imageSrc: 'http://x.test/a.jpg' }) === null && linePictureSrc({ variantId: null, imageSrc: '//x.test/a.jpg' }) === null && linePictureSrc({ variantId: null, imageSrc: 'javascript:1' }) === null)
   const partsSrc = read('components/checkout/parts.tsx')
-  check('picture: the summary and the order view draw the box only when there is a picture', /\{linePictureSrc\(line\) && \(\s*<div className="relative h-16/.test(partsSrc) && /\{linePictureSrc\(line\) && \(\s*<div className="h-16 w-16/.test(read('components/checkout/OrderView.tsx')))
+  check('picture: one component draws the lines in the three places, and the box only when there is a picture (source)', /\{picture && \(\s*<div className="relative h-16/.test(partsSrc) && /const picture = linePicture\(line, photoOrigins\)/.test(partsSrc) && /<OrderLines lines=\{lines\}/.test(partsSrc) && /<OrderLines lines=\{order\.lines\} photoOrigins=\{photoOrigins\}/.test(read('components/checkout/OrderView.tsx')) && !/<li /.test(read('components/checkout/OrderView.tsx').split('order.shipments.map')[0]))
+  // an order's line carries no variant id: its product photo is known by where it is served from
+  const origins = photoOriginsFrom(['http://127.0.0.1:3100', 'https://photos.example.test/', undefined, '', 'not an address', 'ftp://x.test'])
+  check('photo origins: the two server values as origins, nothing else', same(origins, ['http://127.0.0.1:3100', 'https://photos.example.test']) && same(photoOriginsFrom([undefined, null, '']), []) && same(photoOriginsFrom(['https://a.test/x', 'https://a.test']), ['https://a.test']))
+  check('picture: an order line on a product photo origin is a product photo, also over http (the local admin)', same(linePicture({ variantId: null, imageSrc: 'http://127.0.0.1:3100/api/store/photo/abc' }, origins), { src: 'http://127.0.0.1:3100/api/store/photo/abc', how: 'product' }) && linePicture({ variantId: null, imageSrc: 'https://photos.example.test/a.jpg' }, origins)?.how === 'product')
+  check('picture: off those origins a variantless line is plain, and only https or a site path', linePicture({ variantId: null, imageSrc: 'https://x.test/a.jpg' }, origins)?.how === 'plain' && linePicture({ variantId: null, imageSrc: '/images/a.jpg' }, origins)?.how === 'plain' && linePicture({ variantId: null, imageSrc: 'http://x.test/a.jpg' }, origins) === null && linePicture({ variantId: null, imageSrc: 'http://127.0.0.1:3100.evil.test/a.jpg' }, origins) === null && linePicture({ variantId: null, imageSrc: 'javascript:1' }, origins) === null && linePicture({ variantId: null, imageSrc: 'http://127.0.0.1:3100/a.jpg' }) === null)
+  check('picture: a catalog line is a product photo whatever its origin; no picture is no box', linePicture({ variantId: 'v1', imageSrc: 'https://cdn.shopify.com/a.jpg' })?.how === 'product' && linePicture({ variantId: 'v1', imageSrc: null }, origins) === null && linePicture({ variantId: null, imageSrc: null }, origins) === null)
+  check('picture: the done page and the order page hand the server\'s photo origins to the order view (source)', /<DonePage photoOrigins=\{photoOrigins\(\)\} \/>/.test(read('app/checkout/done/page.tsx')) && /photoOrigins=\{photoOrigins\(\)\}/.test(read('app/order/[token]/page.tsx')) && /photoOriginsFrom\(\[process\.env\.ADMIN_STORE_URL, process\.env\.ADMIN_PHOTO_ORIGIN\]\)/.test(read('lib/checkoutServer.ts')))
   const pre = cleanPrefill({ name: '  Ada   Invented ', email: ' ada@example.test ' })
   check('prefill: name and email, tidied', same(pre, { name: 'Ada Invented', email: 'ada@example.test' }))
   check('prefill: nothing, a bad email, a name with control characters are empty', same(cleanPrefill(null), { name: '', email: '' }) && cleanPrefill({ name: 'x', email: 'nope' }).email === '' && cleanPrefill({ name: 'a\u0007b', email: null }).name === '' && cleanPrefill({ name: 'x'.repeat(500) }).name.length === 200)

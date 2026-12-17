@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
 import { tokenPageReferrer } from '@/lib/analyticsAddress'
 import { catalogSource } from '@/lib/catalog'
-import { adminStatus } from '@/lib/checkoutServer'
+import { adminStatus, photoOrigins } from '@/lib/checkoutServer'
 import OrderView from '@/components/checkout/OrderView'
 
 // An order, for later visits (the emails link here). Rendered per request from admin's status
@@ -39,7 +39,7 @@ export default async function OrderPage({ params }: { params: Promise<{ token: s
   // Outside any try/catch: notFound() works by throwing
   if (result.kind === 'not_found') notFound()
   if (result.kind === 'order') {
-    return <Frame><OrderView order={result.order} heading={`Order #${result.order.number}`} /></Frame>
+    return <Frame><OrderView order={result.order} heading={`Order #${result.order.number}`} photoOrigins={photoOrigins()} /></Frame>
   }
   const line =
     result.kind === 'confirming' ? 'We are confirming your payment. Reload this page in a minute.'

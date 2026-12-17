@@ -17,6 +17,7 @@ import {
   type StartResult,
   type StatusResult,
 } from '@/lib/checkout'
+import { photoOriginsFrom } from '@/lib/checkoutPage'
 
 const TIMEOUT_MS = 8_000
 /** The start call creates Stripe's session and can take longer on a loaded machine: it gets 20 seconds. A retried start is safe (admin reuses the open checkout for the same checkout id). */
@@ -94,4 +95,13 @@ export async function adminStatus(token: string): Promise<StatusResult> {
   const result = called.status === 404 && !called.isJson ? ({ kind: 'retry' } as const) : parseStatusAnswer(called.status, called.json)
   unparsed('status', called, result.kind)
   return result
+}
+
+/**
+ * The origins admin's product photos come from (the same two values next.config.js allows for
+ * next/image). The done page and the order page take them as a prop, to know a product photo on an
+ * order's line. Nothing secret: every product photo on the site already shows its origin.
+ */
+export function photoOrigins(): string[] {
+  return photoOriginsFrom([process.env.ADMIN_STORE_URL, process.env.ADMIN_PHOTO_ORIGIN])
 }

@@ -165,16 +165,53 @@ export const storageKeysFor = (asLink: boolean) => (asLink ? { record: LINK_STOR
 
 // --- a line's picture ---------------------------------------------------------------------------
 
+export type LinePicture = { src: string; how: 'product' | 'plain' }
+
+const originOf = (src: string): string => {
+  try {
+    return new URL(src).origin
+  } catch {
+    return '' // a path of this site, or nothing readable: no origin to compare
+  }
+}
+
 /**
- * The picture to draw for a line, or null: then no picture box at all. A catalog line (it has a
- * variant) draws what it has; a line with no variant (a link's, or any order line) draws only an
- * https address or a path of this site, since next/image refuses other hosts.
+ * The origins product photos are served from, out of the values the server holds for them (admin's own
+ * origin and, when there is one, the separate photo host). Anything that is not an http(s) address is left out.
  */
-export function linePictureSrc(line: { variantId: string | null; imageSrc: string | null }): string | null {
+export function photoOriginsFrom(values: readonly (string | null | undefined)[]): string[] {
+  const out: string[] = []
+  for (const value of values) {
+    if (!value) continue
+    try {
+      const url = new URL(value)
+      if ((url.protocol === 'http:' || url.protocol === 'https:') && !out.includes(url.origin)) out.push(url.origin)
+    } catch {
+      // not an address: no origin
+    }
+  }
+  return out
+}
+
+/**
+ * The picture to draw for a line and how, or null: then no picture box at all. A product photo
+ * (`product`) is drawn as every product photo on the site is: a catalog line (it has a variant), or an
+ * order's line (admin's order lines carry no variant id) whose picture is on one of the product photo
+ * origins. Any other picture (a link's line: no variant, no product page) is drawn plainly, and only
+ * from an https address or a path of this site.
+ */
+export function linePicture(line: { variantId: string | null; imageSrc: string | null }, photoOrigins: readonly string[] = []): LinePicture | null {
   const src = line.imageSrc
   if (!src) return null
-  if (line.variantId) return src
-  return /^(https:\/\/|\/(?!\/))/i.test(src) ? src : null
+  if (line.variantId) return { src, how: 'product' }
+  const origin = originOf(src)
+  if (origin !== '' && photoOrigins.includes(origin)) return { src, how: 'product' }
+  return /^(https:\/\/|\/(?!\/))/i.test(src) ? { src, how: 'plain' } : null
+}
+
+/** The picture's address alone (see linePicture), or null for no picture box. */
+export function linePictureSrc(line: { variantId: string | null; imageSrc: string | null }, photoOrigins: readonly string[] = []): string | null {
+  return linePicture(line, photoOrigins)?.src ?? null
 }
 
 // --- the contact fields of a link's checkout ---------------------------------------------------------

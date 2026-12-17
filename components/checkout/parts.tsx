@@ -1,8 +1,46 @@
 'use client'
 
+import type { ReactNode } from 'react'
 import type { FrozenLine, Offer } from '@/lib/checkout'
-import { lineMoney, linePictureSrc, offerDays, offerPrice, type TotalRow } from '@/lib/checkoutPage'
+import { lineMoney, linePicture, offerDays, offerPrice, type TotalRow } from '@/lib/checkoutPage'
 import FastProductImage from '@/components/FastProductImage'
+
+/**
+ * The lines of an order, drawn one way in the three places that show them: the checkout's "Your order"
+ * panel, the done page and the order page. A line with no picture has no picture box (the text takes
+ * the row). Under the title sits "Quantity N", or whatever `quantity` gives for the line (the checkout's
+ * controls).
+ */
+export function OrderLines({ lines, photoOrigins = [], quantity, className = '' }: {
+  lines: FrozenLine[]
+  /** Where product photos are served from: an order's line (no variant id) on one of them is a product photo. */
+  photoOrigins?: readonly string[]
+  quantity?: (line: FrozenLine, index: number) => ReactNode
+  className?: string
+}) {
+  return (
+    <ul className={`divide-y divide-gray-200 ${className}`}>
+      {lines.map((line, i) => {
+        const picture = linePicture(line, photoOrigins)
+        return (
+          <li key={`${line.variantId ?? 'x'}-${i}`} className="flex gap-4 py-4 first:pt-0">
+            {picture && (
+              <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-gray-100">
+                <LineImage src={picture.src} how={picture.how} />
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="font-neue-haas text-base font-medium text-squarage-black">{line.title}</p>
+              {line.variantTitle && line.variantTitle !== 'Default Title' && <p className="font-neue-haas text-sm text-gray-500">{line.variantTitle}</p>}
+              {quantity ? quantity(line, i) : <p className="font-neue-haas text-sm text-gray-500">Quantity {line.quantity}</p>}
+            </div>
+            <p className="font-neue-haas text-base tabular-nums text-squarage-black">{lineMoney(line.lineCents)}</p>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
 
 /** Your order: every line from the START ANSWER's frozen lines, with a plain notice above when something changed. */
 export function OrderSummary({ lines, notices }: { lines: FrozenLine[]; notices: string[] }) {
@@ -14,23 +52,7 @@ export function OrderSummary({ lines, notices }: { lines: FrozenLine[]; notices:
           {notices.map((n) => <p key={n}>{n}</p>)}
         </div>
       )}
-      <ul className="divide-y divide-gray-200">
-        {lines.map((line, i) => (
-          <li key={`${line.variantId ?? 'x'}-${i}`} className="flex gap-4 py-4 first:pt-0">
-            {linePictureSrc(line) && (
-              <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-gray-100">
-                <LineImage line={line} />
-              </div>
-            )}
-            <div className="min-w-0 flex-1">
-              <p className="font-neue-haas text-base font-medium text-squarage-black">{line.title}</p>
-              {line.variantTitle && line.variantTitle !== 'Default Title' && <p className="font-neue-haas text-sm text-gray-500">{line.variantTitle}</p>}
-              <p className="font-neue-haas text-sm text-gray-500">Quantity {line.quantity}</p>
-            </div>
-            <p className="font-neue-haas text-base tabular-nums text-squarage-black">{lineMoney(line.lineCents)}</p>
-          </li>
-        ))}
-      </ul>
+      <OrderLines lines={lines} />
     </section>
   )
 }
@@ -76,14 +98,12 @@ export function DeliveryChoice({ offers, chosenId, onPick, error, locked = false
 }
 
 /**
- * A line's picture. A catalog line's goes through FastProductImage as ever; a link's line (no variant, no
- * product page) may carry a picture from anywhere admin or labs keeps it, which next/image would refuse,
- * so it is a plain img (https or a path of this site only).
+ * A line's picture (see linePicture). A product photo goes through FastProductImage, as every product
+ * photo on the site does; any other picture (a link's line, from wherever admin or labs keeps it) is a
+ * plain img, since next/image would refuse its host.
  */
-export function LineImage({ line }: { line: Pick<FrozenLine, 'variantId' | 'imageSrc'> }) {
-  if (!line.imageSrc) return null
-  if (line.variantId) return <FastProductImage src={line.imageSrc} alt="" width={64} height={64} className="h-16 w-16 object-cover" />
-  if (!/^(https:\/\/|\/(?!\/))/i.test(line.imageSrc)) return null
+export function LineImage({ src, how }: { src: string; how: 'product' | 'plain' }) {
+  if (how === 'product') return <FastProductImage src={src} alt="" width={64} height={64} className="h-16 w-16 object-cover" />
   // eslint-disable-next-line @next/next/no-img-element
-  return <img src={line.imageSrc} alt="" width={64} height={64} loading="lazy" decoding="async" referrerPolicy="no-referrer" className="h-16 w-16 object-cover" />
+  return <img src={src} alt="" width={64} height={64} loading="lazy" decoding="async" referrerPolicy="no-referrer" className="h-16 w-16 object-cover" />
 }

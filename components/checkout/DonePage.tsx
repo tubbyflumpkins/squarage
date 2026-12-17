@@ -18,7 +18,7 @@ import OrderView from './OrderView'
 
 type Seen = { kind: string; order?: Order }
 
-export default function DonePage() {
+export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonly string[] }) {
   const { clearCart } = useCart()
   const [token, setToken] = useState<string | null | undefined>(undefined)
   const [seen, setSeen] = useState<Seen | null>(null)
@@ -90,13 +90,13 @@ export default function DonePage() {
     <main className="min-h-[100dvh] bg-cream pt-[60px] md:pt-[90px] lg:pt-[98px]">
       <div className="mx-auto max-w-xl px-4 py-8 md:px-8 md:py-12">
         <h1 className="mb-8 font-neue-haas text-3xl font-bold text-squarage-black md:text-4xl">Thank you</h1>
-        <Body token={token} view={view} order={seen?.order} fromLink={fromLink} />
+        <Body token={token} view={view} order={seen?.order} fromLink={fromLink} photoOrigins={photoOrigins} />
       </div>
     </main>
   )
 }
 
-function Body({ token, view, order, fromLink }: { token: string | null | undefined; view: DoneView; order?: Order; fromLink: boolean }) {
+function Body({ token, view, order, fromLink, photoOrigins }: { token: string | null | undefined; view: DoneView; order?: Order; fromLink: boolean; photoOrigins: readonly string[] }) {
   if (token === undefined) return <p aria-live="polite" className="font-neue-haas text-lg text-squarage-black/70">Loading...</p>
   if (token === null || view.kind === 'missing') {
     return (
@@ -106,7 +106,7 @@ function Body({ token, view, order, fromLink }: { token: string | null | undefin
     )
   }
   if (view.kind === 'paid' && order) {
-    return <OrderView order={order} orderHref={`/order/${token}`} heading={`Thank you. Your order #${order.number} is confirmed.`} />
+    return <OrderView order={order} orderHref={`/order/${token}`} heading={`Thank you. Your order #${order.number} is confirmed.`} photoOrigins={photoOrigins} />
   }
   if (fromLink && (view.kind === 'open' || view.kind === 'expired')) {
     return (

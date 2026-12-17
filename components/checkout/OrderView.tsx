@@ -1,13 +1,14 @@
 import type { Order } from '@/lib/checkout'
-import { deliveryWords, lineMoney, linePictureSrc, orderStateWords } from '@/lib/checkoutPage'
-import { LineImage } from './parts'
+import { deliveryWords, lineMoney, orderStateWords } from '@/lib/checkoutPage'
+import { OrderLines } from './parts'
 
 /**
- * An order as the status answer carries it: number, state in plain words, lines, totals, delivery
- * and city/state, a tracking link per shipment. It shows only what the answer holds, which has no
- * email, phone, name or street by design. Used by the done page and the order page.
+ * An order as the status answer carries it: number, state in plain words, lines (with their pictures),
+ * totals, delivery and city/state, a tracking link per shipment. It shows only what the answer holds,
+ * which has no email, phone, name or street by design. Used by the done page and the order page.
+ * `photoOrigins` comes from the server (lib/checkoutServer.ts): where product photos are served from.
  */
-export default function OrderView({ order, orderHref, heading }: { order: Order; orderHref?: string; heading: string }) {
+export default function OrderView({ order, orderHref, heading, photoOrigins = [] }: { order: Order; orderHref?: string; heading: string; photoOrigins?: readonly string[] }) {
   const rows: [string, string][] = [
     ['Subtotal', lineMoney(order.subtotalCents)],
     ...(order.discountCents > 0 ? ([['Discount', `-${lineMoney(order.discountCents)}`]] as [string, string][]) : []),
@@ -19,23 +20,8 @@ export default function OrderView({ order, orderHref, heading }: { order: Order;
       <h2 className="font-neue-haas text-2xl font-bold text-squarage-black md:text-3xl">{heading}</h2>
       <p className="mt-2 font-neue-haas text-lg text-squarage-black/80">{orderStateWords(order.state)}</p>
 
-      <ul className="mt-8 divide-y divide-gray-200">
-        {order.lines.map((line, i) => (
-          <li key={`${line.variantId ?? 'x'}-${i}`} className="flex gap-4 py-4 first:pt-0">
-            {linePictureSrc(line) && (
-              <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-gray-100">
-                <LineImage line={line} />
-              </div>
-            )}
-            <div className="min-w-0 flex-1">
-              <p className="font-neue-haas text-base font-medium text-squarage-black">{line.title}</p>
-              {line.variantTitle && line.variantTitle !== 'Default Title' && <p className="font-neue-haas text-sm text-gray-500">{line.variantTitle}</p>}
-              <p className="font-neue-haas text-sm text-gray-500">Quantity {line.quantity}</p>
-            </div>
-            <p className="font-neue-haas text-base tabular-nums text-squarage-black">{lineMoney(line.lineCents)}</p>
-          </li>
-        ))}
-      </ul>
+      {/* The same lines as the checkout's "Your order" panel, pictures included */}
+      <OrderLines lines={order.lines} photoOrigins={photoOrigins} className="mt-8" />
 
       <dl className="mt-6 space-y-2.5 border-t border-gray-200 pt-5 font-neue-haas text-base text-squarage-black">
         {rows.map(([label, value]) => (
