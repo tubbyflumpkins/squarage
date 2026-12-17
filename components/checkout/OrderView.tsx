@@ -1,6 +1,6 @@
 import type { Order } from '@/lib/checkout'
 import { deliveryWords, lineMoney, orderStateWords } from '@/lib/checkoutPage'
-import FastProductImage from '@/components/FastProductImage'
+import { LineImage } from './parts'
 
 /**
  * An order as the status answer carries it: number, state in plain words, lines, totals, delivery
@@ -23,7 +23,7 @@ export default function OrderView({ order, orderHref, heading }: { order: Order;
         {order.lines.map((line, i) => (
           <li key={`${line.variantId ?? 'x'}-${i}`} className="flex gap-4 py-4 first:pt-0">
             <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-gray-100">
-              {line.imageSrc ? <FastProductImage src={line.imageSrc} alt="" width={64} height={64} className="h-16 w-16 object-cover" /> : null}
+              <LineImage line={line} />
             </div>
             <div className="min-w-0 flex-1">
               <p className="font-neue-haas text-base font-medium text-squarage-black">{line.title}</p>
