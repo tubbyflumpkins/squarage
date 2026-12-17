@@ -2,8 +2,14 @@
 
 import type { ReactNode } from 'react'
 import type { FrozenLine, Offer } from '@/lib/checkout'
-import { lineMoney, linePicture, offerDays, offerPrice, type TotalRow } from '@/lib/checkoutPage'
+import { MAX_LINE_QUANTITY, ORDER_UPDATING, lineMoney, linePicture, offerDays, offerPrice, type TotalRow } from '@/lib/checkoutPage'
+import { minusAt } from '@/lib/cart'
 import FastProductImage from '@/components/FastProductImage'
+import { focusRing } from './fields'
+import { Bar } from './skeleton'
+
+/** A line as a page draws it: `pending` while its count was changed and admin has not priced it yet (no figure is drawn then). */
+export type DrawnLine = FrozenLine & { pending?: boolean }
 
 /**
  * The lines of an order, drawn one way in the three places that show them: the checkout's "Your order"
@@ -12,10 +18,10 @@ import FastProductImage from '@/components/FastProductImage'
  * controls).
  */
 export function OrderLines({ lines, photoOrigins = [], quantity, className = '' }: {
-  lines: FrozenLine[]
+  lines: DrawnLine[]
   /** Where product photos are served from: an order's line (no variant id) on one of them is a product photo. */
   photoOrigins?: readonly string[]
-  quantity?: (line: FrozenLine, index: number) => ReactNode
+  quantity?: (line: DrawnLine, index: number) => ReactNode
   className?: string
 }) {
   return (
@@ -32,9 +38,12 @@ export function OrderLines({ lines, photoOrigins = [], quantity, className = '' 
             <div className="min-w-0 flex-1">
               <p className="font-neue-haas text-base font-medium text-squarage-black">{line.title}</p>
               {line.variantTitle && line.variantTitle !== 'Default Title' && <p className="font-neue-haas text-sm text-gray-500">{line.variantTitle}</p>}
-              {quantity ? quantity(line, i) : <p className="font-neue-haas text-sm text-gray-500">Quantity {line.quantity}</p>}
+              {quantity?.(line, i) ?? <p className="font-neue-haas text-sm text-gray-500">Quantity {line.quantity}</p>}
             </div>
-            <p className="font-neue-haas text-base tabular-nums text-squarage-black">{lineMoney(line.lineCents)}</p>
+            {/* No figure for a count admin has not priced yet: a placeholder in its place */}
+            {line.pending
+              ? <div aria-hidden="true"><Bar width="3.5rem" line="h-6" bar="h-3.5" /></div>
+              : <p className="font-neue-haas text-base tabular-nums text-squarage-black">{lineMoney(line.lineCents)}</p>}
           </li>
         )
       })}
@@ -42,8 +51,34 @@ export function OrderLines({ lines, photoOrigins = [], quantity, className = '' 
   )
 }
 
-/** Your order: every line from the START ANSWER's frozen lines, with a plain notice above when something changed. */
-export function OrderSummary({ lines, notices }: { lines: FrozenLine[]; notices: string[] }) {
+/** The checkout's own cart controls: change a line's quantity, take it out. `locked` while a payment is being made. */
+export type LineEdit = { step: (variantId: string, delta: 1 | -1) => void; remove: (variantId: string) => void; locked: boolean }
+
+/** Minus, the count, plus and Remove for one line, as the cart drawer has them, in the page's soft style. Minus at 1 removes. */
+function QuantityControls({ line, edit }: { line: DrawnLine; edit: LineEdit }) {
+  const id = line.variantId as string
+  const minus = minusAt(line.quantity, true)
+  const round = `flex h-10 w-10 items-center justify-center rounded-full font-neue-haas text-lg leading-none text-squarage-black/70 transition-colors duration-200 hover:text-squarage-black disabled:cursor-not-allowed disabled:text-gray-300 ${focusRing}`
+  return (
+    <div className="mt-2 flex items-center gap-3">
+      <div role="group" aria-label={`Quantity, ${line.title}`} className="inline-flex items-center rounded-full border border-gray-300 bg-white">
+        <button type="button" onClick={() => edit.step(id, -1)} disabled={edit.locked} aria-label={`${minus.label}, ${line.title}`} className={round}>&minus;</button>
+        <span aria-live="polite" aria-atomic="true" className="min-w-[1.75rem] text-center font-neue-haas text-base font-medium tabular-nums text-squarage-black">
+          <span className="sr-only">Quantity </span>{line.quantity}
+        </span>
+        <button type="button" onClick={() => edit.step(id, 1)} disabled={edit.locked || line.quantity >= MAX_LINE_QUANTITY} aria-label={`Increase quantity, ${line.title}`} className={round}>+</button>
+      </div>
+      <button type="button" onClick={() => edit.remove(id)} disabled={edit.locked} aria-label={`Remove ${line.title}`} className={`inline-flex h-10 items-center rounded px-1 font-neue-haas text-sm text-gray-500 underline transition-colors duration-200 hover:text-squarage-black disabled:cursor-not-allowed disabled:text-gray-300 ${focusRing}`}>Remove</button>
+    </div>
+  )
+}
+
+/**
+ * Your order: every line from the START ANSWER's frozen lines, with a plain notice above when something
+ * changed. With `edit` (a cart's checkout, never a link's) each catalog line has the cart's controls.
+ * `updating`: an edit is being priced. `problem`: an update failed and the count was put back.
+ */
+export function OrderSummary({ lines, notices, updating = false, problem = null, edit }: { lines: DrawnLine[]; notices: string[]; updating?: boolean; problem?: string | null; edit?: LineEdit }) {
   return (
     <section aria-labelledby="order-heading">
       <h2 id="order-heading" className="mb-4 font-neue-haas text-xl font-bold text-squarage-black md:text-2xl">Your order</h2>
@@ -52,7 +87,11 @@ export function OrderSummary({ lines, notices }: { lines: FrozenLine[]; notices:
           {notices.map((n) => <p key={n}>{n}</p>)}
         </div>
       )}
-      <OrderLines lines={lines} />
+      {lines.length === 0 && updating
+        // The last line was taken out: the page's empty-cart words follow once admin has answered
+        ? <p aria-live="polite" className="font-neue-haas text-base text-squarage-black/70">{ORDER_UPDATING}</p>
+        : <OrderLines lines={lines} quantity={edit ? (line) => (line.variantId ? <QuantityControls line={line} edit={edit} /> : null) : undefined} />}
+      {problem && <p role="alert" className="mt-1 rounded-xl bg-squarage-yellow/20 px-4 py-3 font-neue-haas text-base text-squarage-black">{problem}</p>}
     </section>
   )
 }

@@ -535,17 +535,22 @@ export type PayInput = {
   declined?: boolean
   /** What the page shows belongs to the address in the form (see settledState). Default ok (a cart's older callers). */
   settled?: Settled
+  /** The lines the page shows are the cart's (see orderSettled). Default ok (a link, and older callers). */
+  order?: OrderSettled
 }
 
 export type PayView = { show: boolean; enabled: boolean; label: string; reason: string | null }
 
 /** Which words the Pay button wears and why it is disabled. The reason is shown beside the button. */
 export function payView(i: PayInput): PayView {
-  // No amount beside Pay while the total may belong to another address
-  const label = i.total && (i.settled ?? 'ok') === 'ok' ? `Pay ${i.total}` : 'Pay'
+  // No amount beside Pay while the total may belong to another address, or to lines the cart no longer holds
+  const label = i.total && (i.settled ?? 'ok') === 'ok' && (i.order ?? 'ok') === 'ok' ? `Pay ${i.total}` : 'Pay'
   if (i.delivery === 'ship' && i.shipping === 'no_rates') return { show: false, enabled: false, label, reason: null }
   const off = (reason: string): PayView => ({ show: true, enabled: false, label, reason })
   if (!i.ready) return off('Loading the payment form.')
+  // The cart was edited and the checkout does not hold the new lines yet (or could not take them)
+  if (i.order === 'updating') return off(ORDER_UPDATING)
+  if (i.order === 'failed') return off(ORDER_UPDATE_FAILED)
   if (!i.contactOk) return off('Enter your name and email to continue.')
   if (i.delivery === 'ship') {
     if (!i.addressOk) return off('Enter your address to see delivery options.')
@@ -592,7 +597,8 @@ export const TOTAL_CHANGED = 'The total changed. Check it, then pay.'
  * Pay is off for its own reasons; the address in the form is the one last priced with nothing in flight;
  * the total and the delivery option the page DRAWS are the live session's; and (second look) the address
  * is still the one the first look saw. `expectKey` is that key; leave it undefined for the first look.
- * A refusal carries the words to leave beside Pay.
+ * Before any of that, at both looks: the lines the page draws are the cart's (`order`), so an edit of the
+ * order that has not been priced yet refuses the press. A refusal carries the words to leave beside Pay.
  */
 export function pressGate(i: {
   view: { enabled: boolean; reason: string | null }
@@ -600,11 +606,16 @@ export function pressGate(i: {
   drawn: Drawn
   live: Drawn
   formKey: string | null
+  /** The lines the page shows are the cart's, read fresh at the look (see orderSettled). Default ok (a link). */
+  order?: OrderSettled
   /** Second look only: what the first look saw (the address key, the delivery kind, and the total and option the live session held). */
   expectKey?: string | null
   delivery?: Delivery
   expect?: { delivery: Delivery; facts: Drawn }
 }): { ok: true } | { ok: false; message: string } {
+  // First of all: the lines drawn are not the lines the session holds (an edit is waiting, in flight, or failed)
+  if (i.order === 'updating') return { ok: false, message: ORDER_UPDATING }
+  if (i.order === 'failed') return { ok: false, message: ORDER_UPDATE_FAILED }
   if (!i.view.enabled) return { ok: false, message: cardPressMessage(i.view) ?? i.view.reason ?? 'One moment.' }
   if (i.settled === 'updating') return { ok: false, message: 'Finding delivery options.' }
   if (i.settled === 'unknown') return { ok: false, message: 'Enter your address to see delivery options.' }
@@ -736,6 +747,120 @@ export function cartDiffers(stored: { variantId: string; quantity: number }[], s
   if (a.size !== b.size) return true
   for (const [id, q] of a) if (b.get(id) !== q) return true
   return false
+}
+
+// --- the order is edited (quantity, remove): on the page, in the drawer, in another tab ----------------
+
+/** Presses are gathered: the start call goes out after this much quiet, never one per press. */
+export const EDIT_QUIET_MS = 400
+/** A failed update is tried once more on its own after this long, before the count is put back. */
+export const EDIT_RETRY_MS = 3000
+export const ORDER_UPDATING = 'Updating your order.'
+export const ORDER_UPDATE_FAILED = 'We could not update your order. Try again.'
+export const DELIVERY_REPRICED = 'Delivery was priced again. Check your delivery choice.'
+export const MAX_LINE_QUANTITY = 99
+
+export type CartRef = { variantId: string; quantity: number }
+
+/** One cart, as a string to compare: the lines and their quantities, in order. */
+export const cartSignature = (lines: readonly CartRef[]): string => JSON.stringify(lines.map((l) => [l.variantId, l.quantity]))
+
+export type OrderSettled = 'ok' | 'updating' | 'failed'
+
+/**
+ * Whether the lines the page shows (the open checkout's) are the cart's. 'ok': they are, or admin has
+ * answered for exactly this cart and has nothing more to say (`answeredSig`: no endless asking). 'updating':
+ * the cart differs and a start call is in flight or about to go. 'failed': the cart differs and the last
+ * update failed (the page says so and offers Try again). A link's checkout is not the cart: always ok.
+ */
+export function orderSettled(i: { link: boolean; stored: readonly CartRef[]; shown: readonly { variantId: string | null; quantity: number }[] | null; syncing: boolean; answeredSig: string; failed: boolean }): OrderSettled {
+  if (i.link || i.shown === null) return 'ok'
+  if (i.syncing) return 'updating'
+  if (!cartDiffers([...i.stored], [...i.shown])) return 'ok'
+  if (cartSignature(i.stored) === i.answeredSig) return 'ok'
+  return i.failed ? 'failed' : 'updating'
+}
+
+/**
+ * Whether the order's new lines may be sent now. The call must go through the card form's object, so the
+ * form reads the session again afterwards (a call beside a form that is still loading could leave it
+ * showing the old total). So: with the object, yes. Without one, only when the page itself has no form
+ * (no rates for the address, or the form failed to load twice); while it is merely loading, wait.
+ */
+export function mayUpdateOrder(i: { hasActions: boolean; delivery: Delivery; shipping: ShippingStatus; paymentFailed: boolean }): boolean {
+  if (i.hasActions) return true
+  return (i.delivery === 'ship' && i.shipping === 'no_rates') || i.paymentFailed
+}
+
+/**
+ * After the order's lines changed, the delivery must be priced for them. Admin does it in the same call
+ * when it holds the address (the answer then carries the new offers). True when it did not (the answer is
+ * a delivery with no offers): the page then forgets which address it had priced, so the address in the
+ * form is posted again by the usual path.
+ */
+export function repriceAfterEdit(answer: { delivery: Delivery; options: readonly unknown[] }): boolean {
+  return answer.delivery === 'ship' && answer.options.length === 0
+}
+
+/** A line's quantity after a press of plus or minus: never above 99; 0 means the line goes (minus at 1 removes). */
+export function steppedQuantity(quantity: number, delta: 1 | -1): number {
+  return Math.max(0, Math.min(MAX_LINE_QUANTITY, quantity + delta))
+}
+
+export type SummaryLine<L> = L & { pending: boolean }
+
+/**
+ * The lines the "Your order" panel draws. With nothing waiting (`cart` null) they are the checkout's
+ * frozen lines. While the cart differs they take the cart's count at once: a line whose count changed
+ * is `pending` (its price is not known until admin has priced it: the panel draws no figure for it),
+ * and a line no longer in the cart is not drawn. A line with no variant (a link's) is never touched.
+ */
+export function summaryLines<L extends { variantId: string | null; quantity: number }>(frozen: readonly L[], cart: readonly CartRef[] | null): SummaryLine<L>[] {
+  if (cart === null) return frozen.map((line) => ({ ...line, pending: false }))
+  const now = new Map(cart.map((l) => [l.variantId, l.quantity]))
+  const out: SummaryLine<L>[] = []
+  for (const line of frozen) {
+    if (line.variantId === null) { out.push({ ...line, pending: false }); continue }
+    const quantity = now.get(line.variantId)
+    if (quantity === undefined) continue
+    out.push(quantity === line.quantity ? { ...line, pending: false } : { ...line, quantity, pending: true })
+  }
+  return out
+}
+
+/**
+ * The total rows while an edit of the order is being priced: no figure that belongs to the old lines.
+ * Every amount reads "Updating"; words that say something else is still needed stay as they are.
+ */
+export function rowsWhileOrderUpdates(rows: readonly TotalRow[]): TotalRow[] {
+  const words = new Set(['Free pickup', 'Enter your address', 'Calculated at the next step', 'Choose a delivery option', 'Not priced yet'])
+  return rows.map((row) => (words.has(row.value) ? row : { ...row, value: 'Updating' }))
+}
+
+/** What follows a failed update of the order: once more on its own for a call that did not get through; a refused cart is not asked again. */
+export function afterSyncFailure(kind: 'retry' | 'invalid', retries: number): 'again' | 'give_up' {
+  return kind === 'retry' && retries < 1 ? 'again' : 'give_up'
+}
+
+/**
+ * The cart after an update of the order failed for good: every line the checkout holds is put back as
+ * the checkout holds it (its count, and a removed line returns), in the checkout's order. A line the
+ * checkout does not hold (added elsewhere meanwhile) is kept, after them.
+ */
+export function cartPutBack(stored: readonly CartRef[], frozen: readonly { variantId: string | null; quantity: number }[]): CartRef[] {
+  const held = frozen.flatMap((l) => (l.variantId ? [{ variantId: l.variantId, quantity: l.quantity }] : []))
+  const ids = new Set(held.map((l) => l.variantId))
+  return [...held, ...stored.filter((l) => !ids.has(l.variantId)).map((l) => ({ variantId: l.variantId, quantity: l.quantity }))]
+}
+
+/**
+ * An edit of the order prices the delivery again, and Stripe then holds the first of the new offers.
+ * True when that is another option (by its name) than the one the customer had: the page says so.
+ */
+export function choiceMoved(beforeLabel: string | null, offers: readonly { id: string; label: string }[], selectedId: string | null): boolean {
+  if (beforeLabel === null || offers.length === 0) return false
+  const now = offers.find((o) => o.id === selectedId) ?? offers[0]
+  return now.label !== beforeLabel
 }
 
 export type Settled = 'ok' | 'updating' | 'unknown'

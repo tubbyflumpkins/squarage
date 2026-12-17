@@ -179,6 +179,14 @@ export function AdminCartProvider({ children }: { children: ReactNode }) {
     await refresh()
   }, [refresh])
 
+  // The checkout page puts the cart back as its open checkout holds it (an update of the order failed).
+  // What is written goes through the same reading rules as anything stored (ids, 1 to 99, at most 50 lines).
+  const replaceLines = useCallback(async (lines: { variantId: string; quantity: number }[]) => {
+    setError(null)
+    writeStored(parseStoredCart(serializeCart({ version: 1, lines })))
+    await refresh()
+  }, [refresh])
+
   const clear = useCallback(() => {
     clearCart()
     refresh()
@@ -218,11 +226,12 @@ export function AdminCartProvider({ children }: { children: ReactNode }) {
       updateCartItem,
       removeFromCart,
       clearCart: clear,
+      replaceLines,
       toggleCart,
       openCart,
       closeCart,
     }
-  }, [isOpen, lineItems, catalogReadable, storedCount, isLoading, error, addToCart, updateCartItem, removeFromCart, clear, toggleCart, openCart, closeCart])
+  }, [isOpen, lineItems, catalogReadable, storedCount, isLoading, error, addToCart, updateCartItem, removeFromCart, clear, replaceLines, toggleCart, openCart, closeCart])
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>
 }

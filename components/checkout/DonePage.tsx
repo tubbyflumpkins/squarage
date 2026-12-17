@@ -91,13 +91,13 @@ export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonl
     <main className="min-h-[100dvh] bg-cream pt-[60px] md:pt-[90px] lg:pt-[98px]">
       <div className="mx-auto max-w-xl px-4 py-8 md:px-8 md:py-12">
         <h1 className="mb-8 font-neue-haas text-3xl font-bold text-squarage-black md:text-4xl">Thank you</h1>
-        <Body token={token} view={view} order={seen?.order} fromLink={fromLink} photoOrigins={photoOrigins} ghostLines={fromLink ? 1 : Math.min(cart.lineItems.length || 2, 4)} />
+        <Body token={token} view={view} order={seen?.order} fromLink={fromLink} photoOrigins={photoOrigins} ghostLines={fromLink ? [true] : cart.lineItems.length > 0 ? cart.lineItems.map(() => false) : [false, false]} />
       </div>
     </main>
   )
 }
 
-function Body({ token, view, order, fromLink, photoOrigins, ghostLines }: { token: string | null | undefined; view: DoneView; order?: Order; fromLink: boolean; photoOrigins: readonly string[]; ghostLines: number }) {
+function Body({ token, view, order, fromLink, photoOrigins, ghostLines }: { token: string | null | undefined; view: DoneView; order?: Order; fromLink: boolean; photoOrigins: readonly string[]; ghostLines: readonly boolean[] }) {
   if (token === undefined) return <Waiting words="Loading your order" lines={ghostLines} />
   if (token === null || view.kind === 'missing') {
     return (
@@ -138,7 +138,7 @@ function Body({ token, view, order, fromLink, photoOrigins, ghostLines }: { toke
  * moves when it arrives. "Confirming your payment..." stays in words, in the heading's own place (with
  * room for the two lines the confirmed heading takes).
  */
-function Waiting({ words, shown = false, lines }: { words: string; shown?: boolean; lines: number }) {
+function Waiting({ words, shown = false, lines }: { words: string; shown?: boolean; lines: readonly boolean[] }) {
   return (
     <div aria-busy="true">
       <p role="status" className={shown ? 'min-h-[4rem] font-neue-haas text-2xl font-bold text-squarage-black md:min-h-[4.5rem] md:text-3xl' : 'sr-only'}>{words}</p>

@@ -27,6 +27,23 @@ import {
   DELIVERY_FAILED,
   INITIATED_KEY,
   cartDiffers,
+  cartSignature,
+  orderSettled,
+  steppedQuantity,
+  summaryLines,
+  rowsWhileOrderUpdates,
+  afterSyncFailure,
+  cartPutBack,
+  mayUpdateOrder,
+  repriceAfterEdit,
+  ORDER_UPDATING,
+  choiceMoved,
+  EDIT_QUIET_MS,
+  EDIT_RETRY_MS,
+  ORDER_UPDATE_FAILED,
+  DELIVERY_REPRICED,
+  type OrderSettled,
+  type CartRef,
   offersStale as pricedForOtherAddress,
   swallowedPressNotice,
   payGate,
@@ -116,7 +133,7 @@ function rememberKind(statusToken: string, kind: 'cart' | 'link') {
  * (no Deliver / Pick up choice). It decides nothing else: the page reads the address itself.
  */
 export default function CheckoutPage({ linkCustomer = null, linkPage = false }: { linkCustomer?: { name: string; email: string } | null; linkPage?: boolean }) {
-  const { state: cartState, removeFromCart, updateCartItem } = useCart()
+  const { state: cartState, removeFromCart, updateCartItem, replaceLines } = useCart()
   const [ps, dispatch] = useReducer(pageReducer, undefined, () => initialState('ship'))
   const [form, setForm] = useState<AddressForm>(emptyAddress())
   const [email, setEmail] = useState('')
@@ -129,12 +146,17 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const [stillWorking, setStillWorking] = useState(false)
   const [loadSlow, setLoadSlow] = useState(false) // the first start of the page is taking a while
   const [ghostLines, setGhostLines] = useState(2) // how many lines the loading placeholder draws (the cart's count, once read)
+  const addressOwed = useRef(false) // a forced address post that waited for an update of the order
   const [formInPlace, setFormInPlace] = useState(false) // Stripe's form has put something in its box (its own loader counts)
   const [payError, setPayError] = useState<string | null>(null) // a notice: the order changed, the shop could not be reached
   const [cardError, setCardError] = useState<string | null>(null) // what Stripe said about the card
   const [failedKey, setFailedKey] = useState<string | null>(null) // the address whose last pricing failed (after its quiet retries)
   const [pressMessage, setPressMessage] = useState<string | null>(null) // why a press of an off Pay did nothing (never Stripe's words)
   const [syncFailed, setSyncFailed] = useState(false)
+  const syncFailedRef = useRef(false)
+  // The cart while it is not what the open checkout holds (an edit waiting, in flight or failed); null when it is
+  const [orderView, setOrderView] = useState<{ state: OrderSettled; lines: CartRef[] } | null>(null)
+  const [editFailed, setEditFailed] = useState(false) // an update of the order failed and the cart was put back
   const [paymentFailed, setPaymentFailed] = useState(false)
   const paymentFailedRef = useRef(false)
   const [loadTick, setLoadTick] = useState(0)
@@ -165,6 +187,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const loadFailures = useRef(0)
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const syncRetryAt = useRef(0) // a failed update's own second try is not hurried by a refocus
   const busy = ps.busy > 0
   const setBusy = (on: boolean) => dispatch({ type: 'busy', on })
   const pressedAt = useRef<number | null>(null)
@@ -174,6 +197,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const setField = (key: FieldKey) => (el: HTMLElement | null) => { fieldRefs.current[key] = el }
   psRef.current = ps
   paymentFailedRef.current = paymentFailed
+  syncFailedRef.current = syncFailed
   formRef.current = form
   emailRef.current = email
 
@@ -285,6 +309,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // The shop answered: that one notice has no more to say (the "order changed" notice is not cleared here)
     setPayError((current) => (current === SHOP_UNREACHABLE ? null : current))
     const d = result.data
+    // The lines on the page are now this answer's: what the cart sync was last answered for is forgotten,
+    // unless this IS its answer (it then stands for the cart it sent)
+    if (!syncing.current) lastSyncSig.current = ''
     checkoutIdRef.current = d.checkoutId
     expiresAtRef.current = d.expiresAt
     persist()
@@ -546,6 +573,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // Posts through the card form's object, or straight to admin when the page dropped the form itself (no rates, form failed)
     if (!id || !canPostAddress({ hasActions: actionsRef.current !== null, hasCheckoutId: true, delivery: psRef.current.delivery, shipping: psRef.current.shipping, paymentFailed: paymentFailedRef.current, phase: psRef.current.phase })) return
     if (shippingBusy.current) return
+    // One update of the session at a time: while the order's new lines are being sent, the address waits (the update posts it when it ends)
+    if (syncing.current) { addressOwed.current = addressOwed.current || force; return }
     if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null } // a newer post replaces a waiting retry
     for (let round = 0; round < 3; round++) {
       const f = formRef.current
@@ -716,9 +745,11 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const shippingChosen = drawnId !== null
   // Whether the offers, the session's shipping and its total belong to the address in the form
   const settled = settledState({ delivery, formKey: addressComplete(form) ? addressKey(form) : null, postedKey, posting: ps.shipping === 'working', shipping: ps.shipping, failedKey })
+  const orderState: OrderSettled = orderView?.state ?? 'ok'
   const view = payView({
     delivery,
     settled,
+    order: orderState,
     ready: actionsReady && session !== null,
     canConfirm: session?.canConfirm === true,
     shippingChosen,
@@ -747,7 +778,12 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     return { totalMinor: live?.total?.total?.minorUnitsAmount ?? null, optionId: drawnOptionId(live?.shipping?.shippingOption?.id, psRef.current.offers) }
   }
   const drawnFacts = () => ({ totalMinor: session?.total?.total?.minorUnitsAmount ?? null, optionId: drawnId })
-  const firstLook = () => pressGate({ view, settled: freshSettled(), drawn: drawnFacts(), live: actionsRef.current ? liveFacts() : drawnFacts(), formKey: freshAddressKey() })
+  // Whether the lines drawn are the cart's, from the stored cart itself (an edit not yet priced refuses the press)
+  const freshOrder = (): OrderSettled => {
+    const current = psRef.current
+    return orderSettled({ link: linkRef.current !== null, stored: storedLines(), shown: current.phase === 'ready' ? current.start?.lines ?? null : null, syncing: syncing.current, answeredSig: lastSyncSig.current, failed: syncFailedRef.current })
+  }
+  const firstLook = () => pressGate({ order: freshOrder(), view, settled: freshSettled(), drawn: drawnFacts(), live: actionsRef.current ? liveFacts() : drawnFacts(), formKey: freshAddressKey() })
 
   const pay = async () => {
     if (payingRef.current) return // a double click cannot confirm twice
@@ -797,7 +833,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         return
       }
       // The second look, after every await above: the address is still the one the first look saw and still priced
-      const second = pressGate({ view: { enabled: true, reason: null }, settled: freshSettled(), drawn: liveFacts(), live: liveFacts(), formKey: freshAddressKey(), expectKey: seen.key, delivery: psRef.current.delivery, expect: { delivery: seen.delivery, facts: seen.facts } })
+      const second = pressGate({ order: freshOrder(), view: { enabled: true, reason: null }, settled: freshSettled(), drawn: liveFacts(), live: liveFacts(), formKey: freshAddressKey(), expectKey: seen.key, delivery: psRef.current.delivery, expect: { delivery: seen.delivery, facts: seen.facts } })
       if (!second.ok) { setPayError(second.message); return }
       let result
       try {
@@ -828,6 +864,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
 
   // A press message goes when its reason no longer holds (the gate now passes), and with any edit (below)
   useEffect(() => { if (pressMessage !== null && firstLook().ok) setPressMessage(null) })
+  // "Updating your order." goes when the order is settled again, whatever else Pay still waits for
+  useEffect(() => { if (orderState === 'ok') setPressMessage((message) => (message === ORDER_UPDATING ? null : message)) }, [orderState])
   // Any edit says its piece: the press message goes with it
   useEffect(() => { setPressMessage(null) }, [form, email])
 
@@ -836,13 +874,13 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const autoTried = useRef<string | null>(null)
   useEffect(() => { autoTried.current = null }, [secret])
   useEffect(() => {
-    if (!actionsReady || busy || paying) return
+    if (!actionsReady || busy || paying || orderState !== 'ok') return
     const next = autoPickId({ settled, sessionOptionId: drawnId, offers: ps.offers, selectedId: ps.selectedId, tried: autoTried.current })
     if (!next) return
     autoTried.current = next.key
     void pick(next.id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [actionsReady, busy, paying, settled, session, drawnId, ps.offers, ps.selectedId])
+  }, [actionsReady, busy, paying, orderState, settled, session, drawnId, ps.offers, ps.selectedId])
 
   // A decline's words go when the card is edited: Stripe's canConfirm changes from what it was once the decline settled
   // (it does not always turn off after a decline, so "canConfirm is true" is not "the card was fixed")
@@ -856,45 +894,133 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     if (cardError !== null && !paying && declineBaseline.current !== null && session?.canConfirm !== undefined && session.canConfirm !== declineBaseline.current) setCardError(null)
   }, [session?.canConfirm, paying, cardError])
 
-  // --- the cart changed while the page is open (the drawer, another tab, a return to this tab) ---
+  // --- the cart changed while the page is open (its own controls, the drawer, another tab, a return to this tab) ---
+  const markSyncFailed = (on: boolean) => { syncFailedRef.current = on; setSyncFailed(on) }
+  const syncCartRef = useRef<() => Promise<void>>(async () => {})
+
+  /**
+   * Reads the cart again: what the order panel and Pay show for it (orderView), and, when it is not what the
+   * checkout holds, one start call after EDIT_QUIET_MS of quiet (presses are gathered, never one call per press).
+   */
+  const noteCart = useCallback((quiet: number = EDIT_QUIET_MS) => {
+    const current = psRef.current
+    const state = orderSettled({ link: linkRef.current !== null, stored: storedLines(), shown: current.phase === 'ready' ? current.start?.lines ?? null : null, syncing: syncing.current, answeredSig: lastSyncSig.current, failed: syncFailedRef.current })
+    const lines = state === 'ok' ? [] : storedLines()
+    setOrderView((was) => {
+      if (state === 'ok') return null
+      return was && was.state === state && cartSignature(was.lines) === cartSignature(lines) ? was : { state, lines }
+    })
+    if (syncing.current) return // the update in flight reads the cart again when it ends
+    if (syncTimer.current) { clearTimeout(syncTimer.current); syncTimer.current = null }
+    if (state !== 'updating') return
+    syncTimer.current = setTimeout(() => void syncCartRef.current(), Math.max(quiet, syncRetryAt.current - Date.now()))
+  }, [])
+
   const syncCart = useCallback(async () => {
     const current = psRef.current
     if (linkRef.current) return // a link's checkout is not the cart: it never reads or follows it
     if (!current.start || current.phase !== 'ready' || syncing.current || payingRef.current) return
+    // One update of the session at a time: an address being priced, or a delivery change, goes first. And never
+    // beside a card form that is still loading (it would keep the old total): it waits, and the quiet timer asks again.
+    if (shippingBusy.current || current.busy > 0 || !mayUpdateOrder({ hasActions: actionsRef.current !== null, delivery: current.delivery, shipping: current.shipping, paymentFailed: paymentFailedRef.current })) { noteCart(); return }
     const stored = storedLines()
-    if (!cartDiffers(stored, current.start.lines)) return
-    const sig = JSON.stringify(stored)
+    if (!cartDiffers(stored, current.start.lines)) { noteCart(); return }
+    const sig = cartSignature(stored)
     if (sig === lastSyncSig.current) return
     lastSyncSig.current = sig
     syncing.current = true
     restarts.current = 0
     setBusy(true)
+    noteCart()
+    // The delivery option the customer has now, by its name: an edit prices the delivery again
+    const live = liveFacts().optionId
+    const choiceBefore = current.delivery === 'ship' ? current.offers.find((o) => o.id === live)?.label ?? null : null
     try {
       const request = await buildStart(current.delivery)
       const done = await throughSession(() => postStart(request))
       const before = current.start ? { lines: current.start.lines, subtotalCents: current.start.subtotalCents } : null
       const ok = applyStart(done.value)
       if (!ok && (done.value.kind === 'retry' || done.value.kind === 'invalid')) {
-        // One more try on its own, then the line and a button
         lastSyncSig.current = ''
-        if (syncRetries.current < 1) { syncRetries.current += 1; syncTimer.current = setTimeout(() => void syncCart(), 3000) } else setSyncFailed(true)
+        if (afterSyncFailure(done.value.kind, syncRetries.current) === 'again') {
+          // One more try on its own (the `finally` below arms it, after EDIT_RETRY_MS)
+          syncRetries.current += 1
+          syncRetryAt.current = Date.now() + EDIT_RETRY_MS
+        } else {
+          // For good: the lines the checkout holds are put back in the cart as it holds them (the count goes
+          // back, a removed line returns) and the page says so. Lines it does not hold (added elsewhere) stay,
+          // with the line and its button as before.
+          const now = storedLines()
+          const back = cartPutBack(now, current.start.lines)
+          if (replaceLines && cartSignature(back) !== cartSignature(now)) {
+            void replaceLines(back)
+            setEditFailed(true)
+          }
+          if (!replaceLines || cartDiffers(back, current.start.lines)) markSyncFailed(true)
+        }
       }
       if (done.value.kind === 'ok') {
         syncRetries.current = 0
-        setSyncFailed(false)
-        const notice = swallowedPressNotice(before, { lines: done.value.data.lines, subtotalCents: done.value.data.subtotalCents }, pressedAt.current, Date.now(), secretChanged(current.clientSecret, done.value.data.clientSecret))
+        syncRetryAt.current = 0
+        markSyncFailed(false)
+        setEditFailed(false)
+        const d = done.value.data
+        // The delivery is priced for the new lines: by admin in this very call (the offers came with the answer),
+        // or, when none came, by posting the address in the form again (the `finally` below does it)
+        if (repriceAfterEdit(d)) { postedKeyRef.current = null; setPostedKey(null) }
+        const notice = swallowedPressNotice(before, { lines: d.lines, subtotalCents: d.subtotalCents }, pressedAt.current, Date.now(), secretChanged(current.clientSecret, d.clientSecret))
         if (notice) setPayError(notice)
+        else if (d.delivery === 'ship' && choiceMoved(choiceBefore, d.options, d.selectedId)) setPayError(DELIVERY_REPRICED)
       }
       pressedAt.current = null
     } finally {
       syncing.current = false
       setBusy(false)
+      // A press gathered while this ran is sent next; an address typed meanwhile is priced now
+      noteCart()
+      const forced = addressOwed.current
+      addressOwed.current = false
+      void postAddress(forced)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [applyStart, buildStart])
-  useEffect(() => { void syncCart() }, [cartState.lineItems, syncCart])
+  }, [applyStart, buildStart, noteCart, postAddress, replaceLines])
+  syncCartRef.current = syncCart
+
+  // The page's own controls: the cart is changed at once (the drawer and the cart icon follow, it is one cart),
+  // the order panel shows the new count, and the checkout is updated by the same path as any other cart change.
+  const editCart = (change: () => void) => {
+    // Never while a payment is being made, never for a link (the handler must not depend on the controls being locked)
+    const current = psRef.current
+    if (payingRef.current || linkRef.current || !current.start || current.phase !== 'ready') return
+    setPayError(null) // the customer acted: a notice has said its piece
+    setPressMessage(null)
+    setEditFailed(false)
+    markSyncFailed(false)
+    syncRetries.current = 0
+    syncRetryAt.current = 0
+    change()
+    noteCart()
+  }
+  const stepLine = (variantId: string, delta: 1 | -1) => editCart(() => {
+    // The count as the cart holds it now (not as the last render drew it): two quick presses are two steps
+    const now = storedLines().find((l) => l.variantId === variantId)?.quantity
+    if (now === undefined) return
+    const next = steppedQuantity(now, delta)
+    if (next === now) return
+    // Both write the stored cart before they return
+    if (next === 0) void removeFromCart(variantId)
+    else void updateCartItem(variantId, next)
+  })
+  const removeLine = (variantId: string) => editCart(() => { void removeFromCart(variantId) })
+
+  // Any change of the cart, a new answer on the page, and the end of a payment attempt: read the cart again
+  useEffect(() => { noteCart() }, [cartState.lineItems, ps.start, ps.phase, paying, noteCart])
   useEffect(() => {
-    const onChange = () => void syncCart()
+    // Another tab or a return to this one: as above, and a failed update is tried again (as before)
+    const onChange = () => {
+      noteCart()
+      if (syncFailedRef.current) void syncCartRef.current()
+    }
     const onStorage = (event: StorageEvent) => { if (event.key === CART_STORAGE_KEY || event.key === null) onChange() }
     window.addEventListener('storage', onStorage)
     window.addEventListener('focus', onChange)
@@ -904,7 +1030,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       window.removeEventListener('focus', onChange)
       document.removeEventListener('visibilitychange', onChange)
     }
-  }, [syncCart])
+  }, [noteCart])
 
   // --- what shows ---
   const fieldError = (key: FieldKey, problems: FieldKey[]): string | null => {
@@ -922,7 +1048,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
           <p role="status" className="sr-only">Loading your checkout</p>
           {/* In the gap under the heading (its own height taken back), so the placeholders do not move when it appears */}
           {loadSlow && <p aria-live="polite" className="-mt-8 mb-2 h-6 font-neue-haas text-base text-squarage-black/60">{STILL_WORKING}</p>}
-          <CheckoutSkeleton link={linkPage} lines={ghostLines} />
+          {/* One placeholder line per cart line, with a variant's line where the cart already shows one */}
+          <CheckoutSkeleton link={linkPage} lines={cartState.lineItems.length > 0 ? cartState.lineItems.map(hasVariantLine) : Array.from({ length: ghostLines }, () => false)} />
         </div>
       </Shell>
     )
@@ -967,7 +1094,11 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     )
   }
 
-  const rows = totalRows(session as never, delivery, shippingChosen, settled, session?.shipping != null)
+  const sessionRows = totalRows(session as never, delivery, shippingChosen, settled, session?.shipping != null)
+  // While an edit of the order is being priced, no figure of the old lines
+  const rows = orderState === 'updating' ? rowsWhileOrderUpdates(sessionRows) : sessionRows
+  // The lines as the cart holds them now (a pressed count shows at once); a link's lines are fixed and have no controls
+  const shownLines = summaryLines(ps.start.lines, orderState === 'updating' && orderView ? orderView.lines : null)
   // Only the session's own choice is drawn selected: an option admin named but the session does not hold is applied below, never just drawn
   const chosenId = drawnId
   const showChoice = delivery === 'ship' && ps.shipping === 'offers' && !offersStale && ps.offers.length > 0
@@ -978,7 +1109,13 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       <div className="grid gap-y-10 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-x-14">
         <div className="lg:col-start-2 lg:row-start-1">
           <div className="lg:sticky lg:top-[128px]">
-            <OrderSummary lines={ps.start.lines} notices={ps.notices} />
+            <OrderSummary
+              lines={shownLines}
+              notices={ps.notices}
+              updating={orderState === 'updating'}
+              problem={editFailed ? ORDER_UPDATE_FAILED : null}
+              edit={linkView || ps.link ? undefined : { step: stepLine, remove: removeLine, locked: paying }}
+            />
             <div className="mt-6 hidden lg:block"><TotalsBlock rows={rows} /></div>
           </div>
         </div>
@@ -987,7 +1124,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
           {syncFailed && (
             <div role="alert" className="mb-6 rounded-xl bg-squarage-yellow/20 px-4 py-3 font-neue-haas text-base text-squarage-black">
               <p>We could not update your order. Try again.</p>
-              <button type="button" onClick={() => { syncRetries.current = 0; lastSyncSig.current = ''; setSyncFailed(false); void syncCart() }} className={`mt-2 rounded-full border border-gray-300 bg-white px-5 py-2 font-neue-haas text-base font-medium text-squarage-black hover:border-gray-400 ${focusRing}`}>Try again</button>
+              <button type="button" onClick={() => { syncRetries.current = 0; syncRetryAt.current = 0; lastSyncSig.current = ''; markSyncFailed(false); void syncCart() }} className={`mt-2 rounded-full border border-gray-300 bg-white px-5 py-2 font-neue-haas text-base font-medium text-squarage-black hover:border-gray-400 ${focusRing}`}>Try again</button>
             </div>
           )}
           {back && <div className="-mt-3 mb-6">{back}</div>}
@@ -1064,7 +1201,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
                   <p className="font-neue-haas text-base text-squarage-black">{DELIVERY_FAILED}</p>
                   <button type="button" onClick={() => { shippingRetries.current = 0; void postAddress(true) }} className={`mt-3 rounded-full border border-gray-300 bg-white px-5 py-2 font-neue-haas text-base font-medium text-squarage-black hover:border-gray-400 ${focusRing}`}>Try again</button>
                 </div>
-              ) : ps.shipping === 'working' || offersStale ? (
+              ) : ps.shipping === 'working' || offersStale || orderState === 'updating' ? (
+                // Also while an edit of the order is priced: the offers on screen were for the old lines, so none is shown
                 <p aria-live="polite" className="font-neue-haas text-base text-squarage-black/70">Finding delivery options...</p>
               ) : (
                 <DeliveryChoice offers={ps.offers} chosenId={chosenId} onPick={(id) => void pick(id)} error={pickError} locked={paying} />
@@ -1134,6 +1272,12 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       </div>
     </Shell>
   )
+}
+
+/** Whether a cart line shows a variant's name under its title (the same rule the order panel uses). */
+const hasVariantLine = (item: unknown): boolean => {
+  const title = (item as { variant?: { title?: string } } | null)?.variant?.title
+  return typeof title === 'string' && title !== '' && title !== 'Default Title'
 }
 
 // One frame for every state of the page, so the heading is in its final place from the first paint:

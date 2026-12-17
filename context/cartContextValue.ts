@@ -44,6 +44,11 @@ export interface CartContextType {
   updateCartItem: (lineItemId: string, quantity: number) => Promise<void>
   removeFromCart: (lineItemId: string) => Promise<void>
   clearCart: () => void
+  /**
+   * Admin mode only (the Shopify cart has none): makes these lines the cart. For the checkout page, which
+   * puts the cart back as the open checkout holds it when an update of the order failed.
+   */
+  replaceLines?: (lines: { variantId: string; quantity: number }[]) => Promise<void>
   toggleCart: () => void
   openCart: () => void
   closeCart: () => void

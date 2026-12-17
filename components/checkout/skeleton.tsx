@@ -8,7 +8,7 @@ const pulse = 'animate-pulse motion-reduce:animate-none'
 const ink = 'bg-squarage-black/[0.07]'
 
 /** A line of text to come: a pale bar in a box as tall as the text's line. */
-function Bar({ width, line = 'h-5', bar = 'h-3', className = '' }: { width: string; line?: string; bar?: string; className?: string }) {
+export function Bar({ width, line = 'h-5', bar = 'h-3', className = '' }: { width: string; line?: string; bar?: string; className?: string }) {
   return (
     <div className={`flex items-center ${line} ${className}`}>
       <div className={`${bar} rounded-full ${ink} ${pulse}`} style={{ width }} />
@@ -36,16 +36,22 @@ function GhostStep({ title, children }: { title: string; children: ReactNode }) 
   )
 }
 
-/** Order lines to come: a picture, two lines of words, a price. */
-export function GhostLines({ count = 2, className = '' }: { count?: number; className?: string }) {
+/**
+ * Order lines to come: a picture, the title, the variant's line where the line has one (`rows`: one
+ * entry per line, true for a variant line), then the quantity (the checkout's controls when `controls`),
+ * and a price.
+ */
+export function GhostLines({ rows, controls = false, picture = true, className = '' }: { rows: readonly boolean[]; controls?: boolean; picture?: boolean; className?: string }) {
+  const lines = rows.length > 0 ? rows : [false]
   return (
     <div className={`divide-y divide-gray-200 ${className}`}>
-      {Array.from({ length: Math.max(1, count) }, (_, i) => (
+      {lines.map((variant, i) => (
         <div key={i} className="flex gap-4 py-4 first:pt-0">
-          <div className={`h-16 w-16 shrink-0 rounded-xl ${ink} ${pulse}`} />
+          {picture && <div className={`h-16 w-16 shrink-0 rounded-xl ${ink} ${pulse}`} />}
           <div className="min-w-0 flex-1">
             <Bar width={i % 2 === 0 ? '7rem' : '5.5rem'} line="h-6" bar="h-3.5" />
-            <Bar width="4.5rem" />
+            {variant && <Bar width="3.5rem" />}
+            {controls ? <div className={`mt-2 h-[42px] w-[10.5rem] rounded-full ${ink} ${pulse}`} /> : <Bar width="4.5rem" />}
           </div>
           <Bar width="4rem" line="h-6" bar="h-3.5" />
         </div>
@@ -86,14 +92,15 @@ export function GhostPayment({ className = '' }: { className?: string }) {
 /**
  * The checkout while its first answer loads: the two columns of the real page (one on a phone, the order
  * first), with the steps' headings where they will stay. `link`: a custom link's checkout has no
- * Deliver / Pick up choice. `lines`: how many lines the cart holds, when the page already knows.
+ * Deliver / Pick up choice, and its one line no picture and no controls. `lines`: the cart's lines, as far
+ * as the page already knows them (one entry each, true for a line with a variant's name under its title).
  */
-export function CheckoutSkeleton({ link = false, lines = 2 }: { link?: boolean; lines?: number }) {
+export function CheckoutSkeleton({ link = false, lines = [false, false] }: { link?: boolean; lines?: readonly boolean[] }) {
   return (
     <div aria-hidden="true" className="grid gap-y-10 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-x-14">
       <div className="lg:col-start-2 lg:row-start-1">
         <p className="mb-4 font-neue-haas text-xl font-bold text-squarage-black md:text-2xl">Your order</p>
-        <GhostLines count={lines} />
+        {link ? <GhostLines rows={[true]} picture={false} /> : <GhostLines rows={lines} controls />}
         <GhostTotals className="mt-6 hidden lg:block" />
       </div>
 
@@ -132,11 +139,11 @@ export function CheckoutSkeleton({ link = false, lines = 2 }: { link?: boolean; 
 }
 
 /** An order to come (the done page while the payment is confirmed): its state line, lines and totals. */
-export function OrderSkeleton({ lines = 2 }: { lines?: number }) {
+export function OrderSkeleton({ lines = [false, false] }: { lines?: readonly boolean[] }) {
   return (
     <div aria-hidden="true">
       <Bar width="11rem" line="h-7" bar="h-3.5" className="mt-2" />
-      <GhostLines count={lines} className="mt-8" />
+      <GhostLines rows={lines} className="mt-8" />
       <GhostTotals className="mt-6 border-t border-gray-200 pt-5" />
       <Bar width="10rem" line="h-6" bar="h-3.5" className="mt-6" />
     </div>

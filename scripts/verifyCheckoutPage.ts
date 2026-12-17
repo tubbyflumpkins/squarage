@@ -12,6 +12,7 @@ import {
   chargeFacts, shortStamp, PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
   emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
   parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
+  mayUpdateOrder, repriceAfterEdit, orderSettled, cartSignature, steppedQuantity, summaryLines, rowsWhileOrderUpdates, afterSyncFailure, cartPutBack, choiceMoved, EDIT_QUIET_MS, EDIT_RETRY_MS, ORDER_UPDATING, ORDER_UPDATE_FAILED, DELIVERY_REPRICED, MAX_LINE_QUANTITY,
   type ShippingStatus, type AddressForm, type PayInput, type PageState, type ChargeFacts,
 } from '../lib/checkoutPage'
 
@@ -398,13 +399,84 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('still working: the line stays while Processing... shows (kept when the page leaves), and the loading line says it after about 4 s (source)', /if \(!leaving\) setStillWorking\(false\)/.test(pageSrc) && /\{paying && stillWorking \? STILL_WORKING : ''\}/.test(pageSrc) && /\{loadSlow && <p[^>]*>\{STILL_WORKING\}<\/p>\}/.test(pageSrc) && /setTimeout\(\(\) => setLoadSlow\(true\), STILL_WORKING_MS\)/.test(pageSrc))
 }
 
+// the order is edited on the page (quantity, remove): the gate's new reason, what shows meanwhile, the put-back
+{
+  const shown = [{ variantId: 'a', quantity: 1 }, { variantId: 'b', quantity: 2 }]
+  const cart = (a: number | null, b: number | null) => [...(a === null ? [] : [{ variantId: 'a', quantity: a }]), ...(b === null ? [] : [{ variantId: 'b', quantity: b }])]
+  const settled = (o: Partial<Parameters<typeof orderSettled>[0]>) => orderSettled({ link: false, stored: cart(1, 2), shown, syncing: false, answeredSig: '', failed: false, ...o })
+  check('order: the cart is what the checkout holds: ok', settled({}) === 'ok' && settled({ stored: [...cart(1, 2)].reverse() }) === 'ok')
+  check('order: a changed count, a removed line, an added line, an emptied cart: updating until admin has priced it', settled({ stored: cart(2, 2) }) === 'updating' && settled({ stored: cart(1, null) }) === 'updating' && settled({ stored: [...cart(1, 2), { variantId: 'c', quantity: 1 }] }) === 'updating' && settled({ stored: [] }) === 'updating')
+  check('order: a start call in flight is updating, whatever the cart reads', settled({ syncing: true }) === 'updating' && settled({ syncing: true, stored: cart(3, 2), failed: true }) === 'updating')
+  check('order: the cart differs and the last update failed: failed (the page says so), not updating for ever', settled({ stored: cart(2, 2), failed: true }) === 'failed' && settled({ failed: true }) === 'ok')
+  check('order: admin answered for exactly this cart and the lines still differ: ok, nothing more to ask (no endless asking, no Pay locked for good)', settled({ stored: cart(2, 2), answeredSig: cartSignature(cart(2, 2)) }) === 'ok' && settled({ stored: cart(3, 2), answeredSig: cartSignature(cart(2, 2)) }) === 'updating')
+  check('order: a link\'s checkout is never the cart; a page with no order showing has nothing to compare', settled({ link: true, stored: cart(9, 9) }) === 'ok' && settled({ shown: null, stored: cart(9, 9) }) === 'ok')
+  check('order: the signature is the lines and counts in order, nothing else', cartSignature(cart(1, 2)) === '[["a",1],["b",2]]' && cartSignature([]) === '[]' && cartSignature(cart(1, 2)) !== cartSignature(cart(2, 1)))
+
+  // the gate: Pay is refused while the lines drawn are not the session's, at the first look and at the second
+  const D = { totalMinor: 76017, optionId: 'r1' as string | null }
+  const key = addressKey(texas)
+  const gate = (o: Partial<Parameters<typeof pressGate>[0]>) => pressGate({ view: { enabled: true, reason: null }, settled: 'ok', drawn: D, live: D, formKey: key, ...o })
+  check('gate: an edit not yet priced refuses the press with "Updating your order."', (() => { const g = gate({ order: 'updating' }); return !g.ok && g.message === ORDER_UPDATING && ORDER_UPDATING === 'Updating your order.' })())
+  check('gate: a failed update refuses the press with its own words', (() => { const g = gate({ order: 'failed' }); return !g.ok && g.message === ORDER_UPDATE_FAILED })())
+  check('gate: the order comes first: it wins over an off Pay, an address being priced and a drawn total that differs', [{ view: { enabled: false, reason: 'Enter your card details to pay.' } }, { settled: 'updating' as const }, { live: { ...D, totalMinor: 1 } }].every((o) => { const g = gate({ ...o, order: 'updating' }); return !g.ok && g.message === ORDER_UPDATING }))
+  check('gate: the second look refuses too when the cart changed during the awaited start', (() => { const g = gate({ order: 'updating', expectKey: key, delivery: 'ship', expect: { delivery: 'ship', facts: D } }); return !g.ok && g.message === ORDER_UPDATING })())
+  check('gate: an order that is the cart\'s changes nothing (and the default is ok: a link, older callers)', gate({ order: 'ok' }).ok && gate({}).ok)
+  const base: PayInput = { delivery: 'ship', ready: true, canConfirm: true, shippingChosen: true, contactOk: true, addressOk: true, shipping: 'offers', offersStale: false, busy: false, total: '$760.17', settled: 'ok' }
+  check('pay view: while the order updates Pay is off, says why, and wears no amount', (() => { const v = payView({ ...base, order: 'updating' }); return v.show && !v.enabled && v.reason === ORDER_UPDATING && v.label === 'Pay' })())
+  check('pay view: a failed update keeps Pay off with its words and no amount', (() => { const v = payView({ ...base, order: 'failed' }); return !v.enabled && v.reason === ORDER_UPDATE_FAILED && v.label === 'Pay' })())
+  check('pay view: the reason is the order\'s even when the card or the address is missing too, and also for a pickup', payView({ ...base, order: 'updating', canConfirm: false, addressOk: false }).reason === ORDER_UPDATING && payView({ ...base, delivery: 'pickup', order: 'updating', busy: true }).reason === ORDER_UPDATING)
+  check('pay view: with the order settled nothing changed (enabled, the amount beside Pay)', (() => { const v = payView({ ...base, order: 'ok' }); const w = payView(base); return v.enabled && v.label === 'Pay $760.17' && same(v, w) })())
+  check('pay view: the form still loading says that first', payView({ ...base, ready: false, order: 'updating' }).reason === 'Loading the payment form.')
+
+  // what the panel and the rows read meanwhile
+  type L = { variantId: string | null; quantity: number; title: string; lineCents: number }
+  const frozen: L[] = [{ variantId: 'a', quantity: 1, title: 'A', lineCents: 500 }, { variantId: 'b', quantity: 2, title: 'B', lineCents: 900 }]
+  check('panel: nothing waiting draws the checkout\'s own lines', same(summaryLines(frozen, null), frozen.map((l) => ({ ...l, pending: false }))))
+  check('panel: a pressed count shows at once and its line has no figure until priced; the other line is untouched', same(summaryLines(frozen, cart(3, 2)), [{ ...frozen[0], quantity: 3, pending: true }, { ...frozen[1], pending: false }]))
+  check('panel: a line taken out of the cart is not drawn; an emptied cart draws none', same(summaryLines(frozen, cart(1, null)).map((l) => l.variantId), ['a']) && summaryLines(frozen, []).length === 0)
+  check('panel: a line the checkout does not hold yet (added elsewhere) is not drawn before admin has priced it', summaryLines(frozen, [...cart(1, 2), { variantId: 'c', quantity: 1 }]).length === 2)
+  check('panel: a line with no variant (a link\'s) is never touched', same(summaryLines([{ variantId: null, quantity: 1, title: 'Shelf', lineCents: 1 }], []), [{ variantId: null, quantity: 1, title: 'Shelf', lineCents: 1, pending: false }]))
+  const rows = (v: string[]) => ['Subtotal', 'Shipping', 'Tax', 'Total'].map((label, i) => ({ label, value: v[i], ...(i === 3 ? { strong: true } : {}) }))
+  check('rows: while the order updates no figure of the old lines shows (a delivery with its option chosen)', same(rowsWhileOrderUpdates(rows(['$450.00', '$310.17', '$0.00', '$760.17'])).map((r) => r.value), ['Updating', 'Updating', 'Updating', 'Updating']))
+  check('rows: words that ask for something else stay (no address yet; a pickup; nothing chosen)', same(rowsWhileOrderUpdates(rows(['$450.00', 'Enter your address', 'Calculated at the next step', '$450.00'])).map((r) => r.value), ['Updating', 'Enter your address', 'Calculated at the next step', 'Updating']) && same(rowsWhileOrderUpdates(rows(['$450.00', 'Free pickup', '$0.00', '$450.00'])).map((r) => r.value), ['Updating', 'Free pickup', 'Updating', 'Updating']) && same(rowsWhileOrderUpdates(rows(['$450.00', 'Choose a delivery option', 'Calculated at the next step', 'Not priced yet'])).map((r) => r.value), ['Updating', 'Choose a delivery option', 'Calculated at the next step', 'Not priced yet']))
+  check('rows: free shipping is a price too, and the labels and the strong total are kept', rowsWhileOrderUpdates(rows(['$450.00', 'Free', '$0.00', '$450.00']))[1].value === 'Updating' && same(rowsWhileOrderUpdates(rows(['1', '2', '3', '4'])).map((r) => r.label), ['Subtotal', 'Shipping', 'Tax', 'Total']) && rowsWhileOrderUpdates(rows(['1', '2', '3', '4']))[3].strong === true && rowsWhileOrderUpdates([]).length === 0)
+
+  // the presses
+  check('step: plus and minus move by one; minus at 1 removes (0); never above 99', steppedQuantity(1, 1) === 2 && steppedQuantity(3, -1) === 2 && steppedQuantity(1, -1) === 0 && steppedQuantity(99, 1) === 99 && steppedQuantity(98, 1) === 99 && MAX_LINE_QUANTITY === 99)
+  check('quiet: presses are gathered for about 400 ms, and a failed update waits 3 s for its own second try', EDIT_QUIET_MS === 400 && EDIT_RETRY_MS === 3000)
+  check('failure: a call that did not get through is tried once more on its own, then given up; a refused cart is not asked again', afterSyncFailure('retry', 0) === 'again' && afterSyncFailure('retry', 1) === 'give_up' && afterSyncFailure('invalid', 0) === 'give_up')
+  check('put back: the count goes back and a removed line returns, in the checkout\'s order', same(cartPutBack(cart(5, null), shown), cart(1, 2)) && same(cartPutBack([], shown), cart(1, 2)) && same(cartPutBack([...cart(1, 2)].reverse(), shown), cart(1, 2)))
+  check('put back: a line the checkout does not hold (added elsewhere) is kept, after the checkout\'s own', same(cartPutBack([{ variantId: 'c', quantity: 4 }, ...cart(9, 2)], shown), [...cart(1, 2), { variantId: 'c', quantity: 4 }]))
+  check('put back: after it the cart is what the checkout holds (the order is settled again), unless such a line remains', orderSettled({ link: false, stored: cartPutBack(cart(5, null), shown), shown, syncing: false, answeredSig: '', failed: true }) === 'ok' && orderSettled({ link: false, stored: cartPutBack([{ variantId: 'c', quantity: 4 }], shown), shown, syncing: false, answeredSig: '', failed: true }) === 'failed')
+  check('put back: a link\'s line (no variant) is never put in the cart', same(cartPutBack(cart(1, null), [{ variantId: null, quantity: 1 }]), cart(1, null)))
+  const offers = [{ id: 'n1', label: 'Ground' }, { id: 'n2', label: 'Two day' }]
+  check('delivery priced again: the same option by name says nothing; another one is said; none chosen before says nothing', !choiceMoved('Ground', offers, 'n1') && choiceMoved('Two day', offers, 'n1') && !choiceMoved('Two day', offers, 'n2') && !choiceMoved(null, offers, 'n1') && !choiceMoved('Ground', [], null))
+  check('delivery priced again: with no option named by admin the first offer is the one compared', choiceMoved('Two day', offers, null) && !choiceMoved('Ground', offers, null) && !choiceMoved('Ground', offers, 'gone'))
+  check('copy: the new words are short and have no em dash', [ORDER_UPDATING, ORDER_UPDATE_FAILED, DELIVERY_REPRICED].every((w) => !w.includes('—') && w.length < 60))
+
+  check('update: the new lines go through the card form\'s object; while it is loading the update waits', mayUpdateOrder({ hasActions: true, delivery: 'ship', shipping: 'offers', paymentFailed: false }) && !mayUpdateOrder({ hasActions: false, delivery: 'ship', shipping: 'offers', paymentFailed: false }) && !mayUpdateOrder({ hasActions: false, delivery: 'pickup', shipping: 'idle', paymentFailed: false }) && !mayUpdateOrder({ hasActions: false, delivery: 'ship', shipping: 'idle', paymentFailed: false }))
+  check('update: with no form on the page (no rates, or it failed to load twice) the call goes straight to admin', mayUpdateOrder({ hasActions: false, delivery: 'ship', shipping: 'no_rates', paymentFailed: false }) && mayUpdateOrder({ hasActions: false, delivery: 'pickup', shipping: 'idle', paymentFailed: true }) && !mayUpdateOrder({ hasActions: false, delivery: 'pickup', shipping: 'no_rates', paymentFailed: false }))
+  check('reprice: offers that came with the answer are the new price (admin held the address); a delivery with none has its address posted again; a pickup has nothing to price', !repriceAfterEdit({ delivery: 'ship', options: [{ id: 'n1' }] }) && repriceAfterEdit({ delivery: 'ship', options: [] }) && !repriceAfterEdit({ delivery: 'pickup', options: [] }))
+  // the wiring (source: which state feeds which call; no function to extract)
+  const src = readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')
+  const parts = readFileSync(join(__dirname, '../components/checkout/parts.tsx'), 'utf8')
+  check('wiring: both looks of the press read the order fresh from the stored cart', /const firstLook = \(\) => pressGate\(\{ order: freshOrder\(\), /.test(src) && /const second = pressGate\(\{ order: freshOrder\(\), /.test(src) && /const freshOrder = \(\): OrderSettled => \{[\s\S]{0,200}stored: storedLines\(\)/.test(src))
+  check('wiring: an edit on the page is refused while paying and for a link, by the handler itself', /if \(payingRef\.current \|\| linkRef\.current \|\| !current\.start \|\| current\.phase !== 'ready'\) return/.test(src) && /locked: paying \}/.test(src))
+  check('wiring: a link\'s checkout gets no controls', /edit=\{linkView \|\| ps\.link \? undefined : \{ step: stepLine, remove: removeLine, locked: paying \}\}/.test(src) && /quantity=\{edit \? \(line\) => \(line\.variantId \? <QuantityControls/.test(parts))
+  check('wiring: presses are gathered by one timer, and the start call is the cart sync\'s own (no second path)', /syncTimer\.current = setTimeout\(\(\) => void syncCartRef\.current\(\), Math\.max\(quiet, syncRetryAt\.current - Date\.now\(\)\)\)/.test(src) && (src.match(/postStart\(/g) ?? []).length === 8)
+  check('wiring: the cart sync still refuses while paying, and waits for an address being priced or a form still loading', /if \(!current\.start \|\| current\.phase !== 'ready' \|\| syncing\.current \|\| payingRef\.current\) return/.test(src) && /if \(shippingBusy\.current \|\| current\.busy > 0 \|\| !mayUpdateOrder\(\{ hasActions: actionsRef\.current !== null, [^)]*\}\)\) \{ noteCart\(\); return \}/.test(src) && /if \(repriceAfterEdit\(d\)\) \{ postedKeyRef\.current = null; setPostedKey\(null\) \}/.test(src) && /if \(!syncing\.current\) lastSyncSig\.current = ''/.test(src) && /if \(syncing\.current\) \{ addressOwed\.current = addressOwed\.current \|\| force; return \}/.test(src))
+  check('wiring: while the order updates the rows read Updating, no offer is shown and none is applied on its own', /orderState === 'updating' \? rowsWhileOrderUpdates\(sessionRows\) : sessionRows/.test(src) && /ps\.shipping === 'working' \|\| offersStale \|\| orderState === 'updating' \? \(/.test(src) && /if \(!actionsReady \|\| busy \|\| paying \|\| orderState !== 'ok'\) return/.test(src))
+  check('wiring: a failed update puts the cart back and says so in the order panel', /const back = cartPutBack\(now, current\.start\.lines\)/.test(src) && /void replaceLines\(back\)\s*setEditFailed\(true\)/.test(src) && /problem=\{editFailed \? ORDER_UPDATE_FAILED : null\}/.test(src) && /\{problem && <p role="alert"/.test(parts))
+  check('wiring: only the admin cart can put lines back (the Shopify cart is untouched)', /replaceLines\?: /.test(readFileSync(join(__dirname, '../context/cartContextValue.ts'), 'utf8')) && !/replaceLines/.test(readFileSync(join(__dirname, '../context/CartContext.tsx'), 'utf8')))
+}
+
 // the placeholders while a page loads (source: these are about what is drawn, not a decision)
 {
   const read = (f: string) => readFileSync(join(__dirname, '..', f), 'utf8')
   const page = read('components/checkout/CheckoutPage.tsx')
   const skeleton = read('components/checkout/skeleton.tsx')
   const done = read('components/checkout/DonePage.tsx')
-  check('skeleton: the loading checkout is the wide frame with the placeholders, busy, and says so in hidden words', /if \(ps\.phase === 'loading'\) \{[\s\S]{0,200}<Shell wide>\s*<div aria-busy="true">\s*<p role="status" className="sr-only">Loading your checkout<\/p>[\s\S]{0,400}<CheckoutSkeleton link=\{linkPage\} lines=\{ghostLines\} \/>/.test(page))
+  check('skeleton: the loading checkout is the wide frame with the placeholders, busy, and says so in hidden words', /if \(ps\.phase === 'loading'\) \{[\s\S]{0,200}<Shell wide>\s*<div aria-busy="true">\s*<p role="status" className="sr-only">Loading your checkout<\/p>[\s\S]{0,600}<CheckoutSkeleton link=\{linkPage\} lines=\{/.test(page))
   check('skeleton: one frame for every state, so the heading never moves (no narrow frame of its own)', /<div className="mx-auto max-w-6xl px-4 py-8 md:px-8 md:py-12">\s*<h1 /.test(page) && !/max-w-xl'\}/.test(page) && /\{wide \? children : <div className="max-w-xl">\{children\}<\/div>\}/.test(page))
   check('skeleton: the placeholder has the page\'s own two columns and is hidden from assistive tech', /<div aria-hidden="true" className="grid gap-y-10 lg:grid-cols-\[minmax\(0,1fr\)_400px\] lg:gap-x-14">/.test(skeleton) && /className="grid gap-y-10 lg:grid-cols-\[minmax\(0,1fr\)_400px\] lg:gap-x-14"/.test(page))
   check('skeleton: every pulse stops with prefers-reduced-motion', (skeleton.match(/animate-pulse/g) ?? []).length === 1 && /const pulse = 'animate-pulse motion-reduce:animate-none'/.test(skeleton) && (done.match(/animate-pulse/g) ?? []).every(() => /animate-pulse rounded-full bg-squarage-black\/\[0\.07\] motion-reduce:animate-none/.test(done)))
