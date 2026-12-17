@@ -241,26 +241,32 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     }
   }
 
-  const sentLines = useRef<CartRef[] | null>(null) // the cart's lines as the last start request carried them
-  const buildStart = useCallback(async (deliveryNow: Delivery): Promise<StartRequest> => {
+  /**
+   * The start request, and with it the cart's lines exactly as it carries them (`sent`; null for a link).
+   * The answer is judged against these, so `sent` travels with its own request to `applyStart`: two start
+   * calls can be out at once (they take turns), and each answer is about its own request.
+   */
+  const buildStart = useCallback(async (deliveryNow: Delivery): Promise<{ request: StartRequest; sent: CartRef[] | null }> => {
     const asLink = linkRef.current
     if (asLink) {
       // A link: no cart, no catalog. Admin decides the shape from the link, so the site always asks to ship.
       const f = formRef.current
       const contactEmail = emailRef.current.trim()
       return {
-        checkoutId: checkoutIdRef.current,
-        delivery: 'ship',
-        link: { token: asLink.link.token, option: asLink.link.option },
-        contact: {
-          ...(isEmail(contactEmail) ? { email: contactEmail } : {}),
-          ...(f.name.trim() ? { name: f.name.trim() } : {}),
-          ...(f.phone.trim() ? { phone: f.phone.trim() } : {}),
+        sent: null,
+        request: {
+          checkoutId: checkoutIdRef.current,
+          delivery: 'ship',
+          link: { token: asLink.link.token, option: asLink.link.option },
+          contact: {
+            ...(isEmail(contactEmail) ? { email: contactEmail } : {}),
+            ...(f.name.trim() ? { name: f.name.trim() } : {}),
+            ...(f.phone.trim() ? { phone: f.phone.trim() } : {}),
+          },
         },
       }
     }
     const stored = storedLines()
-    sentLines.current = stored // what this request carries: its answer is about these counts, not about a later press
     // (The first start of a fresh checkout takes its hint from the catalog's cached price: that is the price the cart showed the
     // customer, so a notice can follow an admin price edit for a few minutes. As designed.)
     // What the page showed, so admin can say "the price changed". Never used as a price. A line a start
@@ -282,13 +288,16 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     const f = formRef.current
     const contactEmail = emailRef.current.trim()
     return {
-      checkoutId: checkoutIdRef.current,
-      delivery: deliveryNow,
-      lines: stored.map((l) => ({ variantId: l.variantId, quantity: l.quantity, ...(hints.has(l.variantId) ? { unitCents: hints.get(l.variantId) as number } : {}) })),
-      contact: {
-        ...(isEmail(contactEmail) ? { email: contactEmail } : {}),
-        ...(f.name.trim() ? { name: f.name.trim() } : {}),
-        ...(f.phone.trim() ? { phone: f.phone.trim() } : {}),
+      sent: stored,
+      request: {
+        checkoutId: checkoutIdRef.current,
+        delivery: deliveryNow,
+        lines: stored.map((l) => ({ variantId: l.variantId, quantity: l.quantity, ...(hints.has(l.variantId) ? { unitCents: hints.get(l.variantId) as number } : {}) })),
+        contact: {
+          ...(isEmail(contactEmail) ? { email: contactEmail } : {}),
+          ...(f.name.trim() ? { name: f.name.trim() } : {}),
+          ...(f.phone.trim() ? { phone: f.phone.trim() } : {}),
+        },
       },
     }
   }, [])
@@ -296,8 +305,11 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const titlesBefore = useRef(new Map<string, string>())
   const shownPricesRef = useRef(new Map<string, number>())
 
-  /** What a start answer does: the page's state, the browser's cart, the stored id, the Stripe object's fate. */
-  const applyStart = useCallback((result: StartResult): boolean => {
+  /**
+   * What a start answer does: the page's state, the browser's cart, the stored id, the Stripe object's fate.
+   * `sent`: the cart's lines its own request carried (from `buildStart`), null for a link.
+   */
+  const applyStart = useCallback((result: StartResult, sent: CartRef[] | null): boolean => {
     const before = psRef.current.clientSecret
     const asLink = linkRef.current !== null
     dispatch({ type: 'start', result, link: asLink, titleOf: (id) => (id ? titlesBefore.current.get(id) ?? null : null) })
@@ -323,7 +335,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // The browser's cart follows what admin froze (a gone item out, a clamped quantity). A link's checkout never reads or changes the cart.
     if (!asLink) {
       const stored = storedLines()
-      const next = cartAfterStart(stored, d, sentLines.current ?? undefined)
+      const next = cartAfterStart(stored, d, sent ?? undefined)
       for (const line of stored) {
         const now = next.find((n) => n.variantId === line.variantId)
         if (!now) void removeFromCart(line.variantId)
@@ -412,8 +424,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         const defaults = linkContactDefaults(storedLink.email, cleanPrefill(linkCustomer))
         if (defaults.email) { emailRef.current = defaults.email; setEmail(defaults.email) }
         if (defaults.name) { const filled = { ...formRef.current, name: defaults.name }; formRef.current = filled; setForm(filled) }
-        const result = await postStart(await buildStart('ship'))
-        if (alive) applyStart(result)
+        const first = await buildStart('ship')
+        const result = await postStart(first.request)
+        if (alive) applyStart(result, first.sent)
         return
       }
       let raw: string | null = null
@@ -434,9 +447,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       } catch {
         // titles are only for a notice
       }
-      const request = await buildStart('ship')
-      const result = await postStart(request)
-      if (alive) applyStart(result)
+      const first = await buildStart('ship')
+      const result = await postStart(first.request)
+      if (alive) applyStart(result, first.sent)
     })()
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -484,8 +497,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       return
     }
     restarts.current += 1
-    const result = await postStart(await buildStart(psRef.current.delivery))
-    applyStart(result)
+    const again = await buildStart(psRef.current.delivery)
+    applyStart(await postStart(again.request), again.sent)
   }, [applyStart, buildStart])
 
   // --- the payment form: one object per secret, mounted into `container` ---
@@ -630,8 +643,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         // The session can no longer be updated: start again (same checkout id). A new client secret
         // means a new object; the effect below posts the address on it, inside the wrapper, once it
         // is ready. Nothing is posted here on a session that has no object yet.
-        const again = await postStart(await buildStart(psRef.current.delivery))
-        const ok = applyStart(again)
+        const built = await buildStart(psRef.current.delivery)
+        const again = await postStart(built.request)
+        const ok = applyStart(again, built.sent)
         postedKeyRef.current = null
         setPostedKey(null)
         if (!ok) { dispatch({ type: 'shipping', result: { kind: 'retry' } }); return }
@@ -640,7 +654,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         continue
       }
       if (act.do === 'closed') { await recover(); return }
-      if (act.do === 'startAgain') { applyStart(await postStart(await buildStart(psRef.current.delivery))); return }
+      if (act.do === 'startAgain') { const built = await buildStart(psRef.current.delivery); applyStart(await postStart(built.request), built.sent); return }
       if (addressKey(formRef.current) === key) return // nothing changed while we waited
     }
   }, [applyStart, buildStart, recover])
@@ -714,9 +728,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     setBusy(true)
     setPayError(null)
     try {
-      const request = await buildStart(next)
-      const done = await throughSession(() => postStart(request))
-      if (!applyStart(done.value) && done.value.kind === 'retry') setPayError(SHOP_UNREACHABLE)
+      const built = await buildStart(next)
+      const done = await throughSession(() => postStart(built.request))
+      if (!applyStart(done.value, built.sent) && done.value.kind === 'retry') setPayError(SHOP_UNREACHABLE)
       postedKeyRef.current = null
       setPostedKey(null)
     } finally {
@@ -823,14 +837,14 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         // The live session, read the same way as after the update below (never the page's cached copy)
         ...chargeFacts(actions.getSession()),
       }
-      const request = await buildStart(delivery)
-      const done = await throughSession(() => postStart(request))
+      const built = await buildStart(delivery)
+      const done = await throughSession(() => postStart(built.request))
       // What Stripe will charge, read again from the session once the start call has gone through it
       const gate = payGate(captured, done.value, chargeFacts(actions.getSession()))
-      if (gate.do === 'closed') { applyStart(done.value); leaving = !!gate.statusToken; if (!gate.statusToken) setPayError('This checkout is already paid.'); return }
-      if (gate.do === 'empty') { applyStart(done.value); return }
+      if (gate.do === 'closed') { applyStart(done.value, built.sent); leaving = !!gate.statusToken; if (!gate.statusToken) setPayError('This checkout is already paid.'); return }
+      if (gate.do === 'empty') { applyStart(done.value, built.sent); return }
       if (gate.do === 'stop') {
-        if (gate.apply) applyStart(done.value)
+        if (gate.apply) applyStart(done.value, built.sent)
         setPayError(gate.message)
         return
       }
@@ -938,10 +952,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     const live = liveFacts().optionId
     const choiceBefore = current.delivery === 'ship' ? current.offers.find((o) => o.id === live)?.label ?? null : null
     try {
-      const request = await buildStart(current.delivery)
-      const done = await throughSession(() => postStart(request))
+      const built = await buildStart(current.delivery)
+      const done = await throughSession(() => postStart(built.request))
       const before = current.start ? { lines: current.start.lines, subtotalCents: current.start.subtotalCents } : null
-      const ok = applyStart(done.value)
+      const ok = applyStart(done.value, built.sent)
       if (!ok && (done.value.kind === 'retry' || done.value.kind === 'invalid')) {
         lastSyncSig.current = ''
         if (afterSyncFailure(done.value.kind, syncRetries.current) === 'again') {
