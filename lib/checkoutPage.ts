@@ -561,6 +561,8 @@ export type PayInput = {
   order?: OrderSettled
   /** The card form's total is the total of what the page shows (see sessionMatchesOrder). Default true. */
   sessionMatches?: boolean
+  /** A code the customer applied is not known to be on this session (`settleCode`): Pay waits for their choice. */
+  codeUnchecked?: boolean
 }
 
 export type PayView = { show: boolean; enabled: boolean; label: string; reason: string | null }
@@ -589,6 +591,8 @@ export function payView(i: PayInput): PayView {
     if (i.shipping !== 'offers' || !i.shippingChosen) return off('Choose a delivery option.')
   }
   if (i.busy) return off('One moment.')
+  // The page could not put the customer's code on this session: never the full price in silence
+  if (i.codeUnchecked) return off(DISCOUNT_NOT_CHECKED)
   // Stripe's canConfirm is also false until the card fields are complete
   if (!i.canConfirm) return off(i.declined ? CARD_DECLINED_REASON : CARD_REASON)
   return { show: true, enabled: true, label, reason: null }
@@ -642,6 +646,8 @@ export function pressGate(i: {
   sessionMatches?: boolean
   /** First look: some call that changes the session is out or waiting its turn (an email, a delivery choice, a start). */
   updateOut?: boolean
+  /** First look: a code the customer applied is not known to be on this session, read fresh (`settleCode`). */
+  codeUnchecked?: boolean
   /** The live session's email is the one in the form (`sessionEmailIs`). False: the order's email would be another one. */
   emailOnSession?: boolean
   /** Second look only: what the first look saw (the address key, the delivery kind, and the total and option the live session held). */
@@ -654,6 +660,7 @@ export function pressGate(i: {
   if (i.order === 'failed') return { ok: false, message: ORDER_UPDATE_FAILED }
   if (i.sessionMatches === false) return { ok: false, message: ORDER_UPDATING }
   if (i.updateOut) return { ok: false, message: 'One moment.' }
+  if (i.codeUnchecked) return { ok: false, message: DISCOUNT_NOT_CHECKED }
   if (!i.view.enabled) return { ok: false, message: cardPressMessage(i.view) ?? i.view.reason ?? 'One moment.' }
   // Admin takes the order's email from the session: never pay while it holds another than the one on screen.
   // Asked after the view's own reason (the view already reads the drawn session's email): this adds only what
@@ -1256,7 +1263,9 @@ export function thrownDiscountAnswer(error: unknown): { type: 'error'; error: { 
  * Nothing after a success (the box then shows the code with "Code applied.", or the empty field again).
  */
 export function discountLine(call: 'apply' | 'remove', outcome: ReturnType<typeof afterDiscountCall>): string | null {
-  if (outcome === 'done' || outcome === 'inactive') return null
+  if (outcome === 'done') return null
+  // A session that is gone: a Remove has nothing left to say (the code went with it); an Apply was not checked
+  if (outcome === 'inactive') return call === 'remove' ? null : DISCOUNT_NOT_CHECKED
   if (call === 'remove') return DISCOUNT_NOT_REMOVED
   return outcome === 'refused' ? DISCOUNT_REFUSED : DISCOUNT_NOT_CHECKED
 }
@@ -1266,8 +1275,13 @@ export function discountLine(call: 'apply' | 'remove', outcome: ReturnType<typeo
 // the field, the note and the session in state. Checked in scripts/verifyCheckoutPage.ts by running them
 // with the real turn chain (`createTurns`) and stand-ins for the card form.
 
-/** The code the page remembers and the session (its client secret) it was last seen on. In memory only. */
-export type CodeMemory = { code: string; secret: string | null } | null
+/**
+ * The code the page remembers and the session (its client secret) it was last seen on. In memory only.
+ * `unchecked`: the page's own re-apply got no answer (the network, or a session that was gone), so the code
+ * is not known to be on the session the page holds. Pay waits with a line beside it until the customer
+ * chooses: Apply (try it again) or Remove (pay the full price). The page never tries again by itself.
+ */
+export type CodeMemory = { code: string; secret: string | null; unchecked?: true } | null
 
 /**
  * Whether a call of the box (Apply, Remove, the page's own re-apply) may be made at all. Never for a link
@@ -1306,15 +1320,23 @@ export type CodeStep = {
 /**
  * After a call of the box. `again` is the page's own re-apply; `secret` is the session the call is counted
  * for. A code Stripe took is remembered with that session; a Remove it took forgets it. A re-apply that did
- * not go through is never tried again: the code is forgotten. One Stripe REFUSED is a dead code: the field
- * is cleared and the code is not put back.
+ * not go through is never tried again by the page:
+ *  - one Stripe REFUSED is a dead code: forgotten, the field cleared, the code not put back;
+ *  - one that got NO ANSWER (or reached a session that was gone) is `unchecked`: the field holds the code and
+ *    Pay waits (`settleCode`, `payView`) until the customer applies it again or removes it. Never silence.
+ * The customer's own Apply that is refused leaves what was typed to be corrected, and ends an unchecked
+ * code (the customer has been told). A Remove that reached a session that was gone stands: the session
+ * that follows starts without the code.
  */
 export function afterCodeCall(i: { code: string | null; again: boolean; outcome: ReturnType<typeof afterDiscountCall>; secret: string | null; memory: CodeMemory }): CodeStep {
-  const note = discountLine(i.code !== null ? 'apply' : 'remove', i.outcome)
-  const recover = i.outcome === 'inactive'
-  if (i.outcome === 'done') return { memory: i.code !== null ? { code: i.code, secret: i.secret } : null, field: '', note, forgetArrival: i.code !== null, recover }
-  if (i.again) return { memory: null, field: i.outcome === 'refused' ? '' : i.code, note, forgetArrival: false, recover }
-  return { memory: i.memory, field: null, note, forgetArrival: false, recover }
+  const code = i.code
+  const note = discountLine(code !== null ? 'apply' : 'remove', i.outcome)
+  const step = (memory: CodeMemory, field: string | null): CodeStep => ({ memory, field, note, forgetArrival: i.outcome === 'done' && code !== null, recover: i.outcome === 'inactive' })
+  if (i.outcome === 'done') return step(code !== null ? { code, secret: i.secret } : null, '')
+  if (code === null) return i.outcome === 'inactive' ? step(null, '') : step(i.memory, null)
+  if (i.outcome === 'refused') return i.again ? step(null, '') : step(i.memory?.unchecked ? null : i.memory, null)
+  if (i.again) return step({ code, secret: i.memory?.secret ?? null, unchecked: true }, code)
+  return step(i.memory, null)
 }
 
 /**
@@ -1402,7 +1424,9 @@ export function reapplyStep(i: {
 /**
  * Where the code stands for the session the page now holds: what is remembered from now on, what the page
  * does about it, and whether Pay waits. It is asked on every render (for Pay) and carried out by ONE effect
- * (which writes `memory`, takes `codeLostStep` for `lost`, or makes the re-apply for `apply`). While a call of the box is out (`codeBusy`) nothing is started beside it.
+ * (which writes `memory`, takes `codeLostStep` for `lost`, or makes the re-apply for `apply`). `owed`: the
+ * page's own re-apply is to come, Pay says "One moment.". `unchecked`: that re-apply got no answer, Pay is
+ * off with "We could not check that code. Try again." beside it until the customer chooses. While a call of the box is out (`codeBusy`) nothing is started beside it.
  */
 export function settleCode(memory: CodeMemory, i: {
   link: boolean
@@ -1415,12 +1439,16 @@ export function settleCode(memory: CodeMemory, i: {
   /** Nothing that changes the session is out, no payment is being made, no edit of the order is waiting. */
   idle: boolean
   codeBusy: boolean
-}): { memory: CodeMemory; do: 'nothing' | 'apply' | 'lost'; owed: boolean; code: string | null } {
-  const learned = learnCode(memory, i)
+}): { memory: CodeMemory; do: 'nothing' | 'apply' | 'lost'; owed: boolean; unchecked: boolean; code: string | null } {
+  const seen = learnCode(memory, i)
+  // A session that holds a discount is believed, whatever became of the answer: the code is no longer unchecked
+  const learned: CodeMemory = seen !== null && seen.unchecked && i.ready && i.discount.applied ? { code: seen.code, secret: i.secret } : seen
+  // Unchecked: nothing is applied by the page (never a loop) and Pay waits for the customer's choice, on whatever session
+  if (learned !== null && learned.unchecked && !i.link && !i.discount.applied) return { memory: learned, do: 'nothing', owed: false, unchecked: true, code: null }
   const step = reapplyStep({ link: i.link, remembered: learned?.code ?? null, newSession: learned !== null && learned.secret !== i.secret, applied: i.discount.applied, ready: i.ready, idle: i.idle })
-  if (learned === null || i.codeBusy || step.do === 'nothing') return { memory: learned, do: 'nothing', owed: step.owed, code: null }
-  if (step.do === 'lost') return { memory: null, do: 'lost', owed: false, code: null }
-  return { memory: learned, do: 'apply', owed: true, code: learned.code }
+  if (learned === null || i.codeBusy || step.do === 'nothing') return { memory: learned, do: 'nothing', owed: step.owed, unchecked: false, code: null }
+  if (step.do === 'lost') return { memory: null, do: 'lost', owed: false, unchecked: false, code: null }
+  return { memory: learned, do: 'apply', owed: true, unchecked: false, code: learned.code }
 }
 
 /**

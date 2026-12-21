@@ -1013,6 +1013,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     offersStale,
     // (a remembered code about to be applied again counts: the total is about to change)
     busy: busy || paying || codeNow.owed,
+    // (one the page could not put on this session keeps Pay off, with its line, until the customer applies or removes it)
+    codeUnchecked: codeNow.unchecked,
     total,
     declined: cardError !== null, // Stripe's own refusal only: the page's press message never flips the reason beside Pay
   })
@@ -1047,11 +1049,12 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // (no session or no order yet is not judged, but an unread session is refused whatever else is known)
     return sessionMatchesOrder({ unread: unreadRef.current, delivery: current.delivery, preTaxCents: liveCharge.preTaxCents, discountCents: liveCharge.discountCents, sessionSubtotalCents: liveCharge.sessionSubtotalCents, link: linkRef.current !== null, subtotalCents: current.start?.subtotalCents ?? null, sessionOptionId: live?.shipping?.shippingOption?.id ?? null, offers: current.offers, currency: live?.currency })
   }
-  // A remembered code is about to be applied again on a new session, read from the live session: as good as a call that is out
-  const codeOwed = () => settleCode(rememberedCode.current, { link: linkRef.current !== null, ready: false, discount: sessionDiscount(actionsRef.current?.getSession()), secret: psRef.current.clientSecret, idle: false, codeBusy: true }).owed
-  const updateOut = () => sessionOut.current > 0 || syncing.current || shippingBusy.current || codeOwed()
+  // Where the code stands, read fresh from the live session: a re-apply about to be made is as good as a call that is out,
+  // and a code that could not be checked refuses the press
+  const codeFresh = () => settleCode(rememberedCode.current, { link: linkRef.current !== null, ready: actionsRef.current !== null, discount: sessionDiscount(actionsRef.current?.getSession()), secret: psRef.current.clientSecret, idle: false, codeBusy: true })
+  const updateOut = () => sessionOut.current > 0 || syncing.current || shippingBusy.current || codeFresh().owed
   const freshEmail = () => sessionEmailIs(actionsRef.current?.getSession()?.email, emailRef.current)
-  const firstLook = () => pressGate({ order: freshOrder(), sessionMatches: freshMatch(), updateOut: updateOut(), emailOnSession: freshEmail(), view, settled: freshSettled(), drawn: drawnFacts(), live: actionsRef.current ? liveFacts() : drawnFacts(), formKey: freshAddressKey() })
+  const firstLook = () => pressGate({ order: freshOrder(), sessionMatches: freshMatch(), updateOut: updateOut(), codeUnchecked: codeFresh().unchecked, emailOnSession: freshEmail(), view, settled: freshSettled(), drawn: drawnFacts(), live: actionsRef.current ? liveFacts() : drawnFacts(), formKey: freshAddressKey() })
 
   // Paid (Stripe's confirm said so, or admin did when asked): a CART's paid lines leave the cart now, before the page
   // leaves, so a done tab closed in its first second leaves no bought cart behind. Only what was paid for goes: a line
@@ -1527,7 +1530,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   // The discount code box: a cart's checkout only, never a link's. Drawn above the totals (twice, like them: one per layout).
   const codeBox = discountBoxShown({ link: linkView !== null || ps.link }) ? (
     <div className="mb-5">
-      <DiscountBox value={codeInput} onChange={(value) => { setCodeInput(value); setCodeNote(null) }} onApply={applyCode} onRemove={removeCode} applied={discount.applied} code={discount.code ?? rememberedCode.current?.code ?? null} note={codeNote} working={codeWorking} locked={paying || !actionsReady || codeNow.owed} waiting={busy} />
+      <DiscountBox value={codeInput} onChange={(value) => { setCodeInput(value); setCodeNote(null) }} onApply={applyCode} onRemove={removeCode} applied={discount.applied} code={discount.code ?? rememberedCode.current?.code ?? null} note={codeNote} working={codeWorking} locked={paying || !actionsReady || codeNow.owed} waiting={busy} unchecked={codeNow.unchecked} />
     </div>
   ) : null
 

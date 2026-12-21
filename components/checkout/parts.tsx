@@ -102,7 +102,7 @@ export function OrderSummary({ lines, notices, updating = false, problem = null,
  * goes nowhere from here: the page hands it to Stripe.js when Apply is pressed. `note` is the page's own
  * line after a call that did not go through. `locked`: a payment is being made, or the card form is not there.
  */
-export function DiscountBox({ value, onChange, onApply, onRemove, applied, code, note, working, locked, waiting }: {
+export function DiscountBox({ value, onChange, onApply, onRemove, applied, code, note, working, locked, waiting, unchecked }: {
   value: string
   onChange: (value: string) => void
   onApply: () => void
@@ -117,19 +117,23 @@ export function DiscountBox({ value, onChange, onApply, onRemove, applied, code,
   locked: boolean
   /** Another call that changes the session is out: Apply and Remove are off until it ends. The field can still be typed in. */
   waiting: boolean
+  /** The page could not put the customer's code on this session: the field holds it, Apply tries again, Remove gives it up. */
+  unchecked: boolean
 }) {
   const id = useId()
   const field = useRef<HTMLInputElement>(null)
   const remove = useRef<HTMLButtonElement>(null)
+  const forget = useRef<HTMLButtonElement>(null)
   // After this box's own Apply or Remove changed its shape, the keyboard stays in the box (the control pressed is gone)
-  const pressed = useRef<{ applied: boolean } | null>(null)
+  const pressed = useRef<{ applied: boolean; unchecked: boolean } | null>(null)
   useEffect(() => {
     if (working || !pressed.current) return
-    const was = pressed.current.applied
+    const was = pressed.current
     pressed.current = null
-    if (was !== applied) (applied ? remove.current : field.current)?.focus()
-  }, [working, applied])
-  const press = (act: () => void) => () => { pressed.current = { applied }; act() }
+    if (was.applied !== applied) (applied ? remove.current : field.current)?.focus()
+    else if (was.unchecked && !unchecked) field.current?.focus() // its Remove is gone
+  }, [working, applied, unchecked])
+  const press = (act: () => void) => () => { pressed.current = { applied, unchecked }; act() }
   return (
     <div className="font-neue-haas">
       {/* Always in the page, so "Code applied." is read out when it appears */}
@@ -170,7 +174,13 @@ export function DiscountBox({ value, onChange, onApply, onRemove, applied, code,
           </div>
         </>
       )}
-      <p id={`${id}-note`} role="alert" className="mt-1.5 text-sm text-squarage-red empty:hidden">{note ?? ''}</p>
+      <div className="flex items-start justify-between gap-3">
+        <p id={`${id}-note`} role="alert" className="mt-1.5 text-sm text-squarage-red empty:hidden">{note ?? ''}</p>
+        {/* A code the page could not check: the customer may give it up and pay the full price */}
+        {!applied && unchecked && (
+          <button ref={forget} type="button" onClick={press(onRemove)} disabled={locked || waiting || working} aria-label={`${DISCOUNT_REMOVE} ${DISCOUNT_LABEL.toLowerCase()}`} className={`ml-auto inline-flex h-10 shrink-0 items-center rounded px-1 text-sm text-gray-500 underline transition-colors duration-200 hover:text-squarage-black disabled:cursor-not-allowed disabled:text-gray-300 ${focusRing}`}>{DISCOUNT_REMOVE}</button>
+        )}
+      </div>
     </div>
   )
 }
