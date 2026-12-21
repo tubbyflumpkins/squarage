@@ -3,9 +3,12 @@
 //
 // The code must never reach an analytics tool, and the tools read the page address themselves (Google's
 // tag also reports the address it saw BEFORE a `history.replaceState`, as the referrer of the next one).
-// So the parameter is taken off the address by a small script in the document's <head>, which the browser
-// runs while it is still reading the page: before React, before Next's router, and so before any tool is
-// loaded at all (every one of them is put in the page by a React effect). The script keeps the code in
+// So the parameter is taken off the address by a small script in the document's <head>. The browser runs
+// it when it reads the head, before it reads the body, and React cannot start a page before the body's
+// own data has been read (Next sends it in scripts at the end of the body; its router takes the address
+// from the window then). Every analytics tool is put in the page by a React effect, after that. Next's
+// own metas, preloads, stylesheet and chunk scripts come before this script in the head it serves: none
+// of them is a tool, and none reports an address. The script keeps the code in
 // sessionStorage (this tab only) for the checkout's "Discount code" field to start with; the checkout drops
 // it once a code has been applied. The script applies nothing.
 //
