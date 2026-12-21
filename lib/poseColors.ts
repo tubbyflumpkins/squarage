@@ -47,6 +47,13 @@ export function sameColorName(a: string, b: string): boolean {
   return left !== '' && left === normalizeColorName(b);
 }
 
+// How the Mateo page finds a colour's variant. With the catalog switch unset the page is exactly what is
+// live: an exact `===`, so Shopify's "Rose" is not the list's "Rosé" (ruled; the live page reads
+// "Unavailable" there). Only admin mode matches without accents or case.
+export function variantColorMatches(optionValue: string, colorName: string, source: string): boolean {
+  return source === 'admin' ? sameColorName(optionValue, colorName) : optionValue === colorName;
+}
+
 export function poseColorSlugForHex(hex: string): string | undefined {
   const name = finishNameForHex(hex);
   return name ? poseColorSlug(name) : undefined;

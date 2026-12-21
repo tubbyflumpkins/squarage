@@ -11,14 +11,14 @@ import { formatPrice } from '@/lib/formatPrice';
 import { useStickyCartVisibility } from '@/lib/useStickyCartVisibility';
 import { SerializedProduct } from '@/lib/productTypes';
 import { useMetaViewContent } from '@/lib/metaPixel';
-import { secureCheckoutLabel } from '@/lib/catalog';
+import { catalogSource, secureCheckoutLabel } from '@/lib/catalog';
 import ProductFAQ from '@/components/ProductFAQ';
 import ShippingEstimator from '@/components/ShippingEstimator';
 import StickyAddToCart from '@/components/StickyAddToCart';
 import ProductDetailsAccordion from '@/components/ProductDetailsAccordion';
 import ProductTrustBadges from '@/components/ProductTrustBadges';
 import { posePresets, poseVariantOrder, type PoseVariantId } from '@/lib/posePresets';
-import { POSE_FINISHES, finishNameForHex, finishForColorParam, poseColorSlug, sameColorName } from '@/lib/poseColors';
+import { POSE_FINISHES, finishNameForHex, finishForColorParam, poseColorSlug, variantColorMatches } from '@/lib/poseColors';
 import { useChairMorph } from '@/hooks/useChairMorph';
 
 const RenderedChairView = dynamic(() => import('@/components/chair/RenderedChairView'), {
@@ -61,8 +61,9 @@ const DIMENSIONS_IMAGES: Record<PoseVariantId, { id: string; src: string; altTex
 // the variant within it. Tolerant of common option-name spellings
 // ("Color"/"Colour"/"Finish") so the page keeps working if the option is
 // renamed later. Color is matched via the named finish (e.g. "Squarage")
-// we get from the hex. Names compare without accents or case (sameColorName), so "Rosé" finds
-// a variant whose value is spelled "Rose".
+// we get from the hex. In admin mode names compare without accents or case, so "Rosé" finds
+// a variant whose value is spelled "Rose"; with the switch unset the match is exact, as live
+// (variantColorMatches).
 function findMateoColorVariant(
   product: SerializedProduct,
   colorName: string | undefined,
@@ -71,7 +72,7 @@ function findMateoColorVariant(
   const colorNamesLower = ['color', 'colour', 'finish'];
   return product.variants.find((v) =>
     v.selectedOptions.some(
-      (o) => colorNamesLower.includes(o.name.toLowerCase()) && sameColorName(o.value, colorName),
+      (o) => colorNamesLower.includes(o.name.toLowerCase()) && variantColorMatches(o.value, colorName, catalogSource()),
     ),
   );
 }
@@ -377,7 +378,7 @@ export default function MateoProductPage({ products }: MateoProductPageProps) {
       {selectedVariant && (
         <StickyAddToCart
           product={{ title: selectedProduct.title, images: selectedProduct.images }}
-          selectedVariant={{ ...selectedVariant, title: selectedColorName ?? selectedVariant.title }}
+          selectedVariant={catalogSource() === 'admin' ? { ...selectedVariant, title: selectedColorName ?? selectedVariant.title } : selectedVariant}
           onAddToCart={handleAddToCart}
           variantLabel="Color"
           isVisible={showStickyCart}
