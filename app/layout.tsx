@@ -7,6 +7,8 @@ import { EmailCaptureProvider } from '@/context/EmailCaptureContext'
 import CookieConsentWrapper from '@/components/CookieConsentWrapper'
 import EmailCapturePopup from '@/components/EmailCapturePopup'
 import StructuredData, { organizationSchema, localBusinessSchema, websiteSchema } from '@/components/StructuredData'
+import { scrubbingEnabled } from '@/lib/analyticsAddress'
+import { DISCOUNT_ARRIVAL_SCRIPT } from '@/lib/discountArrival'
 
 export const metadata: Metadata = {
   metadataBase: new URL('https://www.squarage.com'),
@@ -69,6 +71,10 @@ export default function RootLayout({
   return (
     <html lang="en">
       <head>
+        {/* Admin mode only (with the switch unset nothing is rendered here). A discount code in the address
+            (`?discount=`, the welcome email's link) is taken off it by this script, which the browser runs while
+            it reads the page: before React, and so before any analytics tool exists. See lib/discountArrival.ts. */}
+        {scrubbingEnabled() && <script id="discount-arrival" dangerouslySetInnerHTML={{ __html: DISCOUNT_ARRIVAL_SCRIPT }} />}
         <link
           rel="preload"
           href="/fonts/neue-haas-grotesk-display-pro-cufonfonts/NeueHaasDisplayRoman.woff2"

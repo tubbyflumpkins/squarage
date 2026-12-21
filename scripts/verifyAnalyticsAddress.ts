@@ -2,10 +2,13 @@
 // site hands a page address to Meta, Google Analytics or Clarity uses it.
 //
 // Usage: npx tsx scripts/verifyAnalyticsAddress.ts
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import { addressHoldsToken as holds, gaPageParams, recordingBlocked, safeAnalyticsAddress, safeReferrer, tokenPageReferrer } from '../lib/analyticsAddress'
 import { fullLoadTarget, type ClickFacts } from '../lib/fullLoadExit'
+import { ARRIVED_CODE_KEY, DISCOUNT_ARRIVAL_SCRIPT, DISCOUNT_PARAM, takeDiscount } from '../lib/discountArrival'
+import { prefillCode } from '../lib/checkoutPage'
 
 // Every check below runs in admin mode unless it says otherwise: the functions take the switch as an argument
 const safe = (a: string) => safeAnalyticsAddress(a, true)
@@ -120,6 +123,77 @@ check('the GA parameters are JSON with < escaped', /replace\(\/<\/g, '\\\\u003c'
 check('FullLoadExits is mounted only in admin mode', /catalogSource\(\) === 'admin' && <FullLoadExits \/>/.test(read('components/LayoutWrapper.tsx')))
 check('the Clarity effect depends on the path only in admin mode (unset: runs on consent changes only, as at ee08c5a)', /scrubbingEnabled\(\) \? pathname : null/.test(read('components/ConsentAwareAnalytics.tsx')))
 check('Permissions-Policy: payment() everywhere, payment for Stripe only on /checkout in admin mode', /payment=\(\)'/.test(read('next.config.js')) && /source: '\/checkout\/:path\*'/.test(read('next.config.js')) && /NEXT_PUBLIC_CATALOG_SOURCE === 'admin'/.test(read('next.config.js')))
+
+// --- a discount code in the address (`?discount=<code>`, the welcome email's link): admin mode only ---
+{
+  const C = 'WELCOME10-ABC123'
+  // the pure half: the address without the parameter, every other character as given
+  const taken: [string, string, string | null][] = [
+    [`/collections?discount=${C}`, '/collections', C],
+    [`/collections?discount=${C}&utm_source=mail`, '/collections?utm_source=mail', C],
+    [`/collections?utm_source=mail&discount=${C}#top`, '/collections?utm_source=mail#top', C],
+    [`/products/the-harper?color=blue&discount=${C}&x=a%20b+c`, '/products/the-harper?color=blue&x=a%20b+c', C],
+    [`${H}/?discount=${C}`, `${H}/`, C],
+    [`${H}/collections?a=1&discount=${C}&b=2#f?discount=no`, `${H}/collections?a=1&b=2#f?discount=no`, C],
+    [`/checkout?discount=${C}`, '/checkout', C],
+    [`/?Discount=${C}`, '/', C],
+    [`/?DISCOUNT=${C}`, '/', C],
+    [`/?%64iscount=${C}`, '/', C],
+    [`/?discount=${C}&discount=SECOND`, '/', C],
+    ['/?discount', '/', ''],
+    ['/?discount=', '/', ''],
+    ['/?discount=a%20b', '/', 'a b'],
+    ['/?discount=a+b', '/', 'a b'],
+    ['/?discount=%E0%A4%A', '/', '%E0%A4%A'],
+  ]
+  for (const [input, address, code] of taken) check(`discount: ${input.replace(C, '<code>')} -> ${address}`, same2(takeDiscount(input), { address, code }), JSON.stringify(takeDiscount(input)))
+  const untouched = ['/', '/collections', '/collections?x=1', '/products?discounts=1', '/products?my_discount=1', '/products?x=discount', `/products#discount=${C}`, `${H}/a?b=c%20d&e=+f#g`, '', '?', '/?&&x=1&']
+  check('discount: an address with no such parameter comes back as the very same string', untouched.every((a) => takeDiscount(a).address === a && takeDiscount(a).code === null))
+  check('discount: the parameter\'s name is the email link\'s', DISCOUNT_PARAM === 'discount')
+
+  // every address the site hands to a tool (the second line)
+  check('discount: the relay\'s address, the GA location and a referrer leave without the code, other parameters as given', safe(`${H}/collections?discount=${C}&utm_source=mail`) === `${H}/collections?utm_source=mail` && safe(`/collections?discount=${C}`) === '/collections' && safeReferrer(`${H}/collections?discount=${C}`, true) === `${H}/collections` && same2(gaPageParams(`${H}/collections?discount=${C}&x=1`, `${H}/?discount=${C}`, true), { page_location: `${H}/collections?x=1`, page_path: '/collections?x=1', page_referrer: `${H}/` }))
+  check('discount: a token address with a code in it leaves as its token form (no code either)', [`/checkout?link=${T}&option=2&discount=${C}`, `/checkout/done?discount=${C}`, `/checkout/done?t=${T}&discount=${C}`, `/order/${T}?discount=${C}`, `/custom/${T}?discount=${C}`].every((a) => !safe(a).includes(C) && !safe(a).includes(T) && !/discount/.test(safe(a))))
+  check('discount: no code survives any scrubbed address, and scrubbing is stable', taken.every(([input]) => !safe(input).toLowerCase().includes(C.toLowerCase()) && safe(safe(input)) === safe(input)))
+  check('discount: an address that still holds one is treated like a token page (no browser pixel, no recording) until it is clean', addressHoldsToken(`/collections?discount=${C}`) && recordingBlocked(`/collections?discount=${C}`, true) && !addressHoldsToken('/collections') && !recordingBlocked('/collections', true))
+  check('discount: with the switch unset every function returns such an address untouched (Shopify mode is as it was)', taken.every(([input]) => safeAnalyticsAddress(input, false) === input && !holds(input, false) && !recordingBlocked(input, false) && safeReferrer(input, false) === input) && same2(gaPageParams(`${H}/collections?discount=${C}`, `${H}/?discount=${C}`, false), {}))
+
+  // the script that takes it off the page's own address: run here against a stand-in for the window
+  const arrive = (pathname: string, search: string, hash = '', o: { state?: unknown; storageThrows?: boolean; noStorage?: boolean } = {}) => {
+    const replaced: unknown[][] = []
+    const stored: Record<string, string> = {}
+    const order: string[] = []
+    const window: Record<string, unknown> = {
+      location: { pathname, search, hash },
+      history: { state: o.state ?? null, replaceState: (...args: unknown[]) => { order.push('replace'); replaced.push(args) } },
+    }
+    if (!o.noStorage) window.sessionStorage = { setItem: (key: string, value: string) => { order.push('store'); if (o.storageThrows) throw new Error('blocked'); stored[key] = value } }
+    let threw = false
+    try { runInNewContext(DISCOUNT_ARRIVAL_SCRIPT, { window }) } catch { threw = true }
+    return { replaced, stored, order, threw }
+  }
+  check('script: it takes the code off the address with history.replaceState, keeping the path, the other parameters, the fragment and the history state', (() => { const state = { some: 'state' }; const r = arrive('/collections', `?utm_source=mail&discount=${C}&x=a%20b`, '#top', { state }); return !r.threw && r.replaced.length === 1 && r.replaced[0][0] === state && r.replaced[0][1] === '' && r.replaced[0][2] === '/collections?utm_source=mail&x=a%20b#top' })())
+  check('script: it does to the page\'s address exactly what the pure function does, for every case above', taken.filter(([input]) => input.startsWith('/')).every(([input, address, code]) => { const hashAt = input.indexOf('#'); const hash = hashAt < 0 ? '' : input.slice(hashAt); const rest = hashAt < 0 ? input : input.slice(0, hashAt); const queryAt = rest.indexOf('?'); const r = arrive(rest.slice(0, queryAt), rest.slice(queryAt), hash); const kept = prefillCode(code); return !r.threw && r.replaced.length === 1 && r.replaced[0][2] === address && same2(r.stored, kept === null ? {} : { [ARRIVED_CODE_KEY]: kept }) }))
+  check('script: an address with no code is not touched at all: no replaceState, nothing stored', [['/collections', ''], ['/collections', '?'], ['/collections', '?x=1&y=2'], ['/products', '?discounts=1&my_discount=2'], ['/', '?x=discount']].every(([path, search]) => { const r = arrive(path, search, '#discount=1'); return !r.threw && r.replaced.length === 0 && Object.keys(r.stored).length === 0 }))
+  check('script: the address is cleaned FIRST, then the code is kept: storage that is blocked or missing leaves the address clean all the same', (() => { const ok = arrive('/collections', `?discount=${C}`); const blocked = arrive('/collections', `?discount=${C}`, '', { storageThrows: true }); const none = arrive('/collections', `?discount=${C}`, '', { noStorage: true }); return same2(ok.order, ['replace', 'store']) && !blocked.threw && blocked.replaced.length === 1 && blocked.replaced[0][2] === '/collections' && !none.threw && none.replaced.length === 1 })())
+  check('script: it keeps the code under the key the checkout\'s field reads, and only a code of the plain shape the field accepts', (() => { const raws = [C, 'spring_5', ` ${C} `, 'PENDING', 'pending', '', 'a b', '<script>alert(1)</script>', 'a&b', 'x'.repeat(64), 'x'.repeat(65), 'caf\u00e9', '"quoted"']; return raws.every((raw) => { const r = arrive('/', `?discount=${encodeURIComponent(raw)}`); const want = prefillCode(raw); return r.replaced.length === 1 && r.replaced[0][2] === '/' && same2(r.stored, want === null ? {} : { [ARRIVED_CODE_KEY]: want }) }) && same2(arrive('/', `?discount=${C}`).stored, { squarage_discount_arrival: C }) })())
+  check('script: plain old JavaScript that can sit in a page as it is: no arrow, let, const or template; no "<"; one statement', !/=>|\blet\b|\bconst\b|`|</.test(DISCOUNT_ARRIVAL_SCRIPT) && /^\(function\(\)\{try\{[\s\S]*\}catch\(x\)\{\}\}\)\(\)$/.test(DISCOUNT_ARRIVAL_SCRIPT) && DISCOUNT_ARRIVAL_SCRIPT.length < 1200)
+  check('script: it reads the address, replaces it and writes one storage key: it calls nothing else (no network, no log, no cookie, no document)', !/fetch|XMLHttpRequest|sendBeacon|console|document|cookie|localStorage|eval|import|src=|\.href|\.assign|pushState/.test(DISCOUNT_ARRIVAL_SCRIPT) && (DISCOUNT_ARRIVAL_SCRIPT.match(/window\.[a-zA-Z]+/g) ?? []).every((name) => ['window.location', 'window.history', 'window.sessionStorage'].includes(name)) && (DISCOUNT_ARRIVAL_SCRIPT.match(/setItem\(/g) ?? []).length === 1 && (DISCOUNT_ARRIVAL_SCRIPT.match(/replaceState\(/g) ?? []).length === 1)
+
+  // where it runs: first in the document's head, in admin mode only, and before any tool can exist
+  const layout = read('app/layout.tsx')
+  check('layout: the script is rendered only in admin mode (with the switch unset the head is as it was)', (layout.match(/DISCOUNT_ARRIVAL_SCRIPT/g) ?? []).length === 2 && /\{scrubbingEnabled\(\) && <script id="discount-arrival" dangerouslySetInnerHTML=\{\{ __html: DISCOUNT_ARRIVAL_SCRIPT \}\} \/>\}/.test(layout))
+  check('layout: it is the first thing in the head, before every other element of the page', (() => { const head = layout.slice(layout.indexOf('<head>') + '<head>'.length, layout.indexOf('</head>')).replace(/\{\/\*[\s\S]*?\*\/\}/g, '').trim(); return head.startsWith('{scrubbingEnabled() && <script id="discount-arrival"') && layout.indexOf('</head>') < layout.indexOf('<body') })())
+  check('layout: no other script in the document runs with the page: the head holds only this one and JSON-LD data', (() => { const head = layout.slice(layout.indexOf('<head>'), layout.indexOf('</head>')); return (head.match(/<script/g) ?? []).length === 1 && !/<Script|next\/script/.test(layout) && /type="application\/ld\+json"/.test(read('components/StructuredData.tsx')) })())
+  // Every analytics tool is put in the page by a React effect, after hydration: none is in the HTML the browser reads first
+  const walk = (dir: string): string[] => readdirSync(join(__dirname, '..', dir)).flatMap((name) => { const rel = `${dir}/${name}`; return statSync(join(__dirname, '..', rel)).isDirectory() ? walk(rel) : /\.tsx?$/.test(name) ? [rel] : [] })
+  const sources = [...walk('app'), ...walk('components'), ...walk('context'), ...walk('lib')]
+  check('order: no script is loaded before the page is interactive, and next/script is used in one place only (Google\'s tag, after hydration)', sources.length > 100 && sources.every((f) => !/beforeInteractive/.test(read(f))) && same2(sources.filter((f) => /from 'next\/script'/.test(read(f))), ['components/ConsentAwareAnalytics.tsx']) && (read('components/ConsentAwareAnalytics.tsx').match(/strategy="afterInteractive"/g) ?? []).length === 2)
+  check('order: Google\'s tag is rendered only after a first effect has run, twice over (the wrapper\'s and its own)', /const \[mounted, setMounted\] = useState\(false\)\s*useEffect\(\(\) => \{\s*setMounted\(true\)\s*\}, \[\]\)[\s\S]{0,200}if \(!mounted\) \{\s*return null/.test(read('components/CookieConsentWrapper.tsx')) && /if \(!mounted \|\| ANALYTICS_OFF\) \{\s*return null/.test(read('components/ConsentAwareAnalytics.tsx')))
+  check('order: the Meta pixel and Clarity are created inside effects, and the pixel\'s script only by initMetaPixel', (() => { const pixel = read('components/MetaPixel.tsx'); const lib = read('lib/metaPixel.ts'); const ga = read('components/ConsentAwareAnalytics.tsx'); return /useEffect\(\(\) => \{\s*if \(!META_PIXEL_ID\) return[\s\S]*initMetaPixel\(\)[\s\S]*\}, \[hasMarketingConsent, pathname\]\)/.test(pixel) && (lib.match(/connect\.facebook\.net/g) ?? []).length === 1 && lib.indexOf('connect.facebook.net') > lib.indexOf('export function initMetaPixel') && /useEffect\(\(\) => \{\s*if \(hasAnalyticsConsent && typeof window !== 'undefined' && !noRecording\) \{[\s\S]*clarity\.ms\/tag/.test(ga) && same2(sources.filter((f) => /clarity\.ms|googletagmanager\.com|connect\.facebook\.net/.test(read(f))).sort(), ['components/ConsentAwareAnalytics.tsx', 'lib/metaPixel.ts']) })())
+  check('order: nothing else in the site changes the page\'s address to one with a code, and nothing reads the parameter but the script', sources.every((f) => f === 'lib/discountArrival.ts' || !/[?&]discount=/.test(read(f).replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, ''))) && sources.filter((f) => /DISCOUNT_ARRIVAL_SCRIPT/.test(read(f))).sort().join() === 'app/layout.tsx,lib/discountArrival.ts' && sources.filter((f) => /ARRIVED_CODE_KEY/.test(read(f))).sort().join() === 'components/checkout/CheckoutPage.tsx,lib/discountArrival.ts')
+  check('the pure file uses no window or React itself (the script is text)', !/from 'react'|^import /m.test(read('lib/discountArrival.ts')) && !/\bwindow\b/.test(read('lib/discountArrival.ts').replace(/\/\/.*$/gm, '').replace(/'[^'\n]*'|`[^`\n]*`/g, '')))
+}
 
 console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
 process.exit(failures === 0 ? 0 : 1)

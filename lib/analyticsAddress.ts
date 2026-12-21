@@ -12,6 +12,13 @@
 //
 // Every other address comes back exactly as it was given. All of it applies in admin mode only. A full address keeps its origin; a path
 // stays a path.
+//
+// A discount code is not a bearer, but it is the customer's and the tools have no use for it: an
+// address that still holds `?discount=<code>` leaves without that parameter, every other character
+// as given. (The page's own address loses it before any tool is loaded: lib/discountArrival.ts.)
+//
+//   /collections?discount=<code>&x=1   ->  /collections?x=1
+import { takeDiscount } from './discountArrival'
 
 export const LINK_PLACEHOLDER = '[link]'
 export const ORDER_PLACEHOLDER = '[order]'
@@ -45,7 +52,8 @@ export function safeAnalyticsAddress(address: string, enabled: boolean = scrubbi
     const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(address)
     const url = new URL(address, BASE)
     const safe = scrubbed(url.pathname, url.searchParams)
-    if (safe === null) return address
+    // No token: the address as given, but for a discount code (the token forms above hold no parameter of the page's own)
+    if (safe === null) return takeDiscount(address).address
     return absolute ? `${url.origin}${safe}` : safe
   } catch {
     // Not an address we can read: send nothing that could hold a token
@@ -53,7 +61,7 @@ export function safeAnalyticsAddress(address: string, enabled: boolean = scrubbi
   }
 }
 
-/** True when the address holds a token (so it was changed). The browser pixel stays off such a page. */
+/** True when the address holds a token or a discount code (so it was changed). The browser pixel stays off such a page. */
 export function addressHoldsToken(address: string, enabled: boolean = scrubbingEnabled()): boolean {
   return safeAnalyticsAddress(address, enabled) !== address
 }
