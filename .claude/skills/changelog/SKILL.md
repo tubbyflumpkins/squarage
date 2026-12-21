@@ -5,6 +5,16 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-21 — The final fix wave (after the whole-branch review)
+
+On `storefront` (not shipped). Fourteen items from five final reviews; details in the architecture skill, "The final fix wave".
+
+- **With the switch unset the site is exactly what is live again**: the Mateo colour match is `===` (Rosé stays "Unavailable" until the switch; ruled), `/custom/<token>` has no `pageshow` listener, a link that says `checkout: 'site'` has no checkout unless the site is in admin mode.
+- **Privacy, admin mode**: the Meta browser pixel never loads on a checkout or order page (the relay still sends); token pages get `Referrer-Policy: origin` and `X-Robots-Tag` as response headers; Google's `purchase` sends "Custom order" for anything not known to be a cart's order; `.gitignore` ignores every `.env*`.
+- **Checkout**: the Deliver / Pick up word is kept for the tab, so a reload of a Pick up checkout keeps its session and its discount; "Press Apply to use this code." under an unapplied code; the popup's spent code is removed after a card order paid with it; a failed delivery switch no longer strands "Finding delivery options."; "closed" with no token forgets the stored checkout; the shipping call waits 12 s (browser 15 s).
+- **Receipt**: an office order of up to 300 lines and a state typed in full loads; no "Shipping Free" on an order not paid yet.
+- **`dev:storefront`** refuses an address from the shell that is not this machine's unless `LOCAL_ALLOW_REMOTE_ORIGIN=1`.
+
 ## 2026-12-21 — Checkout: discount codes (admin mode)
 
 On `storefront` (not shipped). The last feature before go-live; admin makes the codes at Stripe.
