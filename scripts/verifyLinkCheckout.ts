@@ -240,7 +240,7 @@ async function main() {
   // The start script's pins are decided in scripts/devStorefrontEnv.mjs from the shell as it was before .env.local was loaded (behaviour: scripts/verifyDevStorefront.ts)
   const dev = read('scripts/devStorefront.mjs')
   const devEnv = read('scripts/devStorefrontEnv.mjs')
-  check('dev script: LABS_API_URL defaults to the local labs, read before .env.local is loaded, and is passed on', /export const LOCAL_LABS = 'http:\/\/127\.0\.0\.1:3200'/.test(devEnv) && /LABS_API_URL: shell\.LABS_API_URL \|\| LOCAL_LABS/.test(devEnv) && dev.indexOf('const shell = { ...process.env }') !== -1 && dev.indexOf('const shell = { ...process.env }') < dev.indexOf('loadEnvConfig(process.cwd()') && /const env = devServerEnv\(shell, process\.env\)/.test(dev) && /custom links are read from/.test(devEnv))
+  check('dev script: LABS_API_URL defaults to the local labs, read before .env.local is loaded, and is passed on', /export const LOCAL_LABS = 'http:\/\/127\.0\.0\.1:3200'/.test(devEnv) && /LABS_API_URL: shell\.LABS_API_URL \|\| LOCAL_LABS/.test(devEnv) && dev.indexOf('const shell = { ...process.env }') !== -1 && dev.indexOf('const shell = { ...process.env }') < dev.indexOf('loadEnvConfig(process.cwd()') && /env = devServerEnv\(shell, process\.env\)/.test(dev) && /custom links are read from/.test(devEnv))
 
   // --- no discount code on a link's checkout: no box, no call, and a discount on its session is never payable ---
   {

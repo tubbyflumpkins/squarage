@@ -80,6 +80,26 @@ const files: Env = {
     check('the pins are these and no others', pure !== null && same(Object.keys(pure.storefrontEnv({})).sort(), ['ADMIN_STORE_URL', 'LABS_API_URL', 'META_CONVERSIONS_API_ACCESS_TOKEN', 'NEXT_PUBLIC_ADMIN_API_URL', 'NEXT_PUBLIC_CATALOG_SOURCE', 'NEXT_PUBLIC_EMAIL_API_KEY', 'NEXT_PUBLIC_GA_MEASUREMENT_ID', 'NEXT_PUBLIC_META_PIXEL_ID']) && pure.LOCAL_ADMIN === 'http://127.0.0.1:3100' && pure.LOCAL_LABS === 'http://127.0.0.1:3200' && pure.LOCAL_CAPTURE_KEY === 'local-dev-capture-key')
   }
 
+  // --- an address from the shell must be this machine's, unless the shell says otherwise in so many words ---
+  // The shell may move the three addresses (the mock, another port). A slip (a production address left exported in a
+  // terminal) would point the test site at production again, so anything that is not a loopback address is refused.
+  {
+    const OPT_IN = 'LOCAL_ALLOW_REMOTE_ORIGIN'
+    const names = ['ADMIN_STORE_URL', 'LABS_API_URL', 'NEXT_PUBLIC_ADMIN_API_URL'] as const
+    const refusal = (shell: Env): string | null => { try { pure!.storefrontEnv(shell); return null } catch (error) { return error instanceof Error ? error.message : 'threw' } }
+    const local = ['http://127.0.0.1:3199', 'http://localhost:3100', 'http://127.0.0.2:80', 'http://[::1]:3100', 'http://admin.localhost:3100', 'https://127.0.0.1']
+    const remote = ['https://admin.squarage.com', 'https://labs.squarage.com', 'http://192.168.1.20:3100', 'http://10.0.0.5:3100', 'https://127.0.0.1.example.com', 'https://localhost.example.com', 'http://0.0.0.0:3100', 'not an address', 'ftp://127.0.0.1', '//127.0.0.1:3100', 'http://127.0.0.1@admin.squarage.com']
+    check('shell addresses: every loopback form is taken, for each of the three names', pure !== null && names.every((name) => local.every((value) => refusal({ [name]: value }) === null && pure!.storefrontEnv({ [name]: value })[name] === value)))
+    check('shell addresses: anything that is not this machine is refused, for each of the three names', pure !== null && names.every((name) => remote.every((value) => refusal({ [name]: value }) !== null)), pure === null ? '' : names.flatMap((name) => remote.filter((value) => refusal({ [name]: value }) === null).map((value) => `${name} took a remote value`)).slice(0, 3).join('; '))
+    check('shell addresses: the refusal names the variable and the opt-in, and never prints the value', pure !== null && names.every((name) => { const said = refusal({ [name]: 'https://admin.squarage.com' }) ?? ''; return said.includes(name) && said.includes(`${OPT_IN}=1`) && !said.includes('squarage.com') && names.filter((other) => other !== name).every((other) => !said.includes(other)) }))
+    check('shell addresses: with the opt-in set to 1 a remote address is taken (the shell asked for it in so many words); any other value of it is not an opt-in', pure !== null && names.every((name) => refusal({ [name]: 'https://admin.squarage.com', [OPT_IN]: '1' }) === null && pure!.storefrontEnv({ [name]: 'https://admin.squarage.com', [OPT_IN]: '1' })[name] === 'https://admin.squarage.com' && ['0', '', 'true', 'yes', ' 1'].every((word) => refusal({ [name]: 'https://admin.squarage.com', [OPT_IN]: word }) !== null)))
+    check('shell addresses: the opt-in cannot come from .env.local (only the shell\'s copy is asked), and it lets no file address through', pure !== null && (() => { try { pure!.devServerEnv({ ADMIN_STORE_URL: 'https://admin.squarage.com' }, { ...files, [OPT_IN]: '1', ADMIN_STORE_URL: 'https://admin.squarage.com' }); return false } catch { return true } })() && run({ [OPT_IN]: '1' }).ADMIN_STORE_URL === 'http://127.0.0.1:3100' && run({ [OPT_IN]: '1' }).NEXT_PUBLIC_ADMIN_API_URL === 'http://127.0.0.1:3100' && run({ [OPT_IN]: '1' }).LABS_API_URL === 'http://127.0.0.1:3200')
+    check('shell addresses: nothing set in the shell is never refused (the defaults are this machine)', pure !== null && refusal({}) === null && refusal({ PORT: '3361', LOCAL_EMAIL_CAPTURE_KEY: 'mine' }) === null)
+    let script = ''
+    try { script = read('scripts/devStorefront.mjs') } catch { script = '' }
+    check('shell addresses: the start script stops with that sentence and starts no server', /let env\s*try \{\s*env = devServerEnv\(shell, process\.env\)\s*\} catch \(error\) \{\s*console\.error\(error instanceof Error \? error\.message : 'dev:storefront: the environment could not be made\.'\)\s*process\.exit\(1\)\s*\}/.test(script) && script.indexOf('process.exit(1)\n}\n\nfor (const line of startLines(env))') !== -1 && script.indexOf("spawn('npx'") > script.lastIndexOf('process.exit(1)'))
+  }
+
   // --- the lines said at start: where links come from and where sign-ups go; never the key ---
   {
     const lines = pure ? pure.startLines(run({ LOCAL_EMAIL_CAPTURE_KEY: 'mine-do-not-print' })) : []
@@ -93,9 +113,9 @@ const files: Env = {
     try { script = read('scripts/devStorefront.mjs') } catch { script = '' }
     const snapshot = script.indexOf('const shell = { ...process.env }')
     const load = script.indexOf('loadEnvConfig(process.cwd()')
-    check('script: the shell\'s environment is copied before .env.local is loaded, and the pins are made from that copy', snapshot !== -1 && load !== -1 && snapshot < load && /const env = devServerEnv\(shell, process\.env\)/.test(script) && script.indexOf('const env = devServerEnv(shell, process.env)') > load)
+    check('script: the shell\'s environment is copied before .env.local is loaded, and the pins are made from that copy', snapshot !== -1 && load !== -1 && snapshot < load && /env = devServerEnv\(shell, process\.env\)/.test(script) && script.indexOf('env = devServerEnv(shell, process.env)') > load)
     check('script: the dev server is started with that environment, and nothing is set in it afterwards', /spawn\('npx', \['next', 'dev', '-H', '127\.0\.0\.1', '-p', port\], \{ env, stdio: 'inherit' \}\)/.test(script) && !/env\.[A-Z_]+ = |env\[[^\]]+\] = |Object\.assign\(env/.test(script))
-    check('script: it says the start lines, and prints no value of its own (no key, no secret)', /for \(const line of startLines\(env\)\) console\.log\(line\)/.test(script) && (script.match(/console\.(log|error)\(/g) ?? []).length === 2 && !/console\.(log|error)\([^)]*(KEY|SECRET\b[^ ]|process\.env)/.test(script.replace("'dev:storefront: ADMIN_STORE_SECRET is not set (put it in .env.local or the shell).'", "''")))
+    check('script: it says the start lines, and prints no value of its own (no key, no secret)', /for \(const line of startLines\(env\)\) console\.log\(line\)/.test(script) && (script.match(/console\.(log|error)\(/g) ?? []).length === 3 && !/console\.(log|error)\([^)]*(KEY|SECRET\b[^ ]|process\.env)/.test(script.replace("'dev:storefront: ADMIN_STORE_SECRET is not set (put it in .env.local or the shell).'", "''")))
     check('script: no address and no key is written in it: they all come from the pure part', !/https?:\/\//.test(script.replace(/^\s*\/\/.*$/gm, '')) && !/local-dev-capture-key/.test(script.replace(/^\s*\/\/.*$/gm, '')))
     const pkg = JSON.parse(read('package.json')) as { scripts: Record<string, string> }
     check('commands: dev:storefront runs the script; `npm run dev` (Shopify mode) is plain `next dev`, untouched', pkg.scripts['dev:storefront'] === 'node scripts/devStorefront.mjs' && pkg.scripts.dev === 'next dev')

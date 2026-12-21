@@ -14,6 +14,8 @@
 //    ADMIN_STORE_URL unless the shell names another, and NEXT_PUBLIC_EMAIL_API_KEY is a local made-up key
 //    (the shell's LOCAL_EMAIL_CAPTURE_KEY, else a fixed one). Never .env.local, which points at the LIVE
 //    admin with the live key: a sign-up there writes a real subscriber, makes a real code and sends mail.
+//  - An address the shell names must be this machine's (127.x, localhost, ::1): anything else is refused before
+//    a server starts, unless the shell also sets LOCAL_ALLOW_REMOTE_ORIGIN=1.
 // Two lines at start say where links come from and where sign-ups go.
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -34,7 +36,14 @@ if (!process.env.ADMIN_STORE_SECRET) {
   process.exit(1)
 }
 
-const env = devServerEnv(shell, process.env)
+// An address from the shell that is not this machine's stops here, before any server starts (LOCAL_ALLOW_REMOTE_ORIGIN=1 allows it)
+let env
+try {
+  env = devServerEnv(shell, process.env)
+} catch (error) {
+  console.error(error instanceof Error ? error.message : 'dev:storefront: the environment could not be made.')
+  process.exit(1)
+}
 
 for (const line of startLines(env)) console.log(line)
 const child = spawn('npx', ['next', 'dev', '-H', '127.0.0.1', '-p', port], { env, stdio: 'inherit' })
