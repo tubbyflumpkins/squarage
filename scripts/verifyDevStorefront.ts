@@ -111,6 +111,23 @@ const files: Env = {
     check('readers: in development it posts to NEXT_PUBLIC_ADMIN_API_URL with NEXT_PUBLIC_EMAIL_API_KEY (the two names pinned)', /: \(process\.env\.NEXT_PUBLIC_ADMIN_API_URL \|\| 'http:\/\/localhost:3000'\)/.test(sender) && /const apiKey = process\.env\.NEXT_PUBLIC_EMAIL_API_KEY/.test(sender) && /'X-API-Key': apiKey/.test(sender) && /fetch\(`\$\{apiUrl\}\/api\/email-capture\/public\/subscribe`/.test(sender))
   }
 
+  // --- no env file can be committed: .gitignore ignores `.env*` and keeps only the tracked example files ---
+  {
+    const lines = read('.gitignore').split('\n').map((l) => l.trim())
+    const at = (line: string) => lines.indexOf(line)
+    check('.gitignore: every `.env*` file is ignored, and the two example files are un-ignored after that line', at('.env*') !== -1 && at('!.env.example') > at('.env*') && at('!.env.local.example') > at('.env*'))
+    // Git's own answer, where there is a repository (a copy without .git cannot ask)
+    let ignored: string[] | null = null
+    try {
+      const { spawnSync } = require('node:child_process') as typeof import('node:child_process')
+      const names = ['.env', '.env.production', '.env.local', '.env.development.local', '.env.vercel', '.env.example', '.env.local.example']
+      const asked = spawnSync('git', ['check-ignore', '--no-index', ...names], { cwd: root, encoding: 'utf8' })
+      ignored = asked.status === 0 || asked.status === 1 ? asked.stdout.split('\n').filter(Boolean) : null
+    } catch { ignored = null }
+    if (ignored === null) console.log('  SKIPPED (git cannot be asked here) .gitignore: git\'s own answer')
+    else check('.gitignore: git itself ignores .env, .env.production, .env.local, .env.development.local and .env.vercel, and not the two example files', same(ignored, ['.env', '.env.production', '.env.local', '.env.development.local', '.env.vercel']), ignored.join())
+  }
+
   // --- the rules file says it ---
   {
     const rules = read('CLAUDE.md')
