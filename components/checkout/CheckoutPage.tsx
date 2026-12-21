@@ -129,6 +129,7 @@ import {
   shippingBody,
   totalRows,
   POPUP_CODE_KEY,
+  applyHint,
   popupCodeSpent,
   CODE_LOST_AT_PAY,
   DISCOUNT_REFUSED,
@@ -1566,7 +1567,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   // The discount code box: a cart's checkout only, never a link's. Drawn above the totals (twice, like them: one per layout).
   const codeBox = discountBoxShown({ link: linkView !== null || ps.link }) ? (
     <div className="mb-5">
-      <DiscountBox value={codeInput} onChange={(value) => { setCodeInput(value); setCodeNote(null) }} onApply={applyCode} onRemove={removeCode} applied={discount.applied} code={discount.code ?? rememberedCode.current?.code ?? null} note={codeNote} working={codeWorking} locked={paying || !actionsReady || codeNow.owed} waiting={busy} unchecked={codeNow.unchecked} />
+      <DiscountBox value={codeInput} onChange={(value) => { setCodeInput(value); setCodeNote(null) }} onApply={applyCode} onRemove={removeCode} applied={discount.applied} code={discount.code ?? rememberedCode.current?.code ?? null} note={codeNote} working={codeWorking} locked={paying || !actionsReady || codeNow.owed} waiting={busy} unchecked={codeNow.unchecked} hint={applyHint({ field: codeInput, applied: discount.applied, working: codeWorking, owed: codeNow.owed, unchecked: codeNow.unchecked, note: codeNote })} />
     </div>
   ) : null
 

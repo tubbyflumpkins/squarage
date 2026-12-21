@@ -102,7 +102,7 @@ export function OrderSummary({ lines, notices, updating = false, problem = null,
  * goes nowhere from here: the page hands it to Stripe.js when Apply is pressed. `note` is the page's own
  * line after a call that did not go through. `locked`: a payment is being made, or the card form is not there.
  */
-export function DiscountBox({ value, onChange, onApply, onRemove, applied, code, note, working, locked, waiting, unchecked }: {
+export function DiscountBox({ value, onChange, onApply, onRemove, applied, code, note, working, locked, waiting, unchecked, hint }: {
   value: string
   onChange: (value: string) => void
   onApply: () => void
@@ -119,6 +119,8 @@ export function DiscountBox({ value, onChange, onApply, onRemove, applied, code,
   waiting: boolean
   /** The page could not put the customer's code on this session: the field holds it, Apply tries again, Remove gives it up. */
   unchecked: boolean
+  /** A plain line under a box that holds a code that is not applied (`applyHint`), or none. */
+  hint: string | null
 }) {
   const id = useId()
   const field = useRef<HTMLInputElement>(null)
@@ -167,13 +169,15 @@ export function DiscountBox({ value, onChange, onApply, onRemove, applied, code,
               onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (!waiting) press(onApply)() } }}
               readOnly={locked || working}
               aria-invalid={note ? true : undefined}
-              aria-describedby={`${id}-note`}
+              aria-describedby={`${id}-note ${id}-hint`}
               className={`${inputBase} min-w-0 flex-1 ${note ? 'border-squarage-red' : 'border-gray-300'}`}
             />
             <button type="button" onClick={press(onApply)} disabled={locked || waiting || working || value.trim() === ''} className={`h-12 shrink-0 rounded-full border border-gray-300 bg-white px-5 text-base font-medium text-squarage-black transition-colors duration-200 hover:border-gray-400 disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:border-gray-300 ${focusRing}`}>{DISCOUNT_APPLY}</button>
           </div>
         </>
       )}
+      {/* Not an alert and not red: the code in the box takes nothing off until Apply is pressed */}
+      {!applied && hint && <p id={`${id}-hint`} className="mt-1.5 text-sm text-squarage-black/70">{hint}</p>}
       <div className="flex items-start justify-between gap-3">
         <p id={`${id}-note`} role="alert" className="mt-1.5 text-sm text-squarage-red empty:hidden">{note ?? ''}</p>
         {/* A code the page could not check: the customer may give it up and pay the full price */}

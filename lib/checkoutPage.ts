@@ -1208,6 +1208,8 @@ export const DISCOUNT_REFUSED = "That code doesn't work."
 /** The call never answered (a lost connection, a card form that was being rebuilt): nothing is known about the code. */
 export const DISCOUNT_NOT_CHECKED = 'We could not check that code. Try again.'
 export const DISCOUNT_NOT_REMOVED = 'We could not remove the code. Try again.'
+/** Under a box that holds a code that is not applied (it arrived in a link, or the popup stored it): nothing is taken off until Apply is pressed. */
+export const DISCOUNT_PRESS_APPLY = 'Press Apply to use this code.'
 export const DISCOUNT_ROW = 'Discount'
 export const MAX_CODE_LENGTH = 64
 /**
@@ -1233,6 +1235,18 @@ const CODE_SHAPE = /^[A-Za-z0-9_-]{1,64}$/
 export function prefillCode(raw: string | null | undefined): string | null {
   const code = (raw ?? '').trim()
   return CODE_SHAPE.test(code) && code.toUpperCase() !== 'PENDING' ? code : null
+}
+
+/**
+ * The line under the box, or none. A code can sit in the box without being applied (the welcome email's
+ * link and the popup fill it), and Pay would then charge the full price with the code in view. Shown only
+ * while the box holds a code that is not applied and no call is out (the box's own, or the page's own
+ * re-apply); never beside another line of the box, which already says what to do. So it goes when the
+ * code is applied, refused or cleared.
+ */
+export function applyHint(i: { field: string; applied: boolean; working: boolean; owed: boolean; unchecked: boolean; note: string | null }): string | null {
+  if (i.applied || i.working || i.owed || i.unchecked || i.note !== null) return null
+  return typedCode(i.field) === null ? null : DISCOUNT_PRESS_APPLY
 }
 
 /**
