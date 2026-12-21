@@ -1210,7 +1210,10 @@ export const DISCOUNT_NOT_CHECKED = 'We could not check that code. Try again.'
 export const DISCOUNT_NOT_REMOVED = 'We could not remove the code. Try again.'
 export const DISCOUNT_ROW = 'Discount'
 export const MAX_CODE_LENGTH = 64
-/** Where the newsletter popup keeps the code it showed (context/EmailCaptureContext.tsx). Read here, never written. */
+/**
+ * Where the newsletter popup keeps the code it showed (context/EmailCaptureContext.tsx). Read here to fill the
+ * box, removed when an order paid with that code leaves for the done page (`popupCodeSpent`), never written.
+ */
 export const POPUP_CODE_KEY = 'email_popup_discount_code'
 
 /** The box is drawn for a cart's checkout only: never for a custom link's. */
@@ -1230,6 +1233,18 @@ const CODE_SHAPE = /^[A-Za-z0-9_-]{1,64}$/
 export function prefillCode(raw: string | null | undefined): string | null {
   const code = (raw ?? '').trim()
   return CODE_SHAPE.test(code) && code.toUpperCase() !== 'PENDING' ? code : null
+}
+
+/**
+ * Whether the popup's stored code is the one this order was paid with. A welcome code works once: admin
+ * switches it off when its order is paid, so a copy left in the browser would fill the box of every later
+ * checkout with a dead code. Compared as a customer types codes: case and the spaces around ignored.
+ * Only a card payment made on the page knows its code; a return from a redirect does not.
+ */
+export function popupCodeSpent(stored: string | null | undefined, paidWith: string | null | undefined): boolean {
+  const kept = prefillCode(stored)
+  const paid = (paidWith ?? '').trim()
+  return kept !== null && paid !== '' && kept.toUpperCase() === paid.toUpperCase()
 }
 
 /**

@@ -129,6 +129,7 @@ import {
   shippingBody,
   totalRows,
   POPUP_CODE_KEY,
+  popupCodeSpent,
   CODE_LOST_AT_PAY,
   DISCOUNT_REFUSED,
   codeLostAtConfirm,
@@ -1097,7 +1098,13 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
 
   // Leaving for the done page as paid, a cart's or a link's: the cart first, then the one exit (it writes the note:
   // this tab saw the payment made, so the done page does not believe an "open" that admin kept from a moment before).
-  const leaveAsPaid = (paid: readonly { variantId: string | null; quantity: number }[], token: string) => {
+  // The popup's stored code goes too when the order was paid with it (a welcome code works once): a cart's order only.
+  const leaveAsPaid = (paid: readonly { variantId: string | null; quantity: number }[], token: string, paidWith: string | null) => {
+    try {
+      if (!linkRef.current && popupCodeSpent(window.localStorage.getItem(POPUP_CODE_KEY), paidWith)) window.localStorage.removeItem(POPUP_CODE_KEY)
+    } catch {
+      // storage blocked: the box of a later checkout starts with a code that no longer works, as before
+    }
     paidLeavesCart(paid, token)
     goDone(token, paid.length)
   }
@@ -1134,6 +1141,11 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       // an order the customer has already seen: anything else is shown, and Pay is pressed again.
       // Captured NOW, before any await: what the customer is looking at (the order, the pre-tax amount
       // and the chosen delivery option). Nothing below reads "what the page shows" again.
+      // The code this order is paid with, read from the live session when the page leaves as paid
+      const paidCode = (): string | null => {
+        const held = sessionDiscount(actions.getSession())
+        return held.applied ? held.code ?? rememberedCode.current?.code ?? null : null
+      }
       const shownNow = psRef.current.start
       const captured: Captured = {
         order: shownNow ? { lines: shownNow.lines, subtotalCents: shownNow.subtotalCents } : null,
@@ -1168,7 +1180,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       })
       if (confirmed.then === 'done') {
         leaving = true
-        leaveAsPaid(captured.order?.lines ?? [], token)
+        leaveAsPaid(captured.order?.lines ?? [], token, paidCode())
         return
       }
       // Not paid. With a code on the press, the code may be what failed: Stripe refuses one that stopped being usable
@@ -1197,7 +1209,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       }
       // Paid, or being confirmed: the done page asks admin (the address says nothing). Pay stays off while the page leaves.
       leaving = true
-      leaveAsPaid(captured.order?.lines ?? [], token)
+      leaveAsPaid(captured.order?.lines ?? [], token, paidCode())
     } finally {
       clearTimeout(slowTimer)
       // The quiet line stays as long as the button says Processing... (also while the page leaves for the done page)
