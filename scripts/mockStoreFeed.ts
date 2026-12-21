@@ -7,11 +7,18 @@
 // 401 without `Authorization: Bearer <ADMIN_STORE_SECRET>` (the same variable the site reads,
 // from the shell or .env.local). The fixture's photos point back here: GET /photos/<path>
 // serves public/images/<path>, without sign-in, as admin's photo addresses will be.
+//
+// It also answers GET /api/store/order/<token> (same bearer) for the made-up orders of
+// scripts/fixtures/mockOrders.ts: one per shape of admin's order answer (paid each way, a part refund,
+// refunded, cancelled, not paid, a step set by hand, an office order, an answer from before the
+// receipt's keys). An order that is not paid is answered only with `X-Store-Order-Version: 2`, as
+// admin does. The addresses to open are printed at start.
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize, sep } from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
 import { loadEnvConfig } from '@next/env'
+import { MOCK_ORDERS, mockOrderAnswer, mockOrderToken } from './fixtures/mockOrders'
 
 const HOST = '127.0.0.1'
 const PORT = 3199
@@ -53,6 +60,20 @@ const server = createServer(async (req, res) => {
     return
   }
 
+  if (req.method === 'GET' && url.pathname.startsWith('/api/store/order/')) {
+    // The token is made up (see the fixtures), but a log line still never carries one
+    if (!authorized(req.headers.authorization)) {
+      console.log('GET /api/store/order/<token> 401')
+      res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ problem: 'unauthorized' }))
+      return
+    }
+    const version = req.headers['x-store-order-version']
+    const answer = mockOrderAnswer(url.pathname.slice('/api/store/order/'.length), Array.isArray(version) ? version[0] : version)
+    console.log(`GET /api/store/order/<token> ${answer.status}${version ? ` (version ${version})` : ''}`)
+    res.writeHead(answer.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer.body))
+    return
+  }
+
   if (req.method === 'GET' && url.pathname.startsWith('/photos/')) {
     const file = normalize(join(imagesDir, decodeURIComponent(url.pathname.slice('/photos/'.length))))
     const type = TYPES[extname(file).toLowerCase()]
@@ -74,4 +95,6 @@ const server = createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`Mock store feed on http://${HOST}:${PORT}/api/store/catalog`)
+  console.log('Mock orders (open on the site, e.g. http://127.0.0.1:3000):')
+  for (const name of Object.keys(MOCK_ORDERS)) console.log(`  /order/${mockOrderToken(name)}`)
 })

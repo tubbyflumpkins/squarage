@@ -24,6 +24,7 @@ import {
 import { isSameOrigin, readJsonBody } from '../lib/requestGuards'
 import { catalogSource } from '../lib/catalog'
 import * as admin from './fixtures/adminAnswers'
+import { MOCK_ORDERS, mockOrderAnswer, mockOrderToken } from './fixtures/mockOrders'
 
 let checks = 0
 let failures = 0
@@ -201,6 +202,21 @@ check('start: never throws', (() => { try { parseStartAnswer(200, { lines: 7 });
   check('steps: a reached step whose day was not recorded keeps null; a day on a step not reached is not kept; a bad day is no day', same(readOrderSteps([{ ...steps[0], day: null }, { ...steps[1], day: 'soon' }, { ...steps[4], day: '2026-12-25' }]), [{ ...steps[0], day: null }, { ...steps[1], day: null }, { ...steps[4], day: null }]))
   check('steps: a row the page cannot trust leaves the order readable, with no row', (() => { const o = asked({ ...admin.ADMIN_RECEIPT_ONLINE, steps: [{ key: 'mystery', label: 'Mystery', reached: true, day: null }] }); return !!o && o.steps === null && o.state === 'shipped' && o.payment?.status === 'paid' })())
   check('steps: extra keys on a step are dropped', same(readOrderSteps([{ ...steps[0], eta: '2026-12-30' }]), [steps[0]]))
+
+  // the dev mock answers as admin does, and every one of its shapes is read by the same parser
+  for (const [name, body] of Object.entries(MOCK_ORDERS)) {
+    const answer = mockOrderAnswer(mockOrderToken(name), ORDER_VERSION)
+    const r = parseStatusAnswer(answer.status, answer.body, true)
+    check(`mock: ${name} has a real token and is read`, STATUS_TOKEN.test(mockOrderToken(name)) && answer.status === 200 && (r.kind === 'order' || r.kind === (body as { state: string }).state))
+    if (r.kind === 'order') check(`mock: ${name}: the amounts add up to the total`, r.order.lines.reduce((sum, l) => sum + l.lineCents, 0) === r.order.subtotalCents && r.order.subtotalCents - r.order.discountCents + r.order.shippingCents + r.order.taxCents === r.order.totalCents)
+  }
+  check('mock: every name has its own token', new Set(Object.keys(MOCK_ORDERS).map(mockOrderToken)).size === Object.keys(MOCK_ORDERS).length)
+  const unpaidToken = mockOrderToken('unpaid')
+  check('mock: an order not paid is the JSON 404 without the header or with another value, as admin answers', [undefined, '1', '3', ' 2', '2.0'].every((v) => same(mockOrderAnswer(unpaidToken, v), { status: 404, body: admin.ADMIN_NOT_FOUND })) && mockOrderAnswer(unpaidToken, '2').status === 200)
+  check('mock: a cancelled order never paid, and an old answer, are answered with or without the header', [undefined, '2'].every((v) => mockOrderAnswer(mockOrderToken('cancelled-unpaid'), v).status === 200 && mockOrderAnswer(mockOrderToken('old'), v).status === 200))
+  check('mock: an old answer has none of the new keys; an unknown token is the JSON 404', ['placedDay', 'payment', 'steps'].every((k) => !(k in MOCK_ORDERS.old)) && same(mockOrderAnswer('z'.repeat(32), '2'), { status: 404, body: admin.ADMIN_NOT_FOUND }))
+  check('mock: no email, phone, name or street in any order', Object.values(MOCK_ORDERS).every((body) => Object.keys(body).every((k) => ['state', 'number', 'placedDay', 'lines', 'subtotalCents', 'discountCents', 'shippingCents', 'taxCents', 'totalCents', 'payment', 'delivery', 'shipTo', 'steps', 'shipments'].includes(k))))
+  check('mock: the server sends the mock what admin is sent (the header by its name, lower case in node)', /req\.headers\['x-store-order-version'\]/.test(read('scripts/mockStoreFeed.ts')) && /authorized\(req\.headers\.authorization\)/.test(read('scripts/mockStoreFeed.ts')))
 }
 
 // what travels on to the browser
