@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseStatusAnswer, type Order } from '../lib/checkout'
 import * as admin from './fixtures/adminAnswers'
+import { MOCK_ORDERS } from './fixtures/mockOrders'
 
 let checks = 0
 let failures = 0
@@ -160,6 +161,23 @@ check('analytics rejected', consentFromBlob(blob(true, false)).analytics === fal
 check('both granted', same(consentFromBlob(blob(true, true)), { marketing: true, analytics: true }))
 check('a broken blob: allowed (as the existing helper)', same(consentFromBlob('{{'), { marketing: true, analytics: true }))
 check('another version: allowed (as the existing helper)', same(consentFromBlob(blob(false, false, '0.1')), { marketing: true, analytics: true }))
+
+// --- an order paid with a discount code: the value is what was paid (admin's total), and no code goes anywhere ---
+{
+  const answer = parseStatusAnswer(200, MOCK_ORDERS['paid-discount'], false)
+  const paid = answer.kind === 'order' ? answer.order : null
+  const event = paid ? buildPurchase(paid) : null
+  check('discount: admin\'s answer for a discounted, paid order is read as an order and builds a Purchase', paid !== null && paid.discountCents === 17_450 && event !== null)
+  check('discount: the value is admin\'s total, the amount actually paid, on both channels', event !== null && event.capi.customData.value === 1814.7 && event.ga.value === 1814.7 && centsToDollars(paid!.totalCents) === 1814.7)
+  check('discount: the value is not the price before the discount', event !== null && event.capi.customData.value !== centsToDollars(paid!.subtotalCents + paid!.shippingCents + paid!.taxCents) && paid!.subtotalCents - paid!.discountCents + paid!.shippingCents + paid!.taxCents === paid!.totalCents)
+  check('discount: tax and shipping are admin\'s too (the shipping in full, the tax on the discounted lines)', event !== null && event.ga.tax === 149.2 && event.ga.shipping === 95)
+  check('discount: Meta\'s event holds only value, currency and num_items, as for any order', event !== null && same(Object.keys(event.capi.customData).sort(), ['currency', 'num_items', 'value']) && same(Object.keys(event.capi).sort(), ['customData', 'eventId']))
+  check('discount: Google\'s event has the keys of before: no coupon, no discount, no code', event !== null && same(Object.keys(event.ga).sort(), ['currency', 'items', 'shipping', 'tax', 'transaction_id', 'value']) && event.ga.items.every((item) => same(Object.keys(item).sort(), ['item_name', 'item_variant', 'price', 'quantity'])))
+  check('discount: the same order without its discount builds the same event but for the amounts (nothing else tells them apart)', (() => { const plain = buildPurchase({ ...paid!, discountCents: 0 }); return plain !== null && same(plain, event) })())
+  check('discount: the id and the marks are the order number\'s, as for any order', event !== null && event.capi.eventId === 'purchase-119' && purchaseMarkKey(119, 'meta') === 'squarage_purchase_sent_meta_119' && purchaseMarkKey(119, 'ga') === 'squarage_purchase_sent_ga_119')
+  const sources = ['lib/purchaseEvent.ts', 'app/api/checkout/purchase/route.ts', 'components/checkout/DonePage.tsx', 'lib/metaCapi.ts', 'lib/metaPixel.ts']
+  check('discount: nothing that builds or sends a Purchase names a discount, a coupon or a code, or reads the code\'s storage', sources.every((f) => { const text = readFileSync(join(__dirname, '..', f), 'utf8'); return !/coupon|promo|discount|email_popup_discount_code|squarage_discount_arrival/i.test(text) && !/\bcode\b(?!\s*[:=]\s*(META_TEST|testEventCode))/.test(text.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/test_event_code|testEventCode|status code|\.code\b|error_code|postal_code|zip_code/gi, '')) }))
+}
 
 console.log(`${checks} checks, ${failures} failed`)
 process.exit(failures === 0 ? 0 : 1)
