@@ -129,6 +129,55 @@ check('FullLoadExits is mounted only in admin mode', /catalogSource\(\) === 'adm
 check('the Clarity effect depends on the path only in admin mode (unset: runs on consent changes only, as at ee08c5a)', /scrubbingEnabled\(\) \? pathname : null/.test(read('components/ConsentAwareAnalytics.tsx')))
 check('Permissions-Policy: payment() everywhere, payment for Stripe only on /checkout in admin mode', /payment=\(\)'/.test(read('next.config.js')) && /source: '\/checkout\/:path\*'/.test(read('next.config.js')) && /NEXT_PUBLIC_CATALOG_SOURCE === 'admin'/.test(read('next.config.js')))
 
+// --- the response headers of token pages (next.config.js): admin mode adds them, the switch unset leaves the config as live ---
+// The page's own <meta name="referrer"> and robots tag are streamed late by Next (after </head>); the response header is there first.
+{
+  type Header = { key: string; value: string }
+  type Rule = { source: string; headers: Header[] }
+  const { pathToRegexp } = require('next/dist/compiled/path-to-regexp') as { pathToRegexp: (source: string) => RegExp }
+  const rulesFor = async (mode: string | undefined): Promise<Rule[]> => {
+    const before = process.env.NEXT_PUBLIC_CATALOG_SOURCE
+    if (mode === undefined) delete process.env.NEXT_PUBLIC_CATALOG_SOURCE
+    else process.env.NEXT_PUBLIC_CATALOG_SOURCE = mode
+    try {
+      const file = require.resolve('../next.config.js')
+      delete require.cache[file]
+      return await (require(file) as { headers: () => Promise<Rule[]> }).headers()
+    } finally {
+      if (before === undefined) delete process.env.NEXT_PUBLIC_CATALOG_SOURCE
+      else process.env.NEXT_PUBLIC_CATALOG_SOURCE = before
+      delete require.cache[require.resolve('../next.config.js')]
+    }
+  }
+  // Next's rule: where two rules set the same key for a path, the later rule wins
+  const sent = (rules: Rule[], path: string): Record<string, string> => {
+    const out: Record<string, string> = {}
+    for (const rule of rules) if (pathToRegexp(rule.source).test(path)) for (const h of rule.headers) out[h.key] = h.value
+    return out
+  }
+  const GLOBAL: Header[] = [
+    { key: 'X-DNS-Prefetch-Control', value: 'on' },
+    { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+    { key: 'X-Content-Type-Options', value: 'nosniff' },
+    { key: 'Referrer-Policy', value: 'origin-when-cross-origin' },
+    { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), payment=()' },
+    { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+  ]
+  const CACHE: Header[] = [{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }]
+  const LIVE: Rule[] = [{ source: '/:path*', headers: GLOBAL }, { source: '/fonts/:path*', headers: CACHE }, { source: '/images/:path*', headers: CACHE }]
+  const tokenPaths = ['/checkout', '/checkout/done', `/order/${T}`, `/custom/${T}`]
+  const others = ['/', '/products', '/custom', '/customer-service', '/collections/warped/designer', '/orders', '/checkout-extra']
+  ;(async () => {
+    const [unset, shopify, admin] = [await rulesFor(undefined), await rulesFor('shopify'), await rulesFor('admin')]
+    check('headers, switch unset: the whole list is exactly what is live (three rules, no X-Robots-Tag, one Referrer-Policy)', same2(unset, LIVE) && same2(shopify, LIVE))
+    check('headers, switch unset: a token page is sent what every page is sent', [...tokenPaths, ...others].every((path) => same2(sent(unset, path), sent(LIVE, '/'))))
+    check('headers, admin mode: /checkout, the done page, an order and a link are sent Referrer-Policy: origin and X-Robots-Tag: noindex, nofollow', tokenPaths.every((path) => sent(admin, path)['Referrer-Policy'] === 'origin' && sent(admin, path)['X-Robots-Tag'] === 'noindex, nofollow'), JSON.stringify(tokenPaths.map((path) => [sent(admin, path)['Referrer-Policy'], sent(admin, path)['X-Robots-Tag']])))
+    check('headers, admin mode: no other page is touched (the plain /custom page, in the sitemap, stays indexable)', others.every((path) => same2(sent(admin, path), sent(LIVE, '/'))))
+    check('headers, admin mode: the other headers of those pages stay, and only /checkout gets payment for Stripe', tokenPaths.every((path) => ['X-Frame-Options', 'X-Content-Type-Options', 'Cross-Origin-Opener-Policy', 'X-DNS-Prefetch-Control'].every((key) => sent(admin, path)[key] === sent(LIVE, '/')[key])) && /payment=\(self /.test(sent(admin, '/checkout')['Permissions-Policy']) && /payment=\(self /.test(sent(admin, '/checkout/done')['Permissions-Policy']) && sent(admin, `/order/${T}`)['Permissions-Policy'] === sent(LIVE, '/')['Permissions-Policy'] && sent(admin, `/custom/${T}`)['Permissions-Policy'] === sent(LIVE, '/')['Permissions-Policy'])
+    finish()
+  })()
+}
+
 // --- a discount code in the address (`?discount=<code>`, the welcome email's link): admin mode only ---
 {
   const C = 'WELCOME10-ABC123'
@@ -274,5 +323,7 @@ check('Permissions-Policy: payment() everywhere, payment for Stripe only on /che
   check('the pure file uses no window or React itself (the script is text)', !/from 'react'|^import /m.test(read('lib/discountArrival.ts')) && !/\bwindow\b/.test(read('lib/discountArrival.ts').replace(/\/\/.*$/gm, '').replace(/'[^'\n]*'|`[^`\n]*`/g, '')))
 }
 
-console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
-process.exit(failures === 0 ? 0 : 1)
+function finish() {
+  console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
+  process.exit(failures === 0 ? 0 : 1)
+}
