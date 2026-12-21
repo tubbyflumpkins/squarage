@@ -11,6 +11,8 @@ const LINES = [
 ]
 const MONEY = { lines: LINES, subtotalCents: 174_500, discountCents: 0, shippingCents: 9_500, taxCents: 16_578, totalCents: 200_578 }
 const PICKUP_MONEY = { ...MONEY, shippingCents: 0, totalCents: 191_078 }
+// A website order paid with a 10% code: the discount is on the lines, not on the shipping, and the tax is on the discounted lines
+const DISCOUNT_MONEY = { lines: LINES, subtotalCents: 174_500, discountCents: 17_450, shippingCents: 9_500, taxCents: 14_920, totalCents: 181_470 }
 const OFFICE_LINES = [
   { title: 'Custom Warped shelf, 72 in', variantTitle: '', quantity: 1, unitCents: 240_000, lineCents: 240_000, imageSrc: null },
   { title: 'Install', variantTitle: '', quantity: 1, unitCents: 25_000, lineCents: 25_000, imageSrc: null },
@@ -26,6 +28,8 @@ export const MOCK_ORDERS: Record<string, Record<string, unknown>> = {
   // A new website order: paid online, at its first step
   'paid-online': { ...admin.ADMIN_RECEIPT_ONLINE, ...MONEY, number: 102, state: 'paid', shipments: [], placedDay: '2026-12-05', payment: { status: 'paid', day: '2026-12-05', how: 'online', refundedCents: 0 }, steps: reachedThrough(admin.ADMIN_STEPS_SHIPPED, 0, SHIP_DAYS) },
   'in-production': { ...admin.ADMIN_RECEIPT_ONLINE, ...MONEY, number: 103, state: 'paid', shipments: [], placedDay: '2026-12-05', payment: { status: 'paid', day: '2026-12-05', how: 'online', refundedCents: 0 }, steps: reachedThrough(admin.ADMIN_STEPS_SHIPPED, 1, SHIP_DAYS) },
+  // Paid online with a discount code: a Discount row above Shipping. The answer names no code
+  'paid-discount': { ...admin.ADMIN_RECEIPT_ONLINE, ...DISCOUNT_MONEY, number: 119, state: 'paid', shipments: [], placedDay: '2026-12-19', payment: { status: 'paid', day: '2026-12-19', how: 'online', refundedCents: 0 }, steps: reachedThrough(admin.ADMIN_STEPS_SHIPPED, 0, ['2026-12-19']) },
   // Shipped with a label: tracking under the tracker
   shipped: { ...admin.ADMIN_RECEIPT_ONLINE, ...MONEY, number: 104, placedDay: '2026-12-05', payment: { status: 'paid', day: '2026-12-05', how: 'online', refundedCents: 0 }, steps: reachedThrough(admin.ADMIN_STEPS_SHIPPED, 3, SHIP_DAYS) },
   // Shipped, the step set by hand: no shipment, no tracking; one step's day was not recorded

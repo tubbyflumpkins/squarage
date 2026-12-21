@@ -10,6 +10,20 @@ import type { Order, OrderPayment, OrderStep } from '@/lib/checkout'
 import { lineMoney, orderStateWords } from '@/lib/checkoutPage'
 
 /**
+ * The amounts of an order above its total, as admin's answer holds them: the subtotal, the discount when
+ * there is one (a negative amount, above Shipping), the shipping and the tax. With the total they add up:
+ * subtotal - discount + shipping + tax. Both drawings of an order use these rows (the done page's too).
+ */
+export function amountRows(order: Pick<Order, 'subtotalCents' | 'discountCents' | 'shippingCents' | 'taxCents' | 'delivery'>): [string, string][] {
+  return [
+    ['Subtotal', lineMoney(order.subtotalCents)],
+    ...(order.discountCents > 0 ? ([['Discount', `-${lineMoney(order.discountCents)}`]] as [string, string][]) : []),
+    ['Shipping', order.delivery === 'pickup' ? 'Free pickup' : order.shippingCents === 0 ? 'Free' : lineMoney(order.shippingCents)],
+    ['Tax', lineMoney(order.taxCents)],
+  ]
+}
+
+/**
  * An order's number as a customer reads it: "#0102", at least four digits, more when the number is
  * longer. Only for words on a page. Analytics ids, their stored marks and every address keep the plain
  * number (lib/purchaseEvent.ts).

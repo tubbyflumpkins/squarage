@@ -1,6 +1,6 @@
 import type { Order, Shipment } from '@/lib/checkout'
 import { lineMoney } from '@/lib/checkoutPage'
-import { receiptOf, underHeading, whereWords, type Receipt, type TrackerStep } from '@/lib/orderReceipt'
+import { amountRows, receiptOf, underHeading, whereWords, type Receipt, type TrackerStep } from '@/lib/orderReceipt'
 import { OrderLines } from './parts'
 
 /**
@@ -47,12 +47,7 @@ export default function OrderView({ order, orderHref, heading, photoOrigins = []
 
 /** Subtotal, discount when there is one, shipping, tax and the total. */
 function Amounts({ order, totalLabel }: { order: Order; totalLabel: string }) {
-  const rows: [string, string][] = [
-    ['Subtotal', lineMoney(order.subtotalCents)],
-    ...(order.discountCents > 0 ? ([['Discount', `-${lineMoney(order.discountCents)}`]] as [string, string][]) : []),
-    ['Shipping', order.delivery === 'pickup' ? 'Free pickup' : order.shippingCents === 0 ? 'Free' : lineMoney(order.shippingCents)],
-    ['Tax', lineMoney(order.taxCents)],
-  ]
+  const rows = amountRows(order)
   return (
     <dl className="mt-6 space-y-2.5 border-t border-gray-200 pt-5 font-neue-haas text-base text-squarage-black">
       {rows.map(([label, value]) => (

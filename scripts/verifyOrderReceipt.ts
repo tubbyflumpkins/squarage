@@ -10,7 +10,7 @@ import { parseStatusAnswer, type Order } from '../lib/checkout'
 import { doneView, orderStateWords } from '../lib/checkoutPage'
 import {
   NOT_PAID, NOT_PAID_YET, ORDER_CANCELLED, ORDER_REFUNDED, REFUNDED_IN_FULL, TRACKER_SAID, UNPAID_QUESTIONS,
-  doneHeading, doneTitle, orderNumberText, paymentLines, receiptDay, receiptOf, startLine, trackerOf, underHeading, whereWords,
+  amountRows, doneHeading, doneTitle, orderNumberText, paymentLines, receiptDay, receiptOf, startLine, trackerOf, underHeading, whereWords,
 } from '../lib/orderReceipt'
 import { buildPurchase, purchaseMarkKey } from '../lib/purchaseEvent'
 import * as admin from './fixtures/adminAnswers'
@@ -181,6 +181,20 @@ check('done: an order that is not paid has no such line, and its state in words 
 
 // the pure file stays pure
 check('lib/orderReceipt.ts uses no window, storage, React or server-only code', !/\bwindow\b|localStorage|sessionStorage|from 'react'|server-only|process\.env/.test(read('lib/orderReceipt.ts').replace(/\/\/.*$/gm, '')))
+
+// --- the amounts, and an order paid with a discount code ---
+{
+  const paid = order(MOCK_ORDERS['paid-discount'])
+  const view = read('components/checkout/OrderView.tsx')
+  check('amounts: a discounted order has a Discount row, a negative amount, between Subtotal and Shipping', same(amountRows(paid), [['Subtotal', '$1,745.00'], ['Discount', '-$174.50'], ['Shipping', '$95.00'], ['Tax', '$149.20']]))
+  check('amounts: the rows and the total add up (subtotal - discount + shipping + tax)', paid.subtotalCents - paid.discountCents + paid.shippingCents + paid.taxCents === paid.totalCents && paid.totalCents === 181_470 && paid.lines.reduce((sum, l) => sum + l.lineCents, 0) === paid.subtotalCents)
+  check('amounts: the discount is on the lines only: the shipping is the full price, and the tax is on the discounted lines', paid.shippingCents === order(MOCK_ORDERS['paid-online']).shippingCents && paid.taxCents < order(MOCK_ORDERS['paid-online']).taxCents && Math.round((paid.subtotalCents - paid.discountCents) * 0.095) === paid.taxCents)
+  check('amounts: no discount, no row (as before); a pickup and a free delivery read as before', same(amountRows(order(MOCK_ORDERS['paid-online'])).map(([label]) => label), ['Subtotal', 'Shipping', 'Tax']) && same(amountRows(order(MOCK_ORDERS['pickup-ready']))[1], ['Shipping', 'Free pickup']) && same(amountRows({ subtotalCents: 100, discountCents: 0, shippingCents: 0, taxCents: 0, delivery: 'shipping' })[1], ['Shipping', 'Free']))
+  check('amounts: an office order with a discount reads the same way', same(amountRows(order(MOCK_ORDERS.office))[1], ['Discount', '-$150.00']))
+  check('amounts: both drawings of an order (the done page\'s and the receipt\'s) use the one set of rows, and the total is admin\'s', /const rows = amountRows\(order\)/.test(view) && (view.match(/<Amounts order=\{order\}/g) ?? []).length === 2 && /<dd className="tabular-nums">\{lineMoney\(order\.totalCents\)\}<\/dd>/.test(view) && !/discountCents/.test(view))
+  check('a discounted order: its receipt and its done page read like any paid order (no word about a code)', (() => { const r = receiptOf(paid); return r !== null && same(r.payment, receiptOf(order({ ...MOCK_ORDERS['paid-discount'], ...{ discountCents: 0, taxCents: 16_578, totalCents: 200_578 } }))!.payment) && !/code|discount|coupon|promo/i.test(JSON.stringify(r)) && !/code|discount|coupon|promo/i.test(startLine(paid) + doneHeading(paid) + doneTitle(paid)) })())
+  check('a discounted order: admin\'s answer names no code, and nothing the site reads from it could hold one', !/code|coupon|promo/i.test(Object.keys(MOCK_ORDERS['paid-discount']).join()) && !/code|coupon|promo/i.test(Object.keys(paid).join()))
+}
 
 const notMade = skipped.length > 0 ? `, ${skipped.length} SKIPPED (no git history: the done page was NOT compared with 6872618)` : ''
 console.log(failures === 0 ? `OK: ${checks} checks passed${notMade}` : `${failures} of ${checks} checks failed${notMade}`)
