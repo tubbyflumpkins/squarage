@@ -164,6 +164,18 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
     check('delivery kept: a reload of a Deliver checkout is as before (the same session)', (() => { tab.clear(); storedId = null; const a = load(); const b = load(); return a.first === 'ship' && b.first === 'ship' && a.answer.clientSecret === b.answer.clientSecret && tab.get(KEY) === 'ship' })())
     check('delivery kept: the kept word only moves the page before its first answer; after one, and on a link, the event does nothing', pageReducer(started(), { type: 'kept', delivery: 'pickup' } as never).delivery === 'ship' && pageReducer(initialState('ship', true), { type: 'kept', delivery: 'pickup' } as never).delivery === 'ship')
 
+    // site:M1: a Deliver / Pick up switch that failed (the shop not reached) leaves the page on the delivery it had, with
+    // its offers. What the offers were priced for is forgotten only when the switch was applied: forgetting it anyway left
+    // "Finding delivery options." with nothing in flight.
+    {
+      const whole = readFileSync(join(__dirname, '..', 'components/checkout/CheckoutPage.tsx'), 'utf8')
+      const switched = whole.slice(whole.indexOf('const changeDelivery = async'), whole.indexOf('// --- the delivery choice ---'))
+      check('switch (M1): the priced address is forgotten only when the start answer was applied', /const applied = applyStart\(done\.value, built\.sent\)\s*if \(!applied && done\.value\.kind === 'retry'\) setPayError\(SHOP_UNREACHABLE\)\s*(?:\/\/[^\n]*\s*)*if \(applied\) \{\s*postedKeyRef\.current = null\s*setPostedKey\(null\)\s*\}/.test(switched) && (switched.match(/postedKeyRef\.current = null/g) ?? []).length === 1)
+      // The state it left: offers showing for the address typed, and a failed start changes none of it
+      const priced = pageReducer(started({ shipTo: { name: 'N', address: { line1: 'a', city: 'b', state: 'TX', postal_code: '78701' } }, options: [{ id: 'shr_1', kind: 'carrier', label: 'Standard shipping (test)', amountCents: 1500 }], selectedId: 'shr_1' }), { type: 'start', result: parseStartAnswer(503, {}), titleOf })
+      check('switch (M1): a failed start keeps the page, its delivery and its offers (so the kept priced address still describes them)', priced.phase === 'ready' && priced.delivery === 'ship' && priced.shipping === 'offers' && priced.offers.length === 1 && priced.selectedId === 'shr_1')
+    }
+
     // cleared when the order is paid and when the checkout is forgotten; a link's checkout has no such key
     const keys = (link: boolean) => pagePure.storageKeysFor(link) as unknown as { delivery?: string | null }
     const donePlan = pagePure.donePlan

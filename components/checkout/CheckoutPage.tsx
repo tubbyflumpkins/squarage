@@ -923,9 +923,14 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     try {
       const built = await buildStart(next)
       const done = await throughSession(() => postStart(built.request), START_RETRY)
-      if (!applyStart(done.value, built.sent) && done.value.kind === 'retry') setPayError(SHOP_UNREACHABLE)
-      postedKeyRef.current = null
-      setPostedKey(null)
+      const applied = applyStart(done.value, built.sent)
+      if (!applied && done.value.kind === 'retry') setPayError(SHOP_UNREACHABLE)
+      // Only a switch that took forgets what the offers were priced for. A failed one leaves the page on its
+      // delivery with its offers: forgetting anyway judged them stale, with nothing in flight to replace them.
+      if (applied) {
+        postedKeyRef.current = null
+        setPostedKey(null)
+      }
     } finally {
       setBusy(false)
     }
