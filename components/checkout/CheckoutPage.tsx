@@ -135,6 +135,7 @@ import {
   reapplyStep,
   sessionDiscount,
   startingCode,
+  thrownDiscountAnswer,
   typedCode,
   type AddressForm,
   type FieldKey,
@@ -952,7 +953,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     try {
       // The card form's object as it is when the turn comes (an update before this one may have replaced it)
       let used: Actions | null = null
-      const answer = await inTurn(async () => { const actions = (used = actionsRef.current); return actions ? (code !== null ? actions.applyPromotionCode(code) : actions.removePromotionCode()) : null }, () => null).catch(() => null)
+      const answer = await inTurn(async () => { const actions = (used = actionsRef.current); return actions ? (code !== null ? actions.applyPromotionCode(code) : actions.removePromotionCode()) : null }, () => null).catch(thrownDiscountAnswer)
       const outcome = afterDiscountCall(answer)
       if (outcome === 'done') {
         rememberedCode.current = code !== null ? { code, secret: psRef.current.clientSecret } : null
