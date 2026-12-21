@@ -5,6 +5,16 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-20 — The order page is a receipt, with the tracker (admin mode)
+
+On `storefront` (not shipped). The website's side of admin's orders redesign; it ships together with admin's (an unpaid order's link is a 404 until the site asks the new way).
+
+- **`/order/<token>` reads as a receipt**: number and day placed, the tracker (admin's steps as sent; done, current, not yet), tracking under it, lines, amounts, the payment in words ("Paid Dec 5, 2026 in cash", "Refunded $X", "Refunded in full"), where it goes ("Delivery to City, ST", "Local delivery to City, ST", "Pickup"). A cancelled or refunded order says so and has no tracker.
+- **An order that is not paid has a page** (an office order): "Not paid yet.", "Total due", "Questions? Reply to your order email.", no pay button. Only the order page asks admin for such orders (`X-Store-Order-Version: 2`); the done page and the purchase event cannot hold one.
+- **The order number is written `#0102`** on the order page and the done page; analytics ids are unchanged.
+- **The done page's line under the heading** reads from admin's steps when they come ("Order placed. Next: In production."). Nothing else on the done page changed.
+- An answer from before the redesign draws as it did (checked element for element against the page at `6872618`). The dev mock serves one made-up order per shape.
+
 ## 2026-12-20 — Checkout: after the sandbox proof (admin mode)
 
 On `storefront` (not shipped). Thirteen sandbox orders were paid through the pages; these are what they and the last re-review found.
