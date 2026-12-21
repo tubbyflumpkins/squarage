@@ -13,7 +13,8 @@ On `storefront` (not shipped). The website's side of admin's orders redesign; it
 - **An order that is not paid has a page** (an office order): "Not paid yet.", "Total due", "Questions? Reply to your order email.", no pay button. Only the order page asks admin for such orders (`X-Store-Order-Version: 2`); the done page and the purchase event cannot hold one.
 - **The order number is written `#0102`** on the order page and the done page; analytics ids are unchanged.
 - **The done page's line under the heading** reads from admin's steps when they come ("Order placed. Next: In production."). Nothing else on the done page changed.
-- An answer from before the redesign draws as it did (checked element for element against the page at `6872618`). The dev mock serves one made-up order per shape.
+- An answer from before the redesign draws the short way, with no tracker. The dev mock serves one made-up order per shape.
+- After the review: the done page says where the order goes in the receipt's words ("Delivery to City, ST", "Pickup"; "Pick up in Los Angeles" is gone from the pages that show an order), a cancelled or refunded order's done page is headed "Order #0102" with "This order was cancelled." / "This order was refunded." instead of "is confirmed.", no Purchase is sent for an order whose payment says unpaid, a day must exist on the calendar, and the tracker's list says its role for Safari.
 
 ## 2026-12-20 — Checkout: after the sandbox proof (admin mode)
 
