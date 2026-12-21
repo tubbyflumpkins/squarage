@@ -6,7 +6,7 @@ import { forwardRef, useId, type ReactNode } from 'react'
 import { US_STATES } from '@/lib/checkout'
 import { focusRing } from '@/components/shelf/designer/controls'
 
-const inputBase =
+export const inputBase =
   'block h-12 w-full rounded-xl border bg-white px-4 font-neue-haas text-base text-squarage-black placeholder:text-gray-400 outline-none transition-colors duration-200 focus:border-squarage-green focus:ring-2 focus:ring-squarage-green/20 disabled:bg-gray-50'
 
 interface FieldProps {

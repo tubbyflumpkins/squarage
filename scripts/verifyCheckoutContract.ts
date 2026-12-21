@@ -263,6 +263,15 @@ check('start: never throws', (() => { try { parseStartAnswer(200, { lines: 7 });
   check('request: an existing checkout id travels', (() => { const r = startRequestSchema.parse({ checkoutId: ID, delivery: 'pickup', lines: [] }); return (adminStartBody(r) as { checkoutId?: string }).checkoutId === ID })())
   check('request: no lines and no link is refused (by the schema, so no call)', !startRequestSchema.safeParse({ delivery: 'ship' }).success && !startRequestSchema.safeParse({ delivery: 'ship', contact: {} }).success)
   check('request: an unknown query or key is dropped', (() => { const r = startRequestSchema.safeParse({ delivery: 'ship', lines: [], source: { kind: 'link' }, junk: 1 }); return r.success && !('junk' in r.data) && !('source' in r.data) })())
+  check('request: the browser can send no price for a discount and no code: such keys never reach admin, for a cart or a link', (() => {
+    const junk = { discount: 'WELCOME10-ABC123', discountCents: 4500, discountCode: 'X', promotionCode: 'X', code: 'X', coupon: 'X', amount_discount: 4500 }
+    const leaks = (r: ReturnType<typeof startRequestSchema.safeParse>) => r.success && /discount|promo|coupon|WELCOME10|"code"|4500/i.test(JSON.stringify(adminStartBody(r.data)))
+    // dropped where the schema drops unknown keys (the request, a line, the contact), refused where it is strict (a link): either way nothing reaches admin
+    const cart = startRequestSchema.safeParse({ delivery: 'ship', lines: [{ variantId: 'v1', quantity: 1, discountCents: 4500 }], contact: { email: 'proof@example.test', discount: 'X' }, ...junk })
+    const link = startRequestSchema.safeParse({ delivery: 'ship', link: { token: 'a'.repeat(22), option: 1 }, ...junk })
+    const strict = startRequestSchema.safeParse({ delivery: 'ship', link: { token: 'a'.repeat(22), option: 1, discount: 'X' } })
+    return cart.success && !leaks(cart) && link.success && !leaks(link) && !strict.success
+  })())
   check('request: quantity 0, 100 and fractions refused', ![0, 100, 1.5].some((quantity) => startRequestSchema.safeParse({ delivery: 'ship', lines: [{ variantId: 'v', quantity }] }).success))
   check('request: more than 50 lines refused', !startRequestSchema.safeParse({ delivery: 'ship', lines: Array.from({ length: 51 }, (_, i) => ({ variantId: `v${i}`, quantity: 1 })) }).success)
   check('request: a delivery of another kind refused', !startRequestSchema.safeParse({ delivery: 'courier', lines: [] }).success)

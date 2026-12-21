@@ -47,6 +47,11 @@ import {
   LINK_STORAGE_KEY,
   CHECKOUT_STORAGE_KEY,
   type PageState,
+  discountBoxShown,
+  reapplyStep,
+  sessionMatchesOrder,
+  chargeFacts,
+  totalRows,
 } from '../lib/checkoutPage'
 import { addressHoldsToken, gaPageParams, recordingBlocked, safeAnalyticsAddress, safeReferrer, tokenPageReferrer } from '../lib/analyticsAddress'
 
@@ -227,8 +232,32 @@ async function main() {
   const dev = read('scripts/devStorefront.mjs')
   check('dev script: LABS_API_URL defaults to the local labs, read before .env.local is loaded, and is passed on', /const labsUrl = process\.env\.LABS_API_URL \|\| 'http:\/\/127\.0\.0\.1:3200'/.test(dev) && dev.indexOf('const labsUrl') < dev.indexOf('loadEnvConfig(process.cwd()') && /LABS_API_URL: labsUrl/.test(dev) && /custom links are read from/.test(dev))
 
+  // --- no discount code on a link's checkout: no box, no call, and a discount on its session is never payable ---
+  {
+    const parts = read('components/checkout/parts.tsx')
+    check('discount: the box is not drawn for a link (the decision, and the page asks it for both of its link marks)', !discountBoxShown({ link: true }) && discountBoxShown({ link: false }) && /const codeBox = discountBoxShown\(\{ link: linkView !== null \|\| ps\.link \}\) \? \(/.test(page) && (page.match(/<DiscountBox /g) ?? []).length === 1 && /<DiscountBox [^\n]*\/>\s*<\/div>\s*\) : null/.test(page))
+    check('discount: the box is the only thing that draws the field, Apply and Remove', (parts.match(/DISCOUNT_LABEL\}<\/label>/g) ?? []).length === 1 && !/DISCOUNT_(LABEL|APPLY|REMOVE)/.test(page) && !/Discount code/.test(page.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')))
+    check('discount: on a link the handler makes no call to Stripe.js: it returns before anything, and both calls are made only inside it', (() => {
+      const from = page.indexOf('const changeCode = async')
+      const body = page.slice(from, page.indexOf('const applyCode ='))
+      const guard = body.indexOf('if (linkRef.current || payingRef.current || codeBusy.current || !actionsRef.current) return')
+      return from !== -1 && guard !== -1 && guard < body.indexOf('applyPromotionCode(') && guard < body.indexOf('removePromotionCode(') && guard < body.indexOf('inTurn(') && guard < body.indexOf('setCodeWorking(')
+        && (page.match(/applyPromotionCode\(/g) ?? []).length === 1 && (page.match(/removePromotionCode\(/g) ?? []).length === 1 && page.indexOf('applyPromotionCode(') > from && page.indexOf('applyPromotionCode(') < from + body.length
+    })())
+    check('discount: a link\'s first load fills no field: the prefill is in the cart\'s branch, after the link\'s has returned', firstLoad.indexOf('setCodeInput(startingCode(') > firstLoad.indexOf('let raw: string | null = null') && firstLoad.indexOf('let raw: string | null = null') > firstLoad.indexOf("params.kind === 'link'") && (page.match(/setCodeInput\(startingCode\(/g) ?? []).length === 1)
+    check('discount: a link\'s start request carries no code, and no request of the page does (the schema refuses an unknown key on a link, and the page builds none)', (() => { const build = page.slice(page.indexOf('const buildStart'), page.indexOf('const titlesBefore')); return build.length > 500 && !/code|discount|promo/i.test(build.replace(/postal_code/g, '')) && !startRequestSchema.safeParse({ delivery: 'ship', link: { token: 'a'.repeat(22), option: 1, discount: 'X' } }).success && startRequestSchema.safeParse({ delivery: 'ship', link: { token: 'a'.repeat(22), option: 1 } }).success })())
+    check('discount: a remembered code is never applied again or handed back on a link, whatever else holds', [true, false].every((newSession) => [true, false].every((applied) => [true, false].every((ready) => same(reapplyStep({ newSession, link: true, remembered: 'WELCOME10-ABC123', applied, ready, idle: true }), { do: 'nothing', owed: false })))))
+    // Stripe would refuse the call on a link's session (it is made without allow_promotion_codes); should one hold a discount all the same, Pay is refused
+    const linkSession = { total: { total: { minorUnitsAmount: 90000 + 9500 }, taxExclusive: { minorUnitsAmount: 0 }, discount: { minorUnitsAmount: 10000 }, subtotal: { minorUnitsAmount: 100000 } }, shipping: { shippingOption: { id: 'f' } } }
+    const facts = chargeFacts(linkSession)
+    const asked = { unread: false, delivery: 'ship' as const, preTaxCents: facts.preTaxCents, discountCents: facts.discountCents, sessionSubtotalCents: facts.sessionSubtotalCents, subtotalCents: 100000, sessionOptionId: 'f', offers: [{ id: 'f', amountCents: 9500 }] }
+    check('discount: a link\'s session that holds a discount is never payable, though the same figures on a cart\'s would be', sessionMatchesOrder({ ...asked, link: false }) && !sessionMatchesOrder({ ...asked, link: true }) && !sessionMatchesOrder({ ...asked, link: true, delivery: 'pickup', sessionOptionId: null, offers: [], preTaxCents: 90000 }) && sessionMatchesOrder({ ...asked, link: true, discountCents: 0, preTaxCents: 109500 }))
+    check('discount: the page tells the rule it is a link from both of its marks (the view) and from the link itself (a press)', /link: linkView !== null \|\| ps\.link, subtotalCents:/.test(page) && /link: linkRef\.current !== null, subtotalCents:/.test(page))
+    check('discount: a link\'s totals are the four rows of before', same(totalRows({ total: { subtotal: { amount: '$1,000.00', minorUnitsAmount: 100000 }, shippingRate: { amount: '$95.00', minorUnitsAmount: 9500 }, taxExclusive: { amount: '$0.00', minorUnitsAmount: 0 }, total: { amount: '$1,095.00', minorUnitsAmount: 109500 } }, tax: { status: 'ready' } }, 'ship', true).map((r) => r.label), ['Subtotal', 'Shipping', 'Tax', 'Total']))
+  }
+
   // --- copy: no em dashes ---
-  for (const file of ['lib/checkoutPage.ts', 'components/checkout/CheckoutPage.tsx', 'components/checkout/DonePage.tsx']) check(`copy: no em dash in ${file}`, !read(file).includes('—'))
+  for (const file of ['lib/checkoutPage.ts', 'lib/discountArrival.ts', 'components/checkout/CheckoutPage.tsx', 'components/checkout/parts.tsx', 'components/checkout/DonePage.tsx']) check(`copy: no em dash in ${file}`, !read(file).includes('—'))
 
   console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
   process.exit(failures === 0 ? 0 : 1)

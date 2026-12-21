@@ -1,11 +1,11 @@
 'use client'
 
-import type { ReactNode } from 'react'
+import { useEffect, useId, useRef, type ReactNode } from 'react'
 import type { FrozenLine, Offer } from '@/lib/checkout'
-import { MAX_LINE_QUANTITY, ORDER_UPDATING, lineMoney, linePicture, offerDays, offerPrice, type TotalRow } from '@/lib/checkoutPage'
+import { DISCOUNT_APPLIED, DISCOUNT_APPLY, DISCOUNT_LABEL, DISCOUNT_REMOVE, MAX_CODE_LENGTH, MAX_LINE_QUANTITY, ORDER_UPDATING, lineMoney, linePicture, offerDays, offerPrice, type TotalRow } from '@/lib/checkoutPage'
 import { minusAt } from '@/lib/cart'
 import FastProductImage from '@/components/FastProductImage'
-import { focusRing } from './fields'
+import { focusRing, inputBase } from './fields'
 import { Bar } from './skeleton'
 
 /** A line as a page draws it: `pending` while its count was changed and admin has not priced it yet (no figure is drawn then). */
@@ -93,6 +93,83 @@ export function OrderSummary({ lines, notices, updating = false, problem = null,
         : <OrderLines lines={lines} quantity={edit ? (line) => (line.variantId ? <QuantityControls line={line} edit={edit} /> : null) : undefined} />}
       {problem && <p role="alert" className="mt-1 rounded-xl bg-squarage-yellow/20 px-4 py-3 font-neue-haas text-base text-squarage-black">{problem}</p>}
     </section>
+  )
+}
+
+/**
+ * The discount code box of a cart's checkout (never drawn for a custom link). Two shapes: a field with
+ * Apply, or, once the session holds a discount, the code with Remove and "Code applied.". The typed string
+ * goes nowhere from here: the page hands it to Stripe.js when Apply is pressed. `note` is the page's own
+ * line after a call that did not go through. `locked`: a payment is being made, or the card form is not there.
+ */
+export function DiscountBox({ value, onChange, onApply, onRemove, applied, code, note, working, locked }: {
+  value: string
+  onChange: (value: string) => void
+  onApply: () => void
+  onRemove: () => void
+  /** The session holds a discount. */
+  applied: boolean
+  /** The applied code's text, when it is known. */
+  code: string | null
+  note: string | null
+  /** An apply or a remove is out. */
+  working: boolean
+  locked: boolean
+}) {
+  const id = useId()
+  const field = useRef<HTMLInputElement>(null)
+  const remove = useRef<HTMLButtonElement>(null)
+  // After this box's own Apply or Remove changed its shape, the keyboard stays in the box (the control pressed is gone)
+  const pressed = useRef<{ applied: boolean } | null>(null)
+  useEffect(() => {
+    if (working || !pressed.current) return
+    const was = pressed.current.applied
+    pressed.current = null
+    if (was !== applied) (applied ? remove.current : field.current)?.focus()
+  }, [working, applied])
+  const press = (act: () => void) => () => { pressed.current = { applied }; act() }
+  return (
+    <div className="font-neue-haas">
+      {/* Always in the page, so "Code applied." is read out when it appears */}
+      <p role="status" className="sr-only">{applied ? DISCOUNT_APPLIED : ''}</p>
+      {applied ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-gray-300 bg-white py-1.5 pl-4 pr-3">
+          <p className="min-w-0 text-base text-squarage-black">
+            <span className="sr-only">{DISCOUNT_LABEL}: </span>
+            {code && <span className="mr-2 break-all font-medium">{code}</span>}
+            <span aria-hidden="true" className="text-sm text-squarage-black/70">{DISCOUNT_APPLIED}</span>
+          </p>
+          <button ref={remove} type="button" onClick={press(onRemove)} disabled={locked || working} aria-label={`${DISCOUNT_REMOVE} ${DISCOUNT_LABEL.toLowerCase()}`} className={`inline-flex h-10 shrink-0 items-center rounded px-1 text-sm text-gray-500 underline transition-colors duration-200 hover:text-squarage-black disabled:cursor-not-allowed disabled:text-gray-300 ${focusRing}`}>{DISCOUNT_REMOVE}</button>
+        </div>
+      ) : (
+        <>
+          <label htmlFor={id} className="mb-1.5 block text-sm font-medium text-squarage-black">{DISCOUNT_LABEL}</label>
+          <div className="flex gap-2">
+            <input
+              ref={field}
+              id={id}
+              name="discount-code"
+              type="text"
+              value={value}
+              maxLength={MAX_CODE_LENGTH}
+              autoComplete="off"
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck={false}
+              enterKeyHint="done"
+              onChange={(e) => onChange(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); press(onApply)() } }}
+              readOnly={locked || working}
+              aria-invalid={note ? true : undefined}
+              aria-describedby={`${id}-note`}
+              className={`${inputBase} min-w-0 flex-1 ${note ? 'border-squarage-red' : 'border-gray-300'}`}
+            />
+            <button type="button" onClick={press(onApply)} disabled={locked || working || value.trim() === ''} className={`h-12 shrink-0 rounded-full border border-gray-300 bg-white px-5 text-base font-medium text-squarage-black transition-colors duration-200 hover:border-gray-400 disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:border-gray-300 ${focusRing}`}>{DISCOUNT_APPLY}</button>
+          </div>
+        </>
+      )}
+      <p id={`${id}-note`} role="alert" className="mt-1.5 text-sm text-squarage-red empty:hidden">{note ?? ''}</p>
+    </div>
   )
 }
 

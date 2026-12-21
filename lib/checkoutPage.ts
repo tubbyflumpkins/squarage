@@ -1140,6 +1140,162 @@ export function choiceAfterEdit(i: {
   return { pickId: keep.id === selected ? null : keep.id, notice: DELIVERY_KEPT }
 }
 
+// --- a discount code (a cart's checkout only) -----------------------------------------------------------
+//
+// The customer types a code and presses Apply. The typed string goes to Stripe.js alone
+// (`actions.applyPromotionCode`): Stripe checks it and computes every amount. The page sends no price and
+// no discount amount anywhere, and reads the discount back from the session. A code is never logged, never
+// put in an address, an event or a mark. A custom link's checkout has no box and takes no code.
+
+export const DISCOUNT_LABEL = 'Discount code'
+export const DISCOUNT_APPLY = 'Apply'
+export const DISCOUNT_REMOVE = 'Remove'
+export const DISCOUNT_APPLIED = 'Code applied.'
+export const DISCOUNT_REFUSED = "That code doesn't work."
+/** The call never answered (a lost connection, a card form that was being rebuilt): nothing is known about the code. */
+export const DISCOUNT_NOT_CHECKED = 'We could not check that code. Try again.'
+export const DISCOUNT_NOT_REMOVED = 'We could not remove the code. Try again.'
+export const DISCOUNT_ROW = 'Discount'
+export const MAX_CODE_LENGTH = 64
+/** Where the newsletter popup keeps the code it showed (context/EmailCaptureContext.tsx). Read here, never written. */
+export const POPUP_CODE_KEY = 'email_popup_discount_code'
+
+/** The box is drawn for a cart's checkout only: never for a custom link's. */
+export const discountBoxShown = (i: { link: boolean }): boolean => !i.link
+
+/** What Apply hands to Stripe: the typed string without the spaces around it. Nothing typed: null (no call). Stripe decides what a code is. */
+export function typedCode(raw: string): string | null {
+  const code = raw.trim().slice(0, MAX_CODE_LENGTH)
+  return code === '' ? null : code
+}
+
+const CODE_SHAPE = /^[A-Za-z0-9_-]{1,64}$/
+/**
+ * A code good enough to put in the box before the customer types: letters, digits, - and _ only, and not
+ * admin's placeholder for "no code was made". Anything else (a mangled link, a stored oddity) fills nothing.
+ */
+export function prefillCode(raw: string | null | undefined): string | null {
+  const code = (raw ?? '').trim()
+  return CODE_SHAPE.test(code) && code.toUpperCase() !== 'PENDING' ? code : null
+}
+
+/**
+ * What the box starts with: the code that arrived in the address (`?discount=`, kept for one checkout, see
+ * lib/discountArrival.ts), else the one the newsletter popup stored, else nothing. It only fills the field:
+ * nothing is applied until the customer presses Apply.
+ */
+export function startingCode(arrived: string | null | undefined, popup: string | null | undefined): string {
+  return prefillCode(arrived) ?? prefillCode(popup) ?? ''
+}
+
+export type SessionDiscount = {
+  /** The session holds a discount (Stripe lists one, or its discount is above 0). */
+  applied: boolean
+  /** Stripe's own figure, in cents (0 for none or unreadable: the pay gate, not this, judges it). */
+  cents: number
+  /** Stripe's own string for it ("$45.00"), when there is one. */
+  amount: string | null
+  /** The code as Stripe names it (the customer-facing text), when it gives one. */
+  code: string | null
+}
+
+type DiscountSessionLike = {
+  total?: { discount?: { minorUnitsAmount?: number; amount?: string } | null } | null
+  discountAmounts?: readonly ({ promotionCode?: string | null } | null)[] | null
+} | null | undefined
+
+/** The discount a session holds, as the box and the totals draw it. Every figure is Stripe's. */
+export function sessionDiscount(session: DiscountSessionLike): SessionDiscount {
+  const minor = session?.total?.discount?.minorUnitsAmount
+  const cents = wholeCents(minor) && minor > 0 ? minor : 0
+  const list = Array.isArray(session?.discountAmounts) ? session.discountAmounts : []
+  const amount = session?.total?.discount?.amount
+  const named = list.map((d) => d?.promotionCode).find((c): c is string => typeof c === 'string' && c.trim() !== '')
+  return {
+    applied: cents > 0 || list.length > 0,
+    cents,
+    amount: typeof amount === 'string' && amount !== '' ? amount : null,
+    // Stripe documents this as the customer-facing code; an id would not be shown
+    code: named && !/^promo_/.test(named) ? named.trim() : null,
+  }
+}
+
+/** A discount as a row draws it: Stripe's string with a minus in front ("-$45.00"); one that already has its sign is left alone. */
+export function discountAmountText(amount: string): string {
+  return /^\s*[-\u2212]/.test(amount) ? amount.trim() : `-${amount.trim()}`
+}
+
+/** What Stripe.js answered to `applyPromotionCode` or `removePromotionCode` (null: it never answered, or threw). */
+export type DiscountAnswer = { type: string; error?: { message?: string | null; code?: string | null } | null } | null | undefined
+
+/**
+ * `done`: Stripe took it. `refused`: Stripe said no (a wrong, used up or expired code, an order below its
+ * minimum). `inactive`: the session can no longer be used (the page starts again, as after a confirm).
+ * `failed`: no answer at all.
+ */
+export function afterDiscountCall(answer: DiscountAnswer): 'done' | 'refused' | 'inactive' | 'failed' {
+  if (!answer) return 'failed'
+  if (answer.type === 'success') return 'done'
+  if (answer.type !== 'error') return 'failed'
+  return inactiveMessage(answer.error?.message) ? 'inactive' : 'refused'
+}
+
+/**
+ * The line under the box after a call. Never Stripe's own message and never the code: the page's own words.
+ * Nothing after a success (the box then shows the code with "Code applied.", or the empty field again).
+ */
+export function discountLine(call: 'apply' | 'remove', outcome: ReturnType<typeof afterDiscountCall>): string | null {
+  if (outcome === 'done' || outcome === 'inactive') return null
+  if (call === 'remove') return DISCOUNT_NOT_REMOVED
+  return outcome === 'refused' ? DISCOUNT_REFUSED : DISCOUNT_NOT_CHECKED
+}
+
+/**
+ * The code the session holds is remembered in the page's memory only (never in storage), with the session it
+ * was on. Stripe keeps a code through every update of ONE session, but a session admin replaces (a delivery
+ * change, some edits, an expiry) starts without one. This is the one place that decides what then happens:
+ *  - a NEW session with no discount: `apply` the remembered code again, once, when the form is ready and
+ *    nothing is out. Until then Pay is `owed` to wait (the total is about to change). The page forgets the
+ *    code if that call does not go through, so it is never tried twice on one session;
+ *  - the SAME session lost it (taken off in another tab): `hand_back`: the field comes back holding the
+ *    code and the page forgets it. Nothing is applied.
+ * A link's checkout never does either.
+ */
+export function reapplyStep(i: {
+  link: boolean
+  /** The code the page remembers, or null. */
+  remembered: string | null
+  /** The session now is not the one the code was last seen on. */
+  newSession: boolean
+  /** The session holds a discount (sessionDiscount). */
+  applied: boolean
+  /** The card form has loaded and reads its session. */
+  ready: boolean
+  /** Nothing that changes the session is out, no payment is being made, no edit of the order is waiting. */
+  idle: boolean
+}): { do: 'nothing' | 'apply' | 'hand_back'; owed: boolean } {
+  if (i.link || i.remembered === null || i.applied) return { do: 'nothing', owed: false }
+  if (!i.newSession) return { do: i.ready ? 'hand_back' : 'nothing', owed: false }
+  return { do: i.ready && i.idle ? 'apply' : 'nothing', owed: true }
+}
+
+/**
+ * After a confirm that did not pay: whether the code is what failed. Stripe refuses a code that stopped
+ * being usable only at the Pay press ("cannot be redeemed", no error code, nothing charged) and takes the
+ * discount off the session, so the total is higher than the one pressed on. Told by the session alone: its
+ * discount is no longer the one the press was made with. That is not a card decline: the page says the code
+ * does not work, forgets it, draws the session's amounts and waits for a fresh press.
+ */
+export function codeLostAtConfirm(atPress: Pick<ChargeFacts, 'discountCents'>, now: Pick<ChargeFacts, 'discountCents'>): boolean {
+  const before = atPress.discountCents === undefined ? 0 : atPress.discountCents
+  const after = now.discountCents === undefined ? 0 : now.discountCents
+  return before !== after
+}
+/** A press that was made with a discount: only then can a confirm error be the code's (the session is read again for it). */
+export const pressHadDiscount = (atPress: Pick<ChargeFacts, 'discountCents'>): boolean => atPress.discountCents !== undefined && atPress.discountCents !== 0
+/** Beside Pay after the code was refused at the press: the ruled words, then the page's line for a changed total. */
+export const CODE_LOST_AT_PAY = `${DISCOUNT_REFUSED} ${TOTAL_CHANGED}`
+
 // --- the card form's total is the total of what the page shows ----------------------------------------
 
 /**
@@ -1490,15 +1646,25 @@ export function offersStale(form: AddressForm, postedKey: string | null): boolea
 
 type Money = { amount: string; minorUnitsAmount: number }
 export type SessionTotals = {
-  total: { subtotal: Money; shippingRate: Money; taxExclusive: Money; taxInclusive?: Money; total: Money }
+  total: { subtotal: Money; discount?: Money | null; shippingRate: Money; taxExclusive: Money; taxInclusive?: Money; total: Money }
   tax?: { status?: string } | null
 }
 
 export type TotalRow = { label: string; value: string; strong?: boolean }
 
-/** The four rows, every figure Stripe's own string. Words stand in only where Stripe has nothing to give yet. */
+/**
+ * The four rows, every figure Stripe's own string. Words stand in only where Stripe has nothing to give yet.
+ * A session that holds a discount has a fifth, "Discount", above Shipping: Stripe's figure as a negative amount.
+ */
 export function totalRows(session: SessionTotals | null, delivery: Delivery, shippingChosen: boolean, settled: Settled = 'ok', sessionHasShipping: boolean = shippingChosen): TotalRow[] {
   if (!session) return []
+  const rows = baseTotalRows(session, delivery, shippingChosen, settled, sessionHasShipping)
+  const discount = sessionDiscount(session)
+  if (discount.cents === 0 || discount.amount === null) return rows
+  return [rows[0], { label: DISCOUNT_ROW, value: discountAmountText(discount.amount) }, ...rows.slice(1)]
+}
+
+function baseTotalRows(session: SessionTotals, delivery: Delivery, shippingChosen: boolean, settled: Settled, sessionHasShipping: boolean): TotalRow[] {
   // The session's shipping, tax and total may belong to another address (one is being priced, or the last
   // one failed while the session still holds an older one, which is so whenever the SESSION holds shipping, whatever the page draws): no stale figure. With nothing chosen yet the
   // session's own total (no shipping) is true and is shown as before.
