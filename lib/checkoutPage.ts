@@ -962,6 +962,21 @@ export function readPaidHere(raw: string | null | undefined, statusToken: string
   }
 }
 
+/** A refused press's red line stands only while a press would still say the same thing (the gray line beside Pay says the rest). */
+export function pressMessageStands(message: string | null, now: { ok: true } | { ok: false; message: string }): boolean {
+  return message !== null && !now.ok && now.message === message
+}
+
+/**
+ * Where a refused press puts the focus: the first field with a problem, in the form's order. An email that
+ * is valid but not the card form's (the page could not hand it over) is something to fix as well, so the
+ * press points at it instead of nowhere.
+ */
+export function fieldToFix<K extends string>(i: { order: readonly K[]; bad: readonly string[]; emailOff: boolean }): K | null {
+  const bad = new Set<string>(i.emailOff ? [...i.bad, 'email'] : i.bad)
+  return i.order.find((k) => bad.has(k)) ?? null
+}
+
 /** One cart, as a string to compare: the lines and their quantities, in order. */
 export const cartSignature = (lines: readonly CartRef[]): string => JSON.stringify(lines.map((l) => [l.variantId, l.quantity]))
 

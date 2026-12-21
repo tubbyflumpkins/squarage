@@ -109,6 +109,8 @@ import {
   cartAfterPaid,
   PAID_HERE_KEY,
   paidHereNote,
+  fieldToFix,
+  pressMessageStands,
   storageKeysFor,
   CHECKOUT_KINDS_KEY,
   LINK_STORAGE_KEY,
@@ -933,9 +935,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
 
   const focusFirstProblem = () => {
     const order: FieldKey[] = ['email', 'name', 'phone', 'line1', 'city', 'state', 'postal_code']
-    const bad = new Set<FieldKey>([...contactProblems, ...addressProblemsNow])
     setTouched(new Set(order))
-    const first = order.find((k) => bad.has(k))
+    // A valid email the card form does not hold, with nothing out that is handing it over: the press points at it
+    const first = fieldToFix({ order, bad: [...contactProblems, ...addressProblemsNow], emailOff: isEmail(emailRef.current.trim()) && !freshEmail() && (emailSpent || !updateOut()) })
     if (first) fieldRefs.current[first]?.focus()
   }
 
@@ -1079,8 +1081,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     }
   }
 
-  // A press message goes when its reason no longer holds (the gate now passes), and with any edit (below)
-  useEffect(() => { if (pressMessage !== null && firstLook().ok) setPressMessage(null) })
+  // A press message goes when its reason no longer holds (the gate now passes, or would say something else: the
+  // gray line beside Pay says that), and with any edit (below)
+  useEffect(() => { if (pressMessage !== null && !pressMessageStands(pressMessage, firstLook())) setPressMessage(null) })
   // "Updating your order." goes when the order is settled again, whatever else Pay still waits for
   useEffect(() => { if (orderState === 'ok') setPressMessage((message) => (message === ORDER_UPDATING ? null : message)) }, [orderState])
   // Any edit says its piece: the press message goes with it
