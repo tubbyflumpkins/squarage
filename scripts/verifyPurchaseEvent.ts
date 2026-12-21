@@ -3,7 +3,10 @@
 //
 // Usage: npx tsx scripts/verifyPurchaseEvent.ts
 import { centsToDollars, buildPurchase, metaAnswer, metaMarkable, purchasePageParams, purchaseMarkKey, purchasePlan, purchaseSourceUrl, consentFromBlob } from '../lib/purchaseEvent'
-import type { Order } from '../lib/checkout'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { parseStatusAnswer, type Order } from '../lib/checkout'
+import * as admin from './fixtures/adminAnswers'
 
 let checks = 0
 let failures = 0
@@ -56,6 +59,18 @@ check('a negative is refused', Number.isNaN(centsToDollars(-1)))
 // the event is built from paid, shipped, delivered only
 for (const state of ['paid', 'shipped', 'delivered'] as const) check(`${state} builds`, buildPurchase(order({ state })) !== null)
 for (const state of ['refunded', 'cancelled', 'unpaid'] as const) check(`${state} builds nothing`, buildPurchase(order({ state })) === null)
+// an order whose payment says it is not paid is no purchase, whatever word its state keeps (the order Stripe
+// took money for that the office later marked not paid: admin answers it as paid to a caller that did not ask)
+{
+  const notPaid = { status: 'unpaid', day: null, how: null, refundedCents: 500 } as const
+  for (const state of ['paid', 'shipped', 'delivered'] as const) check(`${state} with a payment that says unpaid builds nothing`, buildPurchase(order({ state, payment: notPaid })) === null)
+  check('a paid payment, a part refund, and an answer with no payment key still build (unchanged)', buildPurchase(order({ payment: { status: 'paid', day: '2026-12-10', how: 'online', refundedCents: 0 } })) !== null && buildPurchase(order({ payment: { status: 'paid', day: '2026-12-10', how: 'cash', refundedCents: 500 } })) !== null && buildPurchase(order({ payment: null })) !== null)
+  check('the event itself is the one of before for a paid order (the payment key adds nothing to it)', same(buildPurchase(order({ payment: { status: 'paid', day: '2026-12-10', how: 'online', refundedCents: 0 } })), buildPurchase(order())))
+  // as the site reads admin's own answer for such an order, through the parser the route and the done page use
+  const held = parseStatusAnswer(200, admin.ADMIN_RECEIPT_HELD_NOT_ASKED)
+  check("admin's answer for such an order (state paid, payment unpaid, no header) is read as an order and builds nothing", held.kind === 'order' && held.order.state === 'paid' && buildPurchase(held.order) === null)
+  check('the route and the page both build through buildPurchase (source)', /const built = buildPurchase\(status\.order\)\n  if \(!built\) return answer\(200, \{ state: status\.order\.state \}\)/.test(readFileSync(join(__dirname, '..', 'app/api/checkout/purchase/route.ts'), 'utf8')) && /const built = buildPurchase\(order\)\n  if \(!built\) return/.test(readFileSync(join(__dirname, '..', 'lib/purchaseClient.ts'), 'utf8')))
+}
 check('a confirming answer builds nothing', buildPurchase({ kind: 'confirming' } as never) === null)
 check('an open answer builds nothing', buildPurchase({ kind: 'open' } as never) === null)
 check('null builds nothing', buildPurchase(null as never) === null)

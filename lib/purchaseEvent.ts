@@ -77,9 +77,14 @@ export type BuiltPurchase = {
   ga: GaPurchase
 }
 
-/** The events for an order, or null when it is not a counted order. */
+/**
+ * The events for an order, or null when it is not a counted order. An order whose payment says it is not
+ * paid is never counted, whatever its state: admin keeps the old word (paid, shipped, delivered) for an
+ * order Stripe took money for that the office later marked not paid, and that is no purchase.
+ */
 export function buildPurchase(order: Order | null | undefined): BuiltPurchase | null {
   if (!order || typeof order !== 'object' || !COUNTED.has(order.state) || !Array.isArray(order.lines)) return null
+  if (order.payment?.status === 'unpaid') return null
   const number = String(order.number)
   if (!SAFE_NUMBER.test(number)) return null
   const value = centsToDollars(order.totalCents)
