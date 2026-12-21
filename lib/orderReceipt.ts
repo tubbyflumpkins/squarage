@@ -97,6 +97,20 @@ export function trackerOf(steps: readonly OrderStep[] | null): TrackerStep[] {
   })
 }
 
+/**
+ * The done page's one calm line, from admin's row: where the order is and what comes next, in admin's
+ * own labels. "Order placed. Next: In production." null when there is no row to read (an answer from
+ * before the redesign, a cancelled or refunded order): the page then says the state in words, as before.
+ */
+export function startLine(order: Order): string | null {
+  if (order.state !== 'paid' && order.state !== 'shipped' && order.state !== 'delivered') return null
+  const tracker = trackerOf(order.steps)
+  const at = tracker.findIndex((step) => step.at === 'current')
+  if (at === -1) return null
+  const next = tracker[at + 1]
+  return next ? `${tracker[at].label}. Next: ${next.label}.` : `${tracker[at].label}.`
+}
+
 export type Receipt = {
   /** "Placed Dec 5, 2026", or null when the day was not sent. */
   placed: string | null
