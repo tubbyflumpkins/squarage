@@ -96,7 +96,8 @@ function Shipments({ shipments, className = '' }: { shipments: Shipment[]; class
  */
 function Tracker({ steps }: { steps: TrackerStep[] }) {
   return (
-    <ol aria-label="Order progress" className="mt-7 flex flex-col font-neue-haas sm:flex-row">
+    // role="list": Safari with VoiceOver drops an unstyled list's semantics ("list, 5 items") without it
+    <ol role="list" aria-label="Order progress" className="mt-7 flex flex-col font-neue-haas sm:flex-row">
       {steps.map((step, i) => {
         const next = steps[i + 1]
         const dot = step.at === 'current' ? 'bg-squarage-green ring-4 ring-squarage-green/20'
