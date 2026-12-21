@@ -204,8 +204,19 @@ export const ORDER_VERSION = '2'
 // payment the page cannot read refuses the whole answer (it would decide between "paid" and "not paid").
 
 /** A calendar day as admin writes it, 'YYYY-MM-DD'. */
-export const ORDER_DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/
-const dayOrNull = (v: unknown): string | null => (typeof v === 'string' && ORDER_DAY.test(v) ? v : null)
+export const ORDER_DAY = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/
+/**
+ * Whether the text is a day that exists: well formed, and no Feb 30, no Feb 29 outside a leap year, no
+ * 31st of a 30-day month. Worked out from the numbers, never through a Date (no time zone can move it).
+ */
+export function isOrderDay(v: unknown): v is string {
+  const parts = typeof v === 'string' ? ORDER_DAY.exec(v) : null
+  if (!parts) return false
+  const year = Number(parts[1]), month = Number(parts[2]), day = Number(parts[3])
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+  return day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+}
+const dayOrNull = (v: unknown): string | null => (isOrderDay(v) ? v : null)
 
 export const ORDER_STEP_KEYS = ['placed', 'in_production', 'built', 'shipped', 'ready_for_pickup', 'delivered', 'picked_up'] as const
 export type OrderStepKey = (typeof ORDER_STEP_KEYS)[number]
@@ -250,6 +261,7 @@ const paymentSchema = z.object({
   day: z.unknown().transform(dayOrNull),
   // How it was paid is a courtesy: a word the page does not know is left out ("Paid Dec 5, 2026")
   how: z.unknown().transform((v): 'cash' | 'transfer' | 'online' | null => (v === 'cash' || v === 'transfer' || v === 'online' ? v : null)),
+  // An amount like every other in the answer (whole cents, 0 to the same ceiling); anything else refuses the answer
   refundedCents: cents.nullish().transform((v) => v ?? 0),
 })
 export type OrderPayment = z.infer<typeof paymentSchema>

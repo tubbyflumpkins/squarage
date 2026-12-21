@@ -20,6 +20,7 @@ import {
   ORDER_VERSION_HEADER,
   orderMoneyAgrees,
   readOrderSteps,
+  isOrderDay,
 } from '../lib/checkout'
 import { isSameOrigin, readJsonBody } from '../lib/requestGuards'
 import { catalogSource } from '../lib/catalog'
@@ -196,6 +197,9 @@ check('start: never throws', (() => { try { parseStartAnswer(200, { lines: 7 });
   check('payment: a refund that is no amount refuses the answer', withPayment({ ...admin.ADMIN_RECEIPT_ONLINE.payment, refundedCents: -5 }).kind === 'retry' && withPayment({ ...admin.ADMIN_RECEIPT_ONLINE.payment, refundedCents: '500' }).kind === 'retry')
   check('payment: a how the page does not know is left out, never shown (and never a company)', (() => { const r = withPayment({ ...admin.ADMIN_RECEIPT_ONLINE.payment, how: 'stripe' }); return r.kind === 'order' && r.order.payment?.how === null && r.order.payment.status === 'paid' })())
   check('payment: a day that is no day is no day', (() => { const r = withPayment({ ...admin.ADMIN_RECEIPT_ONLINE.payment, day: '12/10/2026' }); return r.kind === 'order' && r.order.payment?.day === null })())
+  check('a day must exist: no Feb 30 or 31, no Feb 29 outside a leap year, no 31st of a 30-day month', ['2026-02-31', '2026-02-30', '2026-02-29', '2100-02-29', '2026-04-31', '2026-06-31', '2026-09-31', '2026-11-31', '2026-00-10', '2026-01-00'].every((bad) => !isOrderDay(bad)) && ['2028-02-29', '2000-02-29', '2026-02-28', '2026-01-31', '2026-04-30', '2026-12-31'].every((good) => isOrderDay(good)) && !isOrderDay(null) && !isOrderDay(20261205))
+  check('a day that does not exist is no day, on the order, the payment and a step (the order stays readable)', (() => { const o = asked({ ...admin.ADMIN_RECEIPT_ONLINE, placedDay: '2026-02-31', payment: { ...admin.ADMIN_RECEIPT_ONLINE.payment, day: '2026-11-31' }, steps: admin.ADMIN_STEPS_SHIPPED.map((x, i) => (i === 1 ? { ...x, day: '2026-02-30' } : x)) }); return !!o && o.placedDay === null && o.payment?.day === null && o.payment.status === 'paid' && o.steps?.[1].day === null && o.steps[1].reached && o.steps[0].day === '2026-12-10' })())
+  check('payment: the refund has the ceiling every amount in the answer has', withPayment({ ...admin.ADMIN_RECEIPT_ONLINE.payment, refundedCents: 1_000_000_000 }).kind === 'order' && withPayment({ ...admin.ADMIN_RECEIPT_ONLINE.payment, refundedCents: 1_000_000_001 }).kind === 'retry' && parseStatusAnswer(200, { ...admin.ADMIN_RECEIPT_ONLINE, totalCents: 1_000_000_001 }, true).kind === 'retry' && withPayment({ ...admin.ADMIN_RECEIPT_ONLINE.payment, refundedCents: 0.5 }).kind === 'retry')
   check('placedDay: only a real YYYY-MM-DD is kept', ['2026-13-01', '2026-12-32', '2026-12-5', 'Dec 5', 20261205, '2026-12-05T10:00:00Z'].every((bad) => plain({ ...admin.ADMIN_RECEIPT_ONLINE, placedDay: bad })?.placedDay === null) && plain({ ...admin.ADMIN_RECEIPT_ONLINE, placedDay: '2026-02-28' })?.placedDay === '2026-02-28')
 
   const steps = admin.ADMIN_STEPS_SHIPPED
