@@ -13,12 +13,17 @@ import { lineMoney, orderStateWords } from '@/lib/checkoutPage'
  * The amounts of an order above its total, as admin's answer holds them: the subtotal, the discount when
  * there is one (a negative amount, above Shipping), the shipping and the tax. With the total they add up:
  * subtotal - discount + shipping + tax. Both drawings of an order use these rows (the done page's too).
+ *
+ * "Free" is a promise, so it is not made for an order that is not paid yet: an office order can be
+ * shown before its shipping is typed, and the bill will change. While the state is `unpaid` and the
+ * shipping is 0, a delivery has no Shipping row at all (a pickup still reads "Free pickup").
  */
-export function amountRows(order: Pick<Order, 'subtotalCents' | 'discountCents' | 'shippingCents' | 'taxCents' | 'delivery'>): [string, string][] {
+export function amountRows(order: Pick<Order, 'state' | 'subtotalCents' | 'discountCents' | 'shippingCents' | 'taxCents' | 'delivery'>): [string, string][] {
+  const shippingNotTyped = order.state === 'unpaid' && order.delivery !== 'pickup' && order.shippingCents === 0
   return [
     ['Subtotal', lineMoney(order.subtotalCents)],
     ...(order.discountCents > 0 ? ([['Discount', `-${lineMoney(order.discountCents)}`]] as [string, string][]) : []),
-    ['Shipping', order.delivery === 'pickup' ? 'Free pickup' : order.shippingCents === 0 ? 'Free' : lineMoney(order.shippingCents)],
+    ...(shippingNotTyped ? [] : ([['Shipping', order.delivery === 'pickup' ? 'Free pickup' : order.shippingCents === 0 ? 'Free' : lineMoney(order.shippingCents)]] as [string, string][])),
     ['Tax', lineMoney(order.taxCents)],
   ]
 }
