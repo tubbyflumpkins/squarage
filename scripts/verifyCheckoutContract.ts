@@ -179,8 +179,16 @@ check('start: never throws', (() => { try { parseStartAnswer(200, { lines: 7 });
   // an order that is not paid never reads as paid: the state and the payment must agree
   check('unpaid: state unpaid with no payment key is refused', parseStatusAnswer(200, { ...admin.ADMIN_ORDER_PAID, state: 'unpaid' }, true).kind === 'retry')
   check('unpaid: state unpaid with a payment that says paid is refused', parseStatusAnswer(200, { ...admin.ADMIN_RECEIPT_UNPAID, payment: admin.ADMIN_RECEIPT_ONLINE.payment }, true).kind === 'retry')
-  for (const state of ['paid', 'shipped', 'delivered', 'refunded']) check(`unpaid: state ${state} with a payment that says unpaid is refused`, parseStatusAnswer(200, { ...admin.ADMIN_RECEIPT_UNPAID, state }, true).kind === 'retry' && parseStatusAnswer(200, { ...admin.ADMIN_RECEIPT_UNPAID, state }).kind === 'retry')
-  check('orderMoneyAgrees: the table', orderMoneyAgrees('unpaid', { status: 'unpaid', day: null, how: null, refundedCents: 0 }) && !orderMoneyAgrees('unpaid', null) && !orderMoneyAgrees('unpaid', { status: 'refunded', day: null, how: null, refundedCents: 0 }) && orderMoneyAgrees('cancelled', { status: 'unpaid', day: null, how: null, refundedCents: 0 }) && !orderMoneyAgrees('paid', { status: 'unpaid', day: null, how: null, refundedCents: 0 }) && orderMoneyAgrees('paid', null) && orderMoneyAgrees('refunded', { status: 'paid', day: null, how: null, refundedCents: 0 }))
+  for (const state of ['paid', 'shipped', 'delivered', 'refunded']) check(`unpaid: to the caller that asked, state ${state} with a payment that says unpaid is refused (the receipt never draws it)`, parseStatusAnswer(200, { ...admin.ADMIN_RECEIPT_UNPAID, state }, true).kind === 'retry')
+  {
+    const notPaid = { status: 'unpaid', day: null, how: null, refundedCents: 0 } as const
+    check('orderMoneyAgrees: the table', [true, false].every((asks) => orderMoneyAgrees('unpaid', notPaid, asks) && !orderMoneyAgrees('unpaid', null, asks) && !orderMoneyAgrees('unpaid', { ...notPaid, status: 'refunded' }, asks) && !orderMoneyAgrees('unpaid', { ...notPaid, status: 'paid' }, asks) && orderMoneyAgrees('cancelled', notPaid, asks) && orderMoneyAgrees('paid', null, asks) && orderMoneyAgrees('refunded', { ...notPaid, status: 'paid' }, asks)) && !orderMoneyAgrees('paid', notPaid, true) && !orderMoneyAgrees('shipped', notPaid, true) && orderMoneyAgrees('paid', notPaid, false))
+  }
+  // The one order not paid that admin answers every caller about: Stripe took money for it and the office later marked it not paid
+  const heldPlain = plain(admin.ADMIN_RECEIPT_HELD_NOT_ASKED)
+  check('held: a caller that did not ask reads admin\'s old word, as it did before the receipt\'s keys (the done page is unchanged for it)', !!heldPlain && heldPlain.state === 'paid' && heldPlain.payment?.status === 'unpaid')
+  check('held: the caller that asked reads it as not paid', asked(admin.ADMIN_RECEIPT_HELD_ASKED)?.state === 'unpaid' && asked(admin.ADMIN_RECEIPT_HELD_ASKED)?.payment?.status === 'unpaid')
+  check('held: the old word beside a payment that says unpaid is never accepted from the read that asked', parseStatusAnswer(200, admin.ADMIN_RECEIPT_HELD_NOT_ASKED, true).kind === 'retry')
 
   // strict where a wrong value could show a wrong thing
   const withPayment = (payment: unknown) => parseStatusAnswer(200, { ...admin.ADMIN_RECEIPT_ONLINE, payment }, true)

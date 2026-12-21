@@ -283,14 +283,22 @@ export type Order = Omit<z.infer<typeof orderSchema>, 'lines'> & { lines: Frozen
 
 /**
  * Whether the state and the payment say the same thing about the money. They are two keys of one answer,
- * and the page must never draw an order that is not paid as paid: an answer where one says "not paid"
- * and the other does not is refused. An answer with no `payment` (an older admin) can only be one of
- * the five words of before, all of them orders that were paid for.
+ * and the receipt must never draw an order that is not paid as paid.
+ *
+ * - `unpaid` is only ever said with a payment that says unpaid.
+ * - To a caller that asked (`asksUnpaid`, the order page) admin says `unpaid` of every order that is not
+ *   paid and not cancelled or refunded: a payment that says unpaid beside any other word contradicts
+ *   itself, and the answer is refused.
+ * - To a caller that did not ask, admin never says `unpaid`. For the one order not paid that it still
+ *   answers such a caller about (Stripe took money for it and the office later marked it not paid),
+ *   it keeps its old word (paid, shipped, delivered) beside a payment that says unpaid, on purpose: the
+ *   done page reads that as it always did. It draws no payment line.
+ * - An answer with no `payment` (an older admin) can only be one of the five words of before.
  */
-export function orderMoneyAgrees(state: OrderState, payment: OrderPayment | null): boolean {
+export function orderMoneyAgrees(state: OrderState, payment: OrderPayment | null, asksUnpaid: boolean): boolean {
   if (state === 'unpaid') return payment?.status === 'unpaid'
-  // A cancelled order may never have been paid; any other word is an order that was
-  if (payment?.status === 'unpaid') return state === 'cancelled'
+  // A cancelled order may never have been paid
+  if (payment?.status === 'unpaid' && asksUnpaid) return state === 'cancelled'
   return true
 }
 
@@ -315,7 +323,7 @@ export function parseStatusAnswer(status: number, json: unknown, asksUnpaid = fa
   if (state === 'open' || state === 'confirming' || state === 'expired') return { kind: state }
   const parsed = orderSchema.safeParse(json)
   if (!parsed.success) return { kind: 'retry' }
-  if (!orderMoneyAgrees(parsed.data.state, parsed.data.payment)) return { kind: 'retry' }
+  if (!orderMoneyAgrees(parsed.data.state, parsed.data.payment, asksUnpaid)) return { kind: 'retry' }
   if (parsed.data.state === 'unpaid' && !asksUnpaid) return { kind: 'not_found' }
   return { kind: 'order', order: { ...parsed.data, lines: parsed.data.lines.map(withLineTotal) } }
 }

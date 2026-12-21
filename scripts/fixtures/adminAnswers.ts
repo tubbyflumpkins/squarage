@@ -88,6 +88,13 @@ export const ADMIN_RECEIPT_CANCELLED = { ...ADMIN_RECEIPT_CASH, state: 'cancelle
 export const ADMIN_RECEIPT_CANCELLED_UNPAID = { ...ADMIN_RECEIPT_CASH, state: 'cancelled', payment: { status: 'unpaid', day: null, how: null, refundedCents: 0 }, steps: [] }
 /** Not paid (only to a caller that sent `X-Store-Order-Version: 2`): the sixth state, the total is the total due, the steps are sent like any order's. */
 export const ADMIN_RECEIPT_UNPAID = { ...ADMIN_RECEIPT_CASH, state: 'unpaid', payment: { status: 'unpaid', day: null, how: null, refundedCents: 0 } }
+/**
+ * An order Stripe took money for that the office later marked not paid (the test "a caller that did not ask is
+ * never told unpaid": `held`, paidDay null, refundedCents 500). Every caller is answered about it. Without the
+ * header the state keeps the old rule's word, `paid`, beside a payment that says unpaid; with it the state is `unpaid`.
+ */
+export const ADMIN_RECEIPT_HELD_NOT_ASKED = { ...ADMIN_RECEIPT_CASH, state: 'paid', payment: { status: 'unpaid', day: null, how: null, refundedCents: 500 } }
+export const ADMIN_RECEIPT_HELD_ASKED = { ...ADMIN_RECEIPT_HELD_NOT_ASKED, state: 'unpaid' }
 /** A step the office set by hand: shipped, and no shipment (the contract: "the page must draw that without tracking"). */
 export const ADMIN_RECEIPT_HAND_SHIPPED = { ...ADMIN_RECEIPT_ONLINE, shipments: [] }
 /** A pickup that is ready for pickup is `paid` (nothing has shipped; the steps say the rest). */
