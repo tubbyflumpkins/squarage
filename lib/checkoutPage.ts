@@ -1546,12 +1546,6 @@ export function orderStateWords(state: string): string {
   }
 }
 
-export function deliveryWords(delivery: 'shipping' | 'local_delivery' | 'pickup', shipTo: { city: string; state: string } | null): string {
-  if (delivery === 'pickup') return 'Pick up in Los Angeles'
-  const where = shipTo ? ` to ${shipTo.city}, ${shipTo.state}` : ''
-  return delivery === 'local_delivery' ? `Local delivery${where}` : `Shipping${where}`
-}
-
 /** A short, stable stamp of an id (not the id): the InitiateCheckout mark is keyed to the checkout without storing its id in a new place. */
 export function shortStamp(id: string): string {
   let h = 5381

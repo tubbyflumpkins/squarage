@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseStatusAnswer, type Order } from '../lib/checkout'
-import { deliveryWords, doneView, orderStateWords } from '../lib/checkoutPage'
+import { doneView, orderStateWords } from '../lib/checkoutPage'
 import {
   NOT_PAID, NOT_PAID_YET, ORDER_CANCELLED, ORDER_REFUNDED, REFUNDED_IN_FULL, TRACKER_SAID, UNPAID_QUESTIONS,
   orderNumberText, paymentLines, receiptDay, receiptOf, startLine, trackerOf, whereWords,
@@ -114,11 +114,12 @@ check('receipt: every mock order with a payment has a receipt whose lines are sh
 
 // --- an answer from before the redesign draws as it always did ---
 check('old answer: no receipt at all (the page keeps its old drawing)', receiptOf(order(admin.ADMIN_ORDER_PAID)) === null && receiptOf(order(admin.ADMIN_ORDER_SHIPPED)) === null && receiptOf(order(admin.ADMIN_ORDER_PICKUP)) === null && startLine(order(admin.ADMIN_ORDER_PAID)) === null)
-check('old answer: its words are the ones of before', orderStateWords('paid') === 'Paid. We are building it.' && deliveryWords('pickup', null) === 'Pick up in Los Angeles' && deliveryWords('shipping', { city: 'Austin', state: 'TX' }) === 'Shipping to Austin, TX')
+check('old answer: its state line is the one of before', orderStateWords('paid') === 'Paid. We are building it.' && orderStateWords('shipped') === 'Shipped' && orderStateWords('delivered') === 'Delivered')
+check('where it goes is said one way on every page: no pickup place and no "Shipping to" anywhere a customer reads an order', ['lib/orderReceipt.ts', 'components/checkout/OrderView.tsx', 'components/checkout/DonePage.tsx', 'app/order/[token]/page.tsx'].every((f) => !/Pick up in|Shipping\$\{|Shipping to|deliveryWords/.test(read(f))) && !/deliveryWords|`Shipping\$\{/.test(read('lib/checkoutPage.ts')))
 {
   // The old drawing, element for element, is the page's at 6872618 (the base of this work) but for the number's form and the one line's source
   const view = read('components/checkout/OrderView.tsx')
-  check('old answer: the old drawing is kept whole, in its order (heading, state line, lines, amounts, delivery words, tracking, the link)', /<h2 className="font-neue-haas text-2xl font-bold text-squarage-black md:text-3xl">\{heading\}<\/h2>\s*\{\/\*[^*]*\*\/\}\s*<p className="mt-2 font-neue-haas text-lg text-squarage-black\/80">\{startLine\(order\) \?\? orderStateWords\(order\.state\)\}<\/p>[\s\S]*<OrderLines lines=\{order\.lines\} photoOrigins=\{photoOrigins\} className="mt-8" \/>\s*<Amounts order=\{order\} totalLabel="Total" \/>\s*<p className="mt-6 font-neue-haas text-base text-squarage-black\/80">\{deliveryWords\(order\.delivery, order\.shipTo\)\}<\/p>\s*<Shipments shipments=\{order\.shipments\} className="mt-4" \/>[\s\S]*View this order any time/.test(view))
+  check('the short drawing (the done page, and an old answer on the order page) is whole, in its order: heading, one line, lines, amounts, where it goes in the receipt\'s words, tracking, the link', /<h2 className="font-neue-haas text-2xl font-bold text-squarage-black md:text-3xl">\{heading\}<\/h2>\s*\{\/\*[^*]*\*\/\}\s*<p className="mt-2 font-neue-haas text-lg text-squarage-black\/80">\{startLine\(order\) \?\? orderStateWords\(order\.state\)\}<\/p>[\s\S]*<OrderLines lines=\{order\.lines\} photoOrigins=\{photoOrigins\} className="mt-8" \/>\s*<Amounts order=\{order\} totalLabel="Total" \/>\s*\{\/\*[^*]*\*\/\}\s*<p className="mt-6 font-neue-haas text-base text-squarage-black\/80">\{whereWords\(order\.delivery, order\.shipTo\)\}<\/p>\s*<Shipments shipments=\{order\.shipments\} className="mt-4" \/>[\s\S]*View this order any time/.test(view))
   check('the receipt is drawn only when asked for AND the answer has its keys', /const drawn = receipt \? receiptOf\(order\) : null\n  if \(drawn\) return <ReceiptView/.test(view) && /receipt \/>/.test(read('app/order/[token]/page.tsx')) && !/\breceipt\b/.test(read('components/checkout/DonePage.tsx').replace(/\/\/.*$/gm, '')))
 }
 

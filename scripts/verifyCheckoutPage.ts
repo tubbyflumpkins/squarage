@@ -10,7 +10,7 @@ import { send, START_SEND_LIMIT_MS, SEND_LIMIT_MS } from '../lib/checkoutClient'
 import {
   POLL_GIVE_UP_MS,
   confirmErrorNote, CONFIRM_FALLBACK, nextPollDelayMs, SLOW_POLL_EVERY_MS, POLL_STOP_MS, STILL_WORKING_MS, STILL_WORKING, TOTAL_CHANGED, DELIVERY_CHANGED, drawnOptionId, pressGate, afterLoadPost, UPDATING_TOTAL, ADDRESS_CHANGED, priceHints, shownPrices, settledState, autoPickId, ORDER_CHANGED, CHECKOUT_UPDATED, canPostAddress, cardPressMessage, CARD_PRESS_MESSAGE,
-  chargeFacts, shortStamp, PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, deliveryWords, doneView,
+  chargeFacts, shortStamp, PRESS_WINDOW_MS, swallowedPressNotice, cartDiffers, offersStale, payGate, sameOrder, addressComplete, addressKey, addressProblems, afterShipping, cartAfterStart, changeNotices, doneView,
   emptyAddress, fieldsFromAdmin, formFromShipTo, initialState, offerDays, offerPrice, orderStateWords, pageReducer,
   parseStoredCheckout, payView, pollDelayMs, secretChanged, serializeStoredCheckout, shippingBody, totalRows, emailValid,
   mayUpdateOrder, repriceAfterEdit, sessionMatchesOrder, rereadAfterUpdate, rereadSession, sessionUpdate, createTurns, confirmOrAsk, confirmErrorAsks, choiceNoticeAfterPick, cartAfterPaid, paidHereNote, readPaidHere, leaveForDone, PAID_HERE_KEY, sessionComparable, fieldToFix, pressMessageStands, sessionEmailIs, emailStep, pickMoved, EMAIL_UPDATING, EMAIL_NOT_SAVED, EMAIL_RESEND_LIMIT, DELIVERY_CHECK, TURN_LIMIT_MS, type ServerUpdate, healStep, failureOver, retryOnReturn, syncStep, syncOutcome, SDK_UPDATE_LIMIT_MS, HEAL_WAIT_MS, HEAL_SLOW_MS, HEAL_SLOW_TRIES, chargeFacts as factsOf, orderSettled, cartSignature, steppedQuantity, summaryLines, rowsWhileOrderUpdates, afterSyncFailure, cartPutBack, choiceAfterEdit, DELIVERY_KEPT, cardLineAfterEdit, editMayLoseRates, afterConfirmThrew, CONFIRM_THREW, CARD_AGAIN, NO_RATES_FOR_QUANTITY, EDIT_QUIET_MS, EDIT_RETRY_MS, ORDER_UPDATING, ORDER_UPDATE_FAILED, DELIVERY_REPRICED, MAX_LINE_QUANTITY,
@@ -212,7 +212,6 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('done: with storage blocked the exit still goes (the done page then asks as it did before the note)', (() => { const went: string[] = []; leaveForDone({ statusToken: 'st_x', lines: 1, store: () => { throw new Error('blocked') }, go: (a) => { went.push(a) } }); return same(went, ['/checkout/done?t=st_x']) })())
   check('done: an order beats a long wait', doneView({ kind: 'order' }, POLL_GIVE_UP_MS * 2).kind === 'paid')
   check('order words', orderStateWords('paid') === 'Paid. We are building it.' && orderStateWords('shipped') === 'Shipped' && orderStateWords('delivered') === 'Delivered' && orderStateWords('refunded') === 'Refunded' && orderStateWords('cancelled') === 'Cancelled')
-  check('delivery words', deliveryWords('pickup', null) === 'Pick up in Los Angeles' && deliveryWords('shipping', { city: 'Austin', state: 'TX' }) === 'Shipping to Austin, TX' && deliveryWords('local_delivery', { city: 'Los Angeles', state: 'CA' }) === 'Local delivery to Los Angeles, CA')
 }
 
 // Pay never confirms an order the customer has not seen

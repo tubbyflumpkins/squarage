@@ -1,6 +1,6 @@
 import type { Order, Shipment } from '@/lib/checkout'
-import { deliveryWords, lineMoney, orderStateWords } from '@/lib/checkoutPage'
-import { receiptOf, startLine, type Receipt, type TrackerStep } from '@/lib/orderReceipt'
+import { lineMoney, orderStateWords } from '@/lib/checkoutPage'
+import { receiptOf, startLine, whereWords, type Receipt, type TrackerStep } from '@/lib/orderReceipt'
 import { OrderLines } from './parts'
 
 /**
@@ -9,9 +9,9 @@ import { OrderLines } from './parts'
  * the server (lib/checkoutServer.ts): where product photos are served from.
  *
  * Two drawings:
- * - as it always was: number, state in plain words, lines (with their pictures), totals, delivery and
- *   city/state, a tracking link per shipment. The done page's drawing, and the order page's for an
- *   answer from before the orders redesign (no `payment` key);
+ * - the short one: number, one line about where the order is, lines (with their pictures), totals, where
+ *   it goes (the receipt's words), a tracking link per shipment. The done page's drawing, and the order
+ *   page's for an answer from before the orders redesign (no `payment` key);
  * - `receipt` (the order page): the same order as a receipt, top to bottom the day it was placed, the
  *   tracker, the tracking, the lines, the amounts, the payment, where it goes. Its words are
  *   lib/orderReceipt.ts's.
@@ -30,7 +30,8 @@ export default function OrderView({ order, orderHref, heading, photoOrigins = []
 
       <Amounts order={order} totalLabel="Total" />
 
-      <p className="mt-6 font-neue-haas text-base text-squarage-black/80">{deliveryWords(order.delivery, order.shipTo)}</p>
+      {/* The receipt's own words for where it goes: a pickup is one word, never a place */}
+      <p className="mt-6 font-neue-haas text-base text-squarage-black/80">{whereWords(order.delivery, order.shipTo)}</p>
 
       <Shipments shipments={order.shipments} className="mt-4" />
 
