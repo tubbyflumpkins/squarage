@@ -14,8 +14,8 @@
 // stays a path.
 //
 // A discount code is not a bearer, but it is the customer's and the tools have no use for it: an
-// address that still holds `?discount=<code>` leaves without that parameter, every other character
-// as given. (The page's own address loses it before any tool is loaded: lib/discountArrival.ts.)
+// address that still holds `?discount=<code>` or `#discount=<code>` leaves without that parameter, every
+// other character as given. (The page's own address loses it before any tool is loaded: lib/discountArrival.ts.)
 //
 //   /collections?discount=<code>&x=1   ->  /collections?x=1
 import { takeDiscount } from './discountArrival'
