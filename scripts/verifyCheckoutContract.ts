@@ -25,7 +25,7 @@ import {
 import { isSameOrigin, readJsonBody } from '../lib/requestGuards'
 import { catalogSource } from '../lib/catalog'
 import * as admin from './fixtures/adminAnswers'
-import { MOCK_ORDERS, mockOrderAnswer, mockOrderToken } from './fixtures/mockOrders'
+import { MOCK_OLD_WORD, MOCK_ORDERS, mockOrderAnswer, mockOrderToken } from './fixtures/mockOrders'
 
 let checks = 0
 let failures = 0
@@ -225,6 +225,16 @@ check('start: never throws', (() => { try { parseStartAnswer(200, { lines: 7 });
   check('mock: every name has its own token', new Set(Object.keys(MOCK_ORDERS).map(mockOrderToken)).size === Object.keys(MOCK_ORDERS).length)
   const unpaidToken = mockOrderToken('unpaid')
   check('mock: an order not paid is the JSON 404 without the header or with another value, as admin answers', [undefined, '1', '3', ' 2', '2.0'].every((v) => same(mockOrderAnswer(unpaidToken, v), { status: 404, body: admin.ADMIN_NOT_FOUND })) && mockOrderAnswer(unpaidToken, '2').status === 200)
+  {
+    // The held order: every caller is answered; the state says unpaid only to the one that asked
+    const heldToken = mockOrderToken('held')
+    const notAsked = mockOrderAnswer(heldToken, undefined)
+    const wasAsked = mockOrderAnswer(heldToken, '2')
+    check('mock: the held order without the header: 200, the old word, beside a payment that says unpaid (admin\'s `held` test)', notAsked.status === 200 && (notAsked.body as { state: string }).state === 'paid' && (notAsked.body as { payment: { status: string } }).payment.status === 'unpaid' && ['1', ' 2', '2.0'].every((v) => same(mockOrderAnswer(heldToken, v), notAsked)))
+    check('mock: the held order with the header: unpaid, and nothing else differs', wasAsked.status === 200 && (wasAsked.body as { state: string }).state === 'unpaid' && same({ ...(wasAsked.body as object), state: 'paid' }, notAsked.body))
+    check('mock: the site reads each as admin\'s: an order kept as paid for the done page, unpaid for the order page', (() => { const a = parseStatusAnswer(notAsked.status, notAsked.body); const b = parseStatusAnswer(wasAsked.status, wasAsked.body, true); return a.kind === 'order' && a.order.state === 'paid' && b.kind === 'order' && b.order.state === 'unpaid' })())
+    check('mock: only the held order has an old word, and it is one of admin\'s three', same(Object.keys(MOCK_OLD_WORD), ['held']) && ['paid', 'shipped', 'delivered'].includes(MOCK_OLD_WORD.held) && MOCK_ORDERS.held.state === 'unpaid')
+  }
   check('mock: a cancelled order never paid, and an old answer, are answered with or without the header', [undefined, '2'].every((v) => mockOrderAnswer(mockOrderToken('cancelled-unpaid'), v).status === 200 && mockOrderAnswer(mockOrderToken('old'), v).status === 200))
   check('mock: an old answer has none of the new keys; an unknown token is the JSON 404', ['placedDay', 'payment', 'steps'].every((k) => !(k in MOCK_ORDERS.old)) && same(mockOrderAnswer('z'.repeat(32), '2'), { status: 404, body: admin.ADMIN_NOT_FOUND }))
   check('mock: no email, phone, name or street in any order', Object.values(MOCK_ORDERS).every((body) => Object.keys(body).every((k) => ['state', 'number', 'placedDay', 'lines', 'subtotalCents', 'discountCents', 'shippingCents', 'taxCents', 'totalCents', 'payment', 'delivery', 'shipTo', 'steps', 'shipments'].includes(k))))

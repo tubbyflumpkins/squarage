@@ -43,6 +43,9 @@ export const MOCK_ORDERS: Record<string, Record<string, unknown>> = {
   unpaid: { ...admin.ADMIN_RECEIPT_UNPAID, ...OFFICE_MONEY, number: 113, placedDay: '2026-12-18', delivery: 'local_delivery', shipTo: { city: 'Pasadena', state: 'CA' }, steps: reachedThrough(admin.ADMIN_STEPS_LOCAL, 0, ['2026-12-18']) },
   // Not paid, and the office already moved it on
   'unpaid-in-production': { ...admin.ADMIN_RECEIPT_UNPAID, ...OFFICE_MONEY, number: 114, placedDay: '2026-12-10', delivery: 'pickup', shipTo: null, steps: reachedThrough(admin.ADMIN_STEPS_PICKUP_READY, 1, ['2026-12-10', '2026-12-12']) },
+  // Stripe took money for it and the office later marked it not paid. With the header it is `unpaid`; without,
+  // admin still answers, with the old word (MOCK_OLD_WORD) beside the same payment
+  held: { ...admin.ADMIN_RECEIPT_HELD_ASKED, ...MONEY, number: 118, placedDay: '2026-12-05', payment: { status: 'unpaid', day: null, how: null, refundedCents: 5_000 }, steps: reachedThrough(admin.ADMIN_STEPS_SHIPPED, 1, SHIP_DAYS) },
   'pickup-ready': { ...admin.ADMIN_RECEIPT_PICKUP_READY, ...PICKUP_MONEY, number: 115, placedDay: '2026-12-05', payment: { status: 'paid', day: '2026-12-05', how: 'online', refundedCents: 0 }, steps: reachedThrough(admin.ADMIN_STEPS_PICKUP_READY, 3, SHIP_DAYS) },
   'picked-up': { ...admin.ADMIN_RECEIPT_PICKUP_READY, ...PICKUP_MONEY, number: 116, state: 'delivered', placedDay: '2026-12-05', payment: { status: 'paid', day: '2026-12-05', how: 'cash', refundedCents: 0 }, steps: reachedThrough(admin.ADMIN_STEPS_PICKUP_READY, 4, SHIP_DAYS) },
   'local-delivery': { ...admin.ADMIN_RECEIPT_LOCAL, ...MONEY, number: 117, shipTo: { city: 'Los Angeles', state: 'CA' }, shippingCents: 7_500, totalCents: 198_578, placedDay: '2026-12-05', payment: { status: 'paid', day: '2026-12-05', how: 'online', refundedCents: 0 }, steps: reachedThrough(admin.ADMIN_STEPS_LOCAL, 2, SHIP_DAYS) },
@@ -58,6 +61,12 @@ export const MOCK_ORDERS: Record<string, Record<string, unknown>> = {
   expired: admin.ADMIN_STATUS_EXPIRED,
 }
 
+/**
+ * The orders not paid that admin answers every caller about (Stripe took money for them), and the word their
+ * state keeps for a caller that did not send the header: admin's old rule, from the shipments.
+ */
+export const MOCK_OLD_WORD: Record<string, string> = { held: 'paid' }
+
 /** A name's status token: 32 characters of the token's alphabet, readable in the address. */
 export const mockOrderToken = (name: string): string => `mock-${name}-`.padEnd(32, '0').slice(0, 32)
 
@@ -65,7 +74,12 @@ export const mockOrderToken = (name: string): string => `mock-${name}-`.padEnd(3
 export function mockOrderAnswer(token: string, versionHeader: string | undefined): { status: number; body: unknown } {
   const name = Object.keys(MOCK_ORDERS).find((one) => mockOrderToken(one) === token)
   const body = name === undefined ? undefined : MOCK_ORDERS[name]
-  // An order that is not paid (and not cancelled) is answered only to a caller that asked with exactly `2`
-  if (!body || (body.state === 'unpaid' && versionHeader !== '2')) return { status: 404, body: admin.ADMIN_NOT_FOUND }
+  if (name === undefined || !body) return { status: 404, body: admin.ADMIN_NOT_FOUND }
+  if (body.state === 'unpaid' && versionHeader !== '2') {
+    // An order that is not paid (and not cancelled) is answered only to a caller that asked with exactly `2`,
+    // unless Stripe took money for it: then every caller is answered, and one that did not ask gets the old word
+    const oldWord = MOCK_OLD_WORD[name]
+    return oldWord === undefined ? { status: 404, body: admin.ADMIN_NOT_FOUND } : { status: 200, body: { ...body, state: oldWord } }
+  }
   return { status: 200, body }
 }
