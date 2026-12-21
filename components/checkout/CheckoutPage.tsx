@@ -108,6 +108,7 @@ import {
   forgetCheckoutKind,
   cartAfterPaid,
   leaveForDone,
+  sessionComparable,
   fieldToFix,
   pressMessageStands,
   storageKeysFor,
@@ -916,7 +917,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const settled = settledState({ delivery, formKey: addressComplete(form) ? addressKey(form) : null, postedKey, posting: ps.shipping === 'working', shipping: ps.shipping, failedKey })
   const orderState: OrderSettled = orderView?.state ?? 'ok'
   // The card form's total is the total of the lines and the delivery the page shows (and the form has read the session)
-  const matches = sessionMatchesOrder({ unread, delivery, preTaxCents: chargeFacts(session).preTaxCents, subtotalCents: ps.start?.subtotalCents ?? null, sessionOptionId: session?.shipping?.shippingOption?.id ?? null, offers: ps.offers, currency: session?.currency })
+  const sessionFacts = { delivery, preTaxCents: chargeFacts(session).preTaxCents, subtotalCents: ps.start?.subtotalCents ?? null, sessionOptionId: session?.shipping?.shippingOption?.id ?? null, offers: ps.offers, currency: session?.currency }
+  const matches = sessionMatchesOrder({ unread, ...sessionFacts })
   const view = payView({
     delivery,
     settled,
@@ -1285,7 +1287,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
 
   // The failure line goes when nothing is left to repair: the form's total is the page's again, the cart is the
   // checkout's, nothing is out (a send whose answer was lost had landed). After a Try again press the panel's line too.
-  const failureDone = failureOver({ failed: syncFailed, sessionMatches: matches, order: orderState, idle: !busy && !paying })
+  const failureDone = failureOver({ failed: syncFailed, sessionMatches: matches, comparable: actionsReady && session !== null && sessionComparable(sessionFacts), order: orderState, idle: !busy && !paying })
   useEffect(() => {
     if (!failureDone) return
     healGaveUp.current = false

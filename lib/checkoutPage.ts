@@ -1320,8 +1320,21 @@ export function healStep(i: { mismatch: boolean; idle: boolean; tried: number })
  * again, the cart is the checkout's and nothing is out. (A send whose answer was lost can still have
  * landed: the page then agrees with the session while the line still stood, beside an enabled Pay.)
  */
-export function failureOver(i: { failed: boolean; sessionMatches: boolean; order: OrderSettled; idle: boolean }): boolean {
-  return i.failed && i.sessionMatches && i.order === 'ok' && i.idle
+export function failureOver(i: { failed: boolean; sessionMatches: boolean; comparable: boolean; order: OrderSettled; idle: boolean }): boolean {
+  // `sessionMatches` also says yes when it cannot judge: only a comparison that was really made ends the line
+  return i.failed && i.comparable && i.sessionMatches && i.order === 'ok' && i.idle
+}
+
+/**
+ * Whether `sessionMatchesOrder` can compare at all: there is a total and a subtotal, in dollars, and the
+ * session's delivery option (when a delivery has one) is among the offers shown. Where it cannot, its
+ * yes only means "nothing to hold against Pay", not that the form agrees with the page.
+ */
+export function sessionComparable(i: { delivery: Delivery; preTaxCents: number | null; subtotalCents: number | null; sessionOptionId: string | null; offers: readonly { id: string }[]; currency?: string | null }): boolean {
+  if (i.preTaxCents === null || i.subtotalCents === null) return false
+  if (i.currency && i.currency.toLowerCase() !== 'usd') return false
+  if (i.delivery === 'pickup' || i.sessionOptionId === null) return true
+  return i.offers.some((o) => o.id === i.sessionOptionId)
 }
 
 /**
