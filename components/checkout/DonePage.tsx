@@ -15,7 +15,7 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useCart } from '@/context/CartContext'
 import { STATUS_TOKEN, type Order } from '@/lib/checkout'
-import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, DONE_LINES_KEY, checkoutKindOf, donePlan, doneEmptiesNow, doneView, forgetCheckoutKind, nextPollDelayMs, type CheckoutKind, type DoneView } from '@/lib/checkoutPage'
+import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, PAID_HERE_KEY, readPaidHere, checkoutKindOf, donePlan, doneEmptiesNow, doneView, forgetCheckoutKind, nextPollDelayMs, type CheckoutKind, type DoneView } from '@/lib/checkoutPage'
 import { getStatus } from '@/lib/checkoutClient'
 import { reportPurchase } from '@/lib/purchaseClient'
 import OrderView from './OrderView'
@@ -38,13 +38,13 @@ export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonl
 
   useEffect(() => {
     const t = new URLSearchParams(window.location.search).get('t')
+    const valid = t && STATUS_TOKEN.test(t) ? t : null
     // A card payment made on the checkout page: the cart was emptied there, and the page left its number of lines
     try {
-      const lines = Number(window.sessionStorage.getItem(DONE_LINES_KEY))
-      window.sessionStorage.removeItem(DONE_LINES_KEY)
-      if (Number.isInteger(lines) && lines > 0 && lines <= 50) ghostCount.current = lines
+      const lines = valid ? readPaidHere(window.sessionStorage.getItem(PAID_HERE_KEY), valid)?.lines : 0
+      if (lines) ghostCount.current = lines
     } catch { /* the placeholder keeps its default */ }
-    setToken(t && STATUS_TOKEN.test(t) ? t : null)
+    setToken(valid)
   }, [])
 
   useEffect(() => {
@@ -58,12 +58,15 @@ export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonl
     try { kind = checkoutKindOf(window.localStorage.getItem(CHECKOUT_KINDS_KEY), token) } catch { /* storage blocked: nothing is cleared that is not known */ }
     const linkOrder = kind === 'link'
     setFromLink(linkOrder)
+    // This tab saw the payment made (the checkout page's note for this token): "open" is then an answer kept from before
+    let paidHere = false
+    try { paidHere = readPaidHere(window.sessionStorage.getItem(PAID_HERE_KEY), token) !== null } catch { /* no note */ }
 
     const ask = async () => {
       const answer = await getStatus(token)
       if (stopped) return
       const elapsed = Date.now() - started
-      const next = doneView(answer, elapsed)
+      const next = doneView(answer, elapsed, paidHere)
       setSeen({ kind: answer.kind, order: answer.kind === 'order' ? answer.order : undefined })
       setView(next)
       // As soon as admin says the payment was made (the order, or "being confirmed"), never on arrival and never on

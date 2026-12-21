@@ -944,8 +944,23 @@ export function cartAfterPaid(stored: readonly CartRef[], paid: readonly { varia
   })
 }
 
-/** How many lines the order just paid had (sessionStorage, a number): the done page's placeholder, now that the cart is emptied before it. */
-export const DONE_LINES_KEY = 'squarage_done_lines'
+/**
+ * sessionStorage: this tab saw the payment made (Stripe's confirm answered success, or admin said paid when
+ * asked). A stamp of the status token (never the token) and the number of lines paid. The done page reads
+ * it for its own token: its placeholder keeps the order's number of lines (the cart is emptied before it),
+ * and an "open" answer is not believed (`doneView`).
+ */
+export const PAID_HERE_KEY = 'squarage_paid_here'
+export const paidHereNote = (statusToken: string, lines: number): string => JSON.stringify([shortStamp(statusToken), lines])
+export function readPaidHere(raw: string | null | undefined, statusToken: string): { lines: number } | null {
+  try {
+    const parsed = JSON.parse(raw ?? 'null')
+    if (!Array.isArray(parsed) || parsed[0] !== shortStamp(statusToken)) return null
+    return { lines: Number.isInteger(parsed[1]) && parsed[1] > 0 && parsed[1] <= 50 ? parsed[1] : 0 }
+  } catch {
+    return null
+  }
+}
 
 /** One cart, as a string to compare: the lines and their quantities, in order. */
 export const cartSignature = (lines: readonly CartRef[]): string => JSON.stringify(lines.map((l) => [l.variantId, l.quantity]))
@@ -1461,11 +1476,15 @@ export type DoneView =
   | { kind: 'expired' }
   | { kind: 'missing' }
 
-/** What the done page shows for the last answer and how long it has been asking. A failed ask is not an answer: the loop goes on. */
-export function doneView(answer: { kind: string } | null, elapsedMs: number): DoneView {
+/**
+ * What the done page shows for the last answer and how long it has been asking. A failed ask is not an
+ * answer: the loop goes on. `paidHere`: this tab saw the payment made, so "open" can only be an answer
+ * admin kept from a moment before (it keeps Stripe's word about five seconds): the page keeps asking.
+ */
+export function doneView(answer: { kind: string } | null, elapsedMs: number, paidHere = false): DoneView {
   const k = answer?.kind
   if (k === 'order') return { kind: 'paid' }
-  if (k === 'open') return { kind: 'open' }
+  if (k === 'open' && !paidHere) return { kind: 'open' }
   if (k === 'expired') return { kind: 'expired' }
   if (k === 'not_found') return { kind: 'missing' }
   return elapsedMs >= POLL_GIVE_UP_MS ? { kind: 'slow' } : { kind: 'confirming' }

@@ -107,7 +107,8 @@ import {
   rememberCheckoutKind,
   forgetCheckoutKind,
   cartAfterPaid,
-  DONE_LINES_KEY,
+  PAID_HERE_KEY,
+  paidHereNote,
   storageKeysFor,
   CHECKOUT_KINDS_KEY,
   LINK_STORAGE_KEY,
@@ -971,13 +972,20 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     if (linkRef.current || !replaceLines) return
     paidOut.current = true // the panel keeps the paid order while the page leaves
     try {
-      window.sessionStorage.setItem(DONE_LINES_KEY, String(paid.length))
       void replaceLines(cartAfterPaid(storedLines(), paid))
       forgetCheckout()
       window.localStorage.setItem(CHECKOUT_KINDS_KEY, forgetCheckoutKind(window.localStorage.getItem(CHECKOUT_KINDS_KEY), token))
     } catch {
       // storage blocked: the done page's own emptying is still there
     }
+  }
+
+  // Leaving for the done page as paid, a cart's or a link's: the note first (this tab saw the payment made, so the
+  // done page does not believe an "open" that admin kept from a moment before), then the cart, then the page goes.
+  const leaveAsPaid = (paid: readonly { variantId: string | null; quantity: number }[], token: string) => {
+    try { window.sessionStorage.setItem(PAID_HERE_KEY, paidHereNote(token, paid.length)) } catch { /* storage blocked: the done page asks as before */ }
+    paidLeavesCart(paid, token)
+    window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
   }
 
   const pay = async () => {
@@ -1046,8 +1054,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       })
       if (confirmed.then === 'done') {
         leaving = true
-        paidLeavesCart(captured.order?.lines ?? [], token)
-        window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
+        leaveAsPaid(captured.order?.lines ?? [], token)
         return
       }
       if (confirmed.threw) { setPayError(CONFIRM_THREW); return }
@@ -1060,8 +1067,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       }
       // Paid, or being confirmed: the done page asks admin (the address says nothing). Pay stays off while the page leaves.
       leaving = true
-      paidLeavesCart(captured.order?.lines ?? [], token)
-      window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
+      leaveAsPaid(captured.order?.lines ?? [], token)
     } finally {
       clearTimeout(slowTimer)
       // The quiet line stays as long as the button says Processing... (also while the page leaves for the done page)
