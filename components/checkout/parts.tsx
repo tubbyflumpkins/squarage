@@ -102,7 +102,7 @@ export function OrderSummary({ lines, notices, updating = false, problem = null,
  * goes nowhere from here: the page hands it to Stripe.js when Apply is pressed. `note` is the page's own
  * line after a call that did not go through. `locked`: a payment is being made, or the card form is not there.
  */
-export function DiscountBox({ value, onChange, onApply, onRemove, applied, code, note, working, locked }: {
+export function DiscountBox({ value, onChange, onApply, onRemove, applied, code, note, working, locked, waiting }: {
   value: string
   onChange: (value: string) => void
   onApply: () => void
@@ -115,6 +115,8 @@ export function DiscountBox({ value, onChange, onApply, onRemove, applied, code,
   /** An apply or a remove is out. */
   working: boolean
   locked: boolean
+  /** Another call that changes the session is out: Apply and Remove are off until it ends. The field can still be typed in. */
+  waiting: boolean
 }) {
   const id = useId()
   const field = useRef<HTMLInputElement>(null)
@@ -139,7 +141,7 @@ export function DiscountBox({ value, onChange, onApply, onRemove, applied, code,
             {code && <span className="mr-2 break-all font-medium">{code}</span>}
             <span aria-hidden="true" className="text-sm text-squarage-black/70">{DISCOUNT_APPLIED}</span>
           </p>
-          <button ref={remove} type="button" onClick={press(onRemove)} disabled={locked || working} aria-label={`${DISCOUNT_REMOVE} ${DISCOUNT_LABEL.toLowerCase()}`} className={`inline-flex h-10 shrink-0 items-center rounded px-1 text-sm text-gray-500 underline transition-colors duration-200 hover:text-squarage-black disabled:cursor-not-allowed disabled:text-gray-300 ${focusRing}`}>{DISCOUNT_REMOVE}</button>
+          <button ref={remove} type="button" onClick={press(onRemove)} disabled={locked || waiting || working} aria-label={`${DISCOUNT_REMOVE} ${DISCOUNT_LABEL.toLowerCase()}`} className={`inline-flex h-10 shrink-0 items-center rounded px-1 text-sm text-gray-500 underline transition-colors duration-200 hover:text-squarage-black disabled:cursor-not-allowed disabled:text-gray-300 ${focusRing}`}>{DISCOUNT_REMOVE}</button>
         </div>
       ) : (
         <>
@@ -158,13 +160,13 @@ export function DiscountBox({ value, onChange, onApply, onRemove, applied, code,
               spellCheck={false}
               enterKeyHint="done"
               onChange={(e) => onChange(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); press(onApply)() } }}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (!waiting) press(onApply)() } }}
               readOnly={locked || working}
               aria-invalid={note ? true : undefined}
               aria-describedby={`${id}-note`}
               className={`${inputBase} min-w-0 flex-1 ${note ? 'border-squarage-red' : 'border-gray-300'}`}
             />
-            <button type="button" onClick={press(onApply)} disabled={locked || working || value.trim() === ''} className={`h-12 shrink-0 rounded-full border border-gray-300 bg-white px-5 text-base font-medium text-squarage-black transition-colors duration-200 hover:border-gray-400 disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:border-gray-300 ${focusRing}`}>{DISCOUNT_APPLY}</button>
+            <button type="button" onClick={press(onApply)} disabled={locked || waiting || working || value.trim() === ''} className={`h-12 shrink-0 rounded-full border border-gray-300 bg-white px-5 text-base font-medium text-squarage-black transition-colors duration-200 hover:border-gray-400 disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:border-gray-300 ${focusRing}`}>{DISCOUNT_APPLY}</button>
           </div>
         </>
       )}

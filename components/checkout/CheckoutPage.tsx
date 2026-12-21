@@ -950,7 +950,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     if (step.forgetArrival) { try { window.sessionStorage.removeItem(ARRIVED_CODE_KEY) } catch { /* storage blocked */ } }
   }
   const changeCode = async (code: string | null, again = false) => {
-    if (!mayChangeCode({ link: !!linkRef.current, paying: payingRef.current, codeBusy: codeBusy.current, hasActions: actionsRef.current !== null, code })) return
+    if (!mayChangeCode({ link: !!linkRef.current, paying: payingRef.current, codeBusy: codeBusy.current, hasActions: actionsRef.current !== null, out: sessionOut.current > 0, code })) return
     codeBusy.current = true
     setCodeWorking(true)
     setCodeNote(null)
@@ -1527,7 +1527,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   // The discount code box: a cart's checkout only, never a link's. Drawn above the totals (twice, like them: one per layout).
   const codeBox = discountBoxShown({ link: linkView !== null || ps.link }) ? (
     <div className="mb-5">
-      <DiscountBox value={codeInput} onChange={(value) => { setCodeInput(value); setCodeNote(null) }} onApply={applyCode} onRemove={removeCode} applied={discount.applied} code={discount.code ?? rememberedCode.current?.code ?? null} note={codeNote} working={codeWorking} locked={paying || !actionsReady} />
+      <DiscountBox value={codeInput} onChange={(value) => { setCodeInput(value); setCodeNote(null) }} onApply={applyCode} onRemove={removeCode} applied={discount.applied} code={discount.code ?? rememberedCode.current?.code ?? null} note={codeNote} working={codeWorking} locked={paying || !actionsReady} waiting={busy} />
     </div>
   ) : null
 

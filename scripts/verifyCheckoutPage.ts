@@ -754,10 +754,11 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   // the box: a cart's only, in the page's one queue, locked while a payment is made
   check('box: drawn for a cart\'s checkout, never for a link\'s', discountBoxShown({ link: false }) && !discountBoxShown({ link: true }) && /const codeBox = discountBoxShown\(\{ link: linkView !== null \|\| ps\.link \}\) \? \(/.test(src) && (src.match(/<DiscountBox /g) ?? []).length === 1)
   check('box: above the totals in both layouts, and nowhere else', /<div className="mt-6 hidden lg:block">\{codeBox\}<TotalsBlock rows=\{rows\} \/><\/div>/.test(src) && /<div className="mt-9 lg:hidden">\{codeBox\}<TotalsBlock rows=\{rows\} \/><\/div>/.test(src) && (src.match(/\{codeBox\}/g) ?? []).length === 2)
-  check('box: Apply and Remove are Stripe.js\'s own calls, each written once, inside the turn the page\'s one queue gives (so Pay is refused while one is out)', (() => { const run = lib.slice(lib.indexOf('export async function runCodeCall'), lib.indexOf('export function learnCode')); return (lib.match(/applyPromotionCode\(/g) ?? []).length === 1 && (lib.match(/removePromotionCode\(/g) ?? []).length === 1 && /const answer = await i\.inTurn<[^\n]*>\(async \(\) => \{\s*const actions = \(used = i\.current\(\)\.actions\)\s*return actions \? \(i\.code !== null \? actions\.applyPromotionCode\(i\.code\) : actions\.removePromotionCode\(\)\) : null\s*\}, \(\) => null\)\.catch\(thrownDiscountAnswer\)/.test(run) && !/applyPromotionCode|removePromotionCode/.test(src) && (src.match(/runCodeCall\(/g) ?? []).length === 1 && /const done = await runCodeCall\(\{ code, again, inTurn, current: \(\) => \(\{ actions: actionsRef\.current, secret: psRef\.current\.clientSecret \}\), memory: \(\) => rememberedCode\.current \}\)/.test(src) })())
+  check('box: Apply and Remove are Stripe.js\'s own calls, each written once, inside the turn the page\'s one queue gives (so Pay is refused while one is out)', (() => { const run = lib.slice(lib.indexOf('export async function runCodeCall'), lib.indexOf('export function learnCode')); return (lib.match(/applyPromotionCode\(/g) ?? []).length === 1 && (lib.match(/removePromotionCode\(/g) ?? []).length === 1 && /const answer = await i\.inTurn<[^\n]*>\(async \(\) => \{\s*const now = i\.current\(\)\s*const actions = \(used = now\.actions\)\s*usedSecret = now\.secret\s*return actions \? \(i\.code !== null \? actions\.applyPromotionCode\(i\.code\) : actions\.removePromotionCode\(\)\) : null\s*\}, \(\) => null\)\.catch\(thrownDiscountAnswer\)/.test(run) && !/applyPromotionCode|removePromotionCode/.test(src) && (src.match(/runCodeCall\(/g) ?? []).length === 1 && /const done = await runCodeCall\(\{ code, again, inTurn, current: \(\) => \(\{ actions: actionsRef\.current, secret: psRef\.current\.clientSecret \}\), memory: \(\) => rememberedCode\.current \}\)/.test(src) })())
   check('box: while a call of the queue is out Pay says "One moment." and a press is refused', !payView({ delivery: 'ship', ready: true, canConfirm: true, shippingChosen: true, contactOk: true, addressOk: true, shipping: 'offers', offersStale: false, busy: true, total: '$774.18' }).enabled && payView({ delivery: 'ship', ready: true, canConfirm: true, shippingChosen: true, contactOk: true, addressOk: true, shipping: 'offers', offersStale: false, busy: true, total: '$774.18' }).reason === 'One moment.' && !pressGate({ view: { enabled: true, reason: null }, settled: 'ok', drawn: { totalMinor: 1, optionId: null }, live: { totalMinor: 1, optionId: null }, formKey: null, updateOut: true }).ok)
-  check('box: an empty string never goes to Stripe.js (it would take the code OFF and answer success), nor one with a space around it', (() => { const ok = { link: false, paying: false, codeBusy: false, hasActions: true }; return ['', ' ', ' A1', 'A1 ', '\tA1', 'x'.repeat(65)].every((code) => !mayChangeCode({ ...ok, code })) && mayChangeCode({ ...ok, code: 'A1' }) && mayChangeCode({ ...ok, code: 'welcome10-abc123' }) && mayChangeCode({ ...ok, code: null }) })())
-  check('box: the handler refuses a link, a payment being made, a second call and a missing card form by itself, before anything else', (() => { const ok = { link: false, paying: false, codeBusy: false, hasActions: true, code: 'A1' as string | null }; return mayChangeCode(ok) && !mayChangeCode({ ...ok, link: true }) && !mayChangeCode({ ...ok, paying: true }) && !mayChangeCode({ ...ok, codeBusy: true }) && !mayChangeCode({ ...ok, hasActions: false }) && !mayChangeCode({ ...ok, code: null, link: true }) && /const changeCode = async \(code: string \| null, again = false\) => \{\n    if \(!mayChangeCode\(\{ link: !!linkRef\.current, paying: payingRef\.current, codeBusy: codeBusy\.current, hasActions: actionsRef\.current !== null, code \}\)\) return\n/.test(src) && /locked=\{paying \|\| !actionsReady\}/.test(src) })())
+  check('box: an empty string never goes to Stripe.js (it would take the code OFF and answer success), nor one with a space around it', (() => { const ok = { link: false, paying: false, codeBusy: false, hasActions: true, out: false }; return ['', ' ', ' A1', 'A1 ', '\tA1', 'x'.repeat(65)].every((code) => !mayChangeCode({ ...ok, code })) && mayChangeCode({ ...ok, code: 'A1' }) && mayChangeCode({ ...ok, code: 'welcome10-abc123' }) && mayChangeCode({ ...ok, code: null }) })())
+  check('box: the handler refuses a link, a payment being made, a second call and a missing card form by itself, before anything else', (() => { const ok = { link: false, paying: false, codeBusy: false, hasActions: true, out: false, code: 'A1' as string | null }; return mayChangeCode(ok) && !mayChangeCode({ ...ok, out: true }) && !mayChangeCode({ ...ok, out: true, code: null }) && !mayChangeCode({ ...ok, link: true }) && !mayChangeCode({ ...ok, paying: true }) && !mayChangeCode({ ...ok, codeBusy: true }) && !mayChangeCode({ ...ok, hasActions: false }) && !mayChangeCode({ ...ok, code: null, link: true }) && /const changeCode = async \(code: string \| null, again = false\) => \{\n    if \(!mayChangeCode\(\{ link: !!linkRef\.current, paying: payingRef\.current, codeBusy: codeBusy\.current, hasActions: actionsRef\.current !== null, out: sessionOut\.current > 0, code \}\)\) return\n/.test(src) && /locked=\{paying \|\| !actionsReady\}/.test(src) })())
+  check('box (I1): Apply and Remove are off while any call of the page\'s queue is out (a start call among them); the field can still be typed in', /waiting=\{busy\}/.test(src) && /disabled=\{locked \|\| waiting \|\| working \|\| value\.trim\(\) === ''\}/.test(parts) && /disabled=\{locked \|\| waiting \|\| working\}/.test(parts) && /if \(e\.key === 'Enter'\) \{ e\.preventDefault\(\); if \(!waiting\) press\(onApply\)\(\) \}/.test(parts) && /readOnly=\{locked \|\| working\}/.test(parts))
   check('box: the code goes to Stripe.js and nowhere else: no storage, no log, no event, no start call and no address holds it', (() => {
     const lines = src.split('\n')
     const named = lines.filter((l) => /codeInput|rememberedCode|typedCode\(|\bcode\b/.test(l) && !/^\s*(\/\/|\*|\/\*)/.test(l))
@@ -995,8 +996,9 @@ void (async () => {
       const discountOf = (): SessionDiscount => { const code = page.form?.sess.code ?? null; return { applied: code !== null, cents: code !== null ? 2100 : 0, amount: code !== null ? '$21.00' : null, code } }
       const facts = (codeBusy: boolean) => ({ link: false, ready: page.form !== null, discount: discountOf(), secret: page.secret, idle: turns.out() === 0 && !page.paying, codeBusy })
       // as the page's changeCode: the one rule first, then the one call, then the step is taken
-      const changeCode = async (code: string | null, again = false): Promise<boolean> => {
-        if (!mayChangeCode({ link: false, paying: page.paying, codeBusy: page.codeBusy, hasActions: page.form !== null, code })) return false
+      const changeCode = async (code: string | null, again = false, o: { anyway?: boolean } = {}): Promise<boolean> => {
+        // `anyway`: a call that got into the queue all the same (a press the page let through a moment before the other call began)
+        if (!o.anyway && !mayChangeCode({ link: false, paying: page.paying, codeBusy: page.codeBusy, hasActions: page.form !== null, out: turns.out() > 0, code })) return false
         page.codeBusy = true
         page.note = null
         try {
@@ -1076,11 +1078,42 @@ void (async () => {
       await t.changeCode('A1')
       await t.settle()
       const start = t.replacingStart(s2)
-      const remove = t.changeCode(null)
+      const refused = await t.changeCode(null)
+      check('order: a Remove pressed while a start call is out is refused by the one rule, like an Apply', refused === false && t.log.every((line) => !/^remove /.test(line)))
+      const remove = t.changeCode(null, false, { anyway: true })
       await Promise.all([start, remove])
       await t.settle()
-      check('order: a Remove queued behind a start call that replaces the session runs on the OLD session\'s object (its turn comes before the caller installs the new one)', same(t.log, ['apply A1 on s1', 'start answers s2', 'page holds s2', 'remove on s1']))
+      check('order: should a Remove be queued behind such a start all the same, it runs on the OLD session\'s object (its turn comes before the caller installs the new one)', same(t.log, ['apply A1 on s1', 'start answers s2', 'page holds s2', 'remove on s1']))
       check('order: after it the code is forgotten and the new session is left without one: nothing is applied again, Pay does not wait, nothing is said', t.page.memory === null && s2.code === null && asked(t.log, 's2').length === 0 && !t.owed() && t.page.note === null)
+    }
+
+    // I1: an Apply queued behind a start call that replaces the session
+    {
+      const s1 = { secret: 's1', code: null as string | null }
+      const s2 = { secret: 's2', code: null as string | null }
+      const t = stage()
+      t.open(s1)
+      t.page.field = 'A1'
+      const start = t.replacingStart(s2)
+      const refused = await t.changeCode('A1')
+      check('order (I1): a press made while a start call is out is refused by the one rule: no call is queued behind the start', refused === false && t.log.every((line) => !/^apply /.test(line)))
+      const apply = t.changeCode('A1', false, { anyway: true })
+      await Promise.all([start, apply])
+      check('order (I1): should one be queued all the same, it runs on the OLD session\'s object, and the code is remembered with THAT session, not the one the page holds by then', same(asked(t.log, 's1'), ['apply A1 on s1']) && t.log.indexOf('apply A1 on s1') > t.log.indexOf('page holds s2') && same(t.page.memory, { code: 'A1', secret: 's1' }) && t.page.secret === 's2')
+      const waits = t.owed()
+      await t.settle()
+      check('order (I1): so the new session counts as new: Pay waits, the code is applied on it once, and it is on the session Stripe will charge', waits && same(asked(t.log, 's2'), ['apply A1 on s2']) && s2.code === 'A1' && same(t.page.memory, { code: 'A1', secret: 's2' }) && !t.owed() && t.page.note === null)
+      // the same, and the new session refuses the code: said, never silent
+      const r1 = { secret: 'r1', code: null as string | null }
+      const r2 = { secret: 'r2', code: null as string | null }
+      const u = stage()
+      u.open(r1)
+      const startAgain = u.replacingStart(r2)
+      const applyAgain = u.changeCode('A1', false, { anyway: true })
+      await Promise.all([startAgain, applyAgain])
+      u.setMode('refuse')
+      await u.settle()
+      check('order (I1): and when the new session refuses it, the page says so: the code is on the session, or the words are shown', r2.code === null && u.page.note === DISCOUNT_REFUSED && u.page.memory === null && !u.owed())
     }
 
     // the page's own re-apply and the customer's own Apply at the same moment: one call at a time, never two codes fighting

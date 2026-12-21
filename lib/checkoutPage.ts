@@ -1271,13 +1271,22 @@ export type CodeMemory = { code: string; secret: string | null } | null
 
 /**
  * Whether a call of the box (Apply, Remove, the page's own re-apply) may be made at all. Never for a link
- * (Stripe.js throws there), never while a payment is being made, one at a time, and never an empty string
+ * (Stripe.js throws there), never while a payment is being made, one at a time, never behind another call
+ * of the queue (the session it would run on may be the one being replaced), and never an empty string
  * or one with a space around it (Stripe.js takes '' as "remove the code" and answers success). The handler
  * asks this itself: it does not depend on the controls being locked.
  */
-export function mayChangeCode(i: { link: boolean; paying: boolean; codeBusy: boolean; hasActions: boolean; code: string | null }): boolean {
+export function mayChangeCode(i: {
+  link: boolean
+  paying: boolean
+  codeBusy: boolean
+  hasActions: boolean
+  /** Another call of the page's queue is out (a start call that replaces the session among them): a call of the box is never queued behind one. */
+  out: boolean
+  code: string | null
+}): boolean {
   if (i.code !== null && typedCode(i.code) !== i.code) return false
-  return !i.link && !i.paying && !i.codeBusy && i.hasActions
+  return !i.link && !i.paying && !i.codeBusy && i.hasActions && !i.out
 }
 
 /** What the page does after a call of the box. */
@@ -1314,8 +1323,11 @@ export type CodeActions<S> = { applyPromotionCode: (code: string) => Promise<Cod
 
 /**
  * One call of the box, from the queue to what the page then does. It waits its turn in the page's one queue
- * (`inTurn`), takes the card form's object as it is WHEN THE TURN COMES (a call before this one may have
- * replaced it), makes Stripe.js's own call, and reads the answer (`afterDiscountCall`, `afterCodeCall`).
+ * (`inTurn`), takes the card form's object as it is WHEN THE TURN COMES, with the secret of ITS session,
+ * makes Stripe.js's own call, and reads the answer (`afterDiscountCall`, `afterCodeCall`). A code Stripe
+ * took is remembered with the session the call was made on: should the page hold another one by the time
+ * the call has ended (a start call before this one replaced it, and the page installed the new session
+ * only after this turn began), that session is a new one for `settleCode`, which applies the code there.
  * `used` is the object the call was made on and `session` the session Stripe answered with: the page draws
  * it only while that object is still the one it holds.
  */
@@ -1330,11 +1342,14 @@ export async function runCodeCall<S>(i: {
   memory: () => CodeMemory
 }): Promise<{ step: CodeStep; used: CodeActions<S> | null; session: S | null }> {
   let used: CodeActions<S> | null = null
+  let usedSecret: string | null = null
   const answer = await i.inTurn<CodeAnswer<S> | ReturnType<typeof thrownDiscountAnswer>>(async () => {
-    const actions = (used = i.current().actions)
+    const now = i.current()
+    const actions = (used = now.actions)
+    usedSecret = now.secret
     return actions ? (i.code !== null ? actions.applyPromotionCode(i.code) : actions.removePromotionCode()) : null
   }, () => null).catch(thrownDiscountAnswer)
-  const step = afterCodeCall({ code: i.code, again: i.again, outcome: afterDiscountCall(answer), secret: i.current().secret, memory: i.memory() })
+  const step = afterCodeCall({ code: i.code, again: i.again, outcome: afterDiscountCall(answer), secret: usedSecret, memory: i.memory() })
   return { step, used, session: answer !== null && answer.type === 'success' ? answer.session : null }
 }
 
