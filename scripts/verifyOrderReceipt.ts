@@ -18,6 +18,9 @@ import { MOCK_ORDERS } from './fixtures/mockOrders'
 
 let checks = 0
 let failures = 0
+// A check that could not be made here (it needs this repository's history). Never a silent pass: it is
+// printed where it would have run and again in the last line.
+const skipped: string[] = []
 function check(name: string, ok: boolean, detail?: string) {
   checks++
   if (!ok) {
@@ -138,12 +141,20 @@ check('done: an order that is not paid has no such line, and its state in words 
   check('done: and no purchase is built for one', buildPurchase({ ...order(admin.ADMIN_RECEIPT_UNPAID) }) === null)
   const done = read('components/checkout/DonePage.tsx')
   check('done: the purchase is reported only for a paid, shipped or delivered order (unchanged)', /\['paid', 'shipped', 'delivered'\]\.includes\(answer\.order\.state\)/.test(done))
-  check('done: its asking, emptying, notes and purchase call are the lines of before (only the line of the heading and one import changed)', (() => {
-    let base = ''
-    try { base = execFileSync('git', ['show', '6872618:components/checkout/DonePage.tsx'], { cwd: join(__dirname, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return true /* no history here */ }
-    const strip = (src: string) => src.split('\n').filter((l) => !/doneHeading|Your order #\$\{order\.number\}/.test(l)).join('\n')
-    return base.length > 1000 && strip(base) === strip(done)
-  })())
+  // The done page against the page at 6872618, read from this repository's history. Where there is no history
+  // (a copy without .git, a shallow clone) the comparison cannot be made, and says so: SKIPPED, never a pass.
+  {
+    const name = 'done: its asking, emptying, notes and purchase call are the lines of before (only the heading\'s line and one import changed)'
+    let base: string | null = null
+    try { base = execFileSync('git', ['show', '6872618:components/checkout/DonePage.tsx'], { cwd: join(__dirname, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { base = null }
+    if (base === null) {
+      skipped.push(name)
+      console.log(`  SKIPPED (commit 6872618 cannot be read here: no git history) ${name}`)
+    } else {
+      const strip = (src: string) => src.split('\n').filter((l) => !/doneHeading|Your order #\$\{order\.number\}/.test(l)).join('\n')
+      check(name, base.length > 1000 && strip(base) === strip(done))
+    }
+  }
 }
 
 // --- the page around the receipt ---
@@ -166,5 +177,6 @@ check('done: an order that is not paid has no such line, and its state in words 
 // the pure file stays pure
 check('lib/orderReceipt.ts uses no window, storage, React or server-only code', !/\bwindow\b|localStorage|sessionStorage|from 'react'|server-only|process\.env/.test(read('lib/orderReceipt.ts').replace(/\/\/.*$/gm, '')))
 
-console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
+const notMade = skipped.length > 0 ? `, ${skipped.length} SKIPPED (no git history: the done page was NOT compared with 6872618)` : ''
+console.log(failures === 0 ? `OK: ${checks} checks passed${notMade}` : `${failures} of ${checks} checks failed${notMade}`)
 process.exit(failures === 0 ? 0 : 1)
