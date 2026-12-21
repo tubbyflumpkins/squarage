@@ -1408,7 +1408,8 @@ export function learnCode(memory: CodeMemory, i: { ready: boolean; discount: Ses
  *    code if that call does not go through, so it is never tried twice on one session;
  *  - the SAME session lost it without this page's Remove (Stripe took it off, or another tab did): `lost`:
  *    the page forgets it and says so under the box (`codeLostStep`). Nothing is applied and the code is
- *    not put back in the field.
+ *    not put back in the field. Taken only when the form is ready and nothing is out (`idle`): a session
+ *    read without its discount while an update is on its way is not believed.
  * A link's checkout never does either.
  */
 export function reapplyStep(i: {
@@ -1425,7 +1426,8 @@ export function reapplyStep(i: {
   idle: boolean
 }): { do: 'nothing' | 'apply' | 'lost'; owed: boolean } {
   if (i.link || i.remembered === null || i.applied) return { do: 'nothing', owed: false }
-  if (!i.newSession) return { do: i.ready ? 'lost' : 'nothing', owed: false }
+  // Only with nothing out: what the card form emits in the middle of an update is not believed
+  if (!i.newSession) return { do: i.ready && i.idle ? 'lost' : 'nothing', owed: false }
   return { do: i.ready && i.idle ? 'apply' : 'nothing', owed: true }
 }
 
@@ -1434,7 +1436,10 @@ export function reapplyStep(i: {
  * does about it, and whether Pay waits. It is asked on every render (for Pay) and carried out by ONE effect
  * (which writes `memory`, takes `codeLostStep` for `lost`, or makes the re-apply for `apply`). `owed`: the
  * page's own re-apply is to come, Pay says "One moment.". `unchecked`: that re-apply got no answer, Pay is
- * off with "We could not check that code. Try again." beside it until the customer chooses. While a call of the box is out (`codeBusy`) nothing is started beside it.
+ * off with "We could not check that code. Try again." beside it until the customer chooses. While a call
+ * of the box is out (`codeBusy`) nothing is started beside it. `relearned`: the session holds a discount
+ * the memory did not know to be on it (called lost and back again, unchecked and on after all, a reload):
+ * what the box said about the code no longer holds, and the effect clears the line under it.
  */
 export function settleCode(memory: CodeMemory, i: {
   link: boolean
@@ -1447,16 +1452,18 @@ export function settleCode(memory: CodeMemory, i: {
   /** Nothing that changes the session is out, no payment is being made, no edit of the order is waiting. */
   idle: boolean
   codeBusy: boolean
-}): { memory: CodeMemory; do: 'nothing' | 'apply' | 'lost'; owed: boolean; unchecked: boolean; code: string | null } {
+}): { memory: CodeMemory; do: 'nothing' | 'apply' | 'lost'; owed: boolean; unchecked: boolean; relearned: boolean; code: string | null } {
   const seen = learnCode(memory, i)
   // A session that holds a discount is believed, whatever became of the answer: the code is no longer unchecked
   const learned: CodeMemory = seen !== null && seen.unchecked && i.ready && i.discount.applied ? { code: seen.code, secret: i.secret } : seen
+  const same = (memory === null && learned === null) || (memory !== null && learned !== null && memory.code === learned.code && memory.secret === learned.secret && memory.unchecked === learned.unchecked)
+  const relearned = !i.link && i.ready && i.discount.applied && !same
   // Unchecked: nothing is applied by the page (never a loop) and Pay waits for the customer's choice, on whatever session
-  if (learned !== null && learned.unchecked && !i.link && !i.discount.applied) return { memory: learned, do: 'nothing', owed: false, unchecked: true, code: null }
+  if (learned !== null && learned.unchecked && !i.link && !i.discount.applied) return { memory: learned, do: 'nothing', owed: false, unchecked: true, relearned, code: null }
   const step = reapplyStep({ link: i.link, remembered: learned?.code ?? null, newSession: learned !== null && learned.secret !== i.secret, applied: i.discount.applied, ready: i.ready, idle: i.idle })
-  if (learned === null || i.codeBusy || step.do === 'nothing') return { memory: learned, do: 'nothing', owed: step.owed, unchecked: false, code: null }
-  if (step.do === 'lost') return { memory: null, do: 'lost', owed: false, unchecked: false, code: null }
-  return { memory: learned, do: 'apply', owed: true, unchecked: false, code: learned.code }
+  if (learned === null || i.codeBusy || step.do === 'nothing') return { memory: learned, do: 'nothing', owed: step.owed, unchecked: false, relearned, code: null }
+  if (step.do === 'lost') return { memory: null, do: 'lost', owed: false, unchecked: false, relearned, code: null }
+  return { memory: learned, do: 'apply', owed: true, unchecked: false, relearned, code: learned.code }
 }
 
 /**

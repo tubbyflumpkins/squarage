@@ -1400,6 +1400,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // Asked again with the memory as it is now (a call of the box may have ended since the render)
     const now = settleCode(rememberedCode.current, { ...codeFacts, codeBusy: codeBusy.current })
     rememberedCode.current = now.memory
+    if (now.relearned) setCodeNote(null) // the session holds the code after all: what the box said about it no longer holds
     if (now.do === 'apply' && now.code !== null) void changeCode(now.code, true)
     if (now.do === 'lost') takeCodeStep(codeLostStep())
     // eslint-disable-next-line react-hooks/exhaustive-deps
