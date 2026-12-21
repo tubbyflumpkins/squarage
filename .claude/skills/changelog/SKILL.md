@@ -5,6 +5,13 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-21 — The corrective round (after the fix wave's re-review and a live proof)
+
+On `storefront` (not shipped). Six items, all admin mode; details in the architecture skill, "The corrective round".
+
+- **Pay no longer goes off when a code is applied or removed after the card is typed.** Stripe.js answers the code call with a session that says `canConfirm: false`, after its change events have said `true`; the page now holds the card form's live session after every code call. Seen on the sandbox: card, Apply, Pay on at the discounted total; Remove, Pay on at the full total.
+- **A reload on Pick up** takes the name from the start answer's `contact` when admin sends one (it does not yet). **Google's `purchase`** keeps its item names for a cart's order paid by card on the page (the kind rides in the paid-here note). **The paid code** is read before the confirm and cannot throw. **The kept Deliver / Pick up word** is used only with a stored checkout id and removed when the first start is not ok. **`aria-describedby`** names the hint only while it shows.
+
 ## 2026-12-21 — The final fix wave (after the whole-branch review)
 
 On `storefront` (not shipped). Fourteen items from five final reviews; details in the architecture skill, "The final fix wave".
