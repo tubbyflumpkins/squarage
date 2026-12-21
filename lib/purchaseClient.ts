@@ -5,14 +5,17 @@
 // localStorage keyed by the order's number, set only when that channel's send was handed over:
 //   Google Analytics: built here from the status answer the page already holds and sent at once
 //     (waiting briefly for gtag); mark set after gtag was called. The lines' names go only for an
-//     order the done page's mark says was a cart's; a link's lines are typed text, so its order,
-//     and one with no mark, sends the one name "Custom order".
+//     order known to be a cart's: by the done page's mark, or, when a card payment made on the
+//     checkout page took that mark away, by the kind that page's note says for this token
+//     (`purchaseKind`). A link's lines are typed text, so its order, and one with neither, sends
+//     the one name "Custom order".
 //   Meta: the server route is asked to send the Conversions API event from admin's own answer;
 //     mark set only when the route says Meta answered ok (`sent: true`); one attempt per page load.
 // A failed Meta call leaves only Meta's mark unset, so a later visit retries Meta and never
 // repeats Google Analytics. Marketing rejected: no Meta call. Analytics rejected: no GA event.
 import { CONSENT_STORAGE_KEY } from '@/lib/cookieCategories'
 import { buildPurchase, consentFromBlob, metaMarkable, purchaseMarkKey, purchasePageParams, purchasePlan, type PurchaseChannel } from '@/lib/purchaseEvent'
+import { PAID_HERE_KEY, purchaseKind } from '@/lib/checkoutPage'
 import type { Order } from '@/lib/checkout'
 
 const GTAG_TRIES = 6
@@ -55,7 +58,10 @@ async function sendMeta(token: string): Promise<boolean> {
 
 export async function reportPurchase(token: string, order: Order, kind: 'cart' | 'link' | null): Promise<void> {
   if (typeof window === 'undefined') return
-  const built = buildPurchase(order, kind)
+  // (the note of the checkout page, this tab's: read here, where the purchase is built, and never sent anywhere)
+  let note: string | null = null
+  try { note = window.sessionStorage.getItem(PAID_HERE_KEY) } catch { /* storage blocked: no note */ }
+  const built = buildPurchase(order, purchaseKind(kind, note, token))
   if (!built) return
   const number = built.ga.transaction_id
   if (inFlight.has(number)) return

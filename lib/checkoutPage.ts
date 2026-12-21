@@ -1043,20 +1043,34 @@ export function cartAfterPaid(stored: readonly CartRef[], paid: readonly { varia
 
 /**
  * sessionStorage: this tab saw the payment made (Stripe's confirm answered success, or admin said paid when
- * asked). A stamp of the status token (never the token) and the number of lines paid. The done page reads
- * it for its own token: its placeholder keeps the order's number of lines (the cart is emptied before it),
- * and an "open" answer is not believed (`doneView`).
+ * asked). A stamp of the status token (never the token), the number of lines paid, and whose checkout it
+ * was, as the one word `cart` or `link` (left out when the exit does not know). The done page reads it for
+ * its own token: its placeholder keeps the order's number of lines (the cart is emptied before it), an
+ * "open" answer is not believed (`doneView`), and the purchase is built with the note's kind when the
+ * page's mark is gone (`purchaseKind`).
  */
 export const PAID_HERE_KEY = 'squarage_paid_here'
-export const paidHereNote = (statusToken: string, lines: number): string => JSON.stringify([shortStamp(statusToken), lines])
-export function readPaidHere(raw: string | null | undefined, statusToken: string): { lines: number } | null {
+export const paidHereNote = (statusToken: string, lines: number, kind: CheckoutKind | null = null): string =>
+  JSON.stringify(kind === 'cart' || kind === 'link' ? [shortStamp(statusToken), lines, kind] : [shortStamp(statusToken), lines])
+export function readPaidHere(raw: string | null | undefined, statusToken: string): { lines: number; kind: CheckoutKind | null } | null {
   try {
     const parsed = JSON.parse(raw ?? 'null')
     if (!Array.isArray(parsed) || parsed[0] !== shortStamp(statusToken)) return null
-    return { lines: Number.isInteger(parsed[1]) && parsed[1] > 0 && parsed[1] <= 50 ? parsed[1] : 0 }
+    return { lines: Number.isInteger(parsed[1]) && parsed[1] > 0 && parsed[1] <= 50 ? parsed[1] : 0, kind: parsed[2] === 'cart' || parsed[2] === 'link' ? parsed[2] : null }
   } catch {
     return null
   }
+}
+
+/**
+ * Whose checkout a purchase is built for: the done page's mark, else the kind the checkout page's note
+ * carries for this token. A card payment made on the page takes the cart's mark away before it leaves
+ * (`paidLeavesCart`), so without the note such an order read as "no mark" and Google's purchase lost its
+ * lines' names. The note must SAY the kind: "paid here" with no kind is never read as a cart's (a link's
+ * lines are typed text and go out on no path).
+ */
+export function purchaseKind(mark: CheckoutKind | null, note: string | null | undefined, statusToken: string): CheckoutKind | null {
+  return mark ?? readPaidHere(note, statusToken)?.kind ?? null
 }
 
 /** A refused press's red line stands only while a press would still say the same thing (the gray line beside Pay says the rest). */
@@ -1067,11 +1081,12 @@ export function pressMessageStands(message: string | null, now: { ok: true } | {
 /**
  * The one way from the checkout page to the done page once admin or Stripe has said the payment was made
  * (the confirm's success, admin's answer after an unclear confirm, a start answer of `closed`, the
- * recovery's status): the note first, then the address. With storage blocked the page still goes.
+ * recovery's status): the note first (with whose checkout it was), then the address. With storage blocked
+ * the page still goes.
  */
-export function leaveForDone(i: { statusToken: string; lines: number; store: (key: string, value: string) => void; go: (address: string) => void }): void {
+export function leaveForDone(i: { statusToken: string; lines: number; kind?: CheckoutKind | null; store: (key: string, value: string) => void; go: (address: string) => void }): void {
   try {
-    i.store(PAID_HERE_KEY, paidHereNote(i.statusToken, i.lines))
+    i.store(PAID_HERE_KEY, paidHereNote(i.statusToken, i.lines, i.kind ?? null))
   } catch {
     // storage blocked: the done page asks as it did before the note
   }

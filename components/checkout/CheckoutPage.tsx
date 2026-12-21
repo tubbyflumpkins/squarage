@@ -171,9 +171,9 @@ const SHIPPING_RETRY_DELAYS = [3000, 8000]
 
 type Actions = StripeCheckoutLoadActionsSuccess
 
-/** Every way from this page to the done page after a payment: the paid-here note, then the address (`leaveForDone`). */
-function goDone(statusToken: string, lines: number) {
-  leaveForDone({ statusToken, lines, store: (key, value) => window.sessionStorage.setItem(key, value), go: (address) => window.location.replace(address) })
+/** Every way from this page to the done page after a payment: the paid-here note (with whose checkout it was), then the address (`leaveForDone`). */
+function goDone(statusToken: string, lines: number, kind: 'cart' | 'link') {
+  leaveForDone({ statusToken, lines, kind, store: (key, value) => window.sessionStorage.setItem(key, value), go: (address) => window.location.replace(address) })
 }
 
 /** Marks a status token as a cart's or a link's checkout (by a short stamp), so the done page knows what to clear. */
@@ -422,7 +422,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     if (result.kind === 'closed' && result.statusToken) {
       rememberKind(result.statusToken, asLink ? 'link' : 'cart')
       // Admin says this checkout is paid: the note goes with it (the done page must not believe a kept "open")
-      goDone(result.statusToken, psRef.current.start?.lines.length ?? 0)
+      goDone(result.statusToken, psRef.current.start?.lines.length ?? 0, asLink ? 'link' : 'cart')
       return false
     }
     if (result.kind !== 'ok') return false
@@ -622,7 +622,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     if (token) {
       const status = await getStatus(token)
       if (status.kind === 'order' || status.kind === 'confirming') {
-        goDone(token, psRef.current.start?.lines.length ?? 0)
+        goDone(token, psRef.current.start?.lines.length ?? 0, linkRef.current ? 'link' : 'cart')
         return
       }
     }
@@ -1117,7 +1117,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       // storage blocked: the box of a later checkout starts with a code that no longer works, as before
     }
     paidLeavesCart(paid, token)
-    goDone(token, paid.length)
+    goDone(token, paid.length, linkRef.current ? 'link' : 'cart')
   }
 
   const pay = async () => {
