@@ -1241,10 +1241,6 @@ export function afterDiscountCall(answer: DiscountAnswer): 'done' | 'refused' | 
 }
 
 /**
- * The line under the box after a call. Never Stripe's own message and never the code: the page's own words.
- * Nothing after a success (the box then shows the code with "Code applied.", or the empty field again).
- */
-/**
  * The call THREW instead of answering. Stripe.js throws an `IntegrationError` when the session was made
  * without promotion codes (one from before admin allowed them): no code can be used on it, which a customer
  * reads as a refusal, "That code doesn't work." Told by the error's name, never its words. Any other throw
@@ -1255,6 +1251,10 @@ export function thrownDiscountAnswer(error: unknown): { type: 'error'; error: { 
   return name === 'IntegrationError' ? { type: 'error', error: { message: null, code: null } } : null
 }
 
+/**
+ * The line under the box after a call. Never Stripe's own message and never the code: the page's own words.
+ * Nothing after a success (the box then shows the code with "Code applied.", or the empty field again).
+ */
 export function discountLine(call: 'apply' | 'remove', outcome: ReturnType<typeof afterDiscountCall>): string | null {
   if (outcome === 'done' || outcome === 'inactive') return null
   if (call === 'remove') return DISCOUNT_NOT_REMOVED

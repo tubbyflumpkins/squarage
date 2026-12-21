@@ -750,6 +750,7 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
     check('throw: the page\'s own re-apply that throws ends like any that failed (forgotten, the field holds the code, the line said)', /\} else if \(again\) \{[\s\S]{0,200}rememberedCode\.current = null\s*if \(code !== null\) setCodeInput\(code\)\s*\}\s*setCodeNote\(discountLine\(code !== null \? 'apply' : 'remove', outcome\)\)/.test(src))
   }
 
+  check('comments: each function of the code\'s answers has its own comment, right above it', /is no answer at all \(null\): "We could not check that code\. Try again\."\n \*\/\nexport function thrownDiscountAnswer\(/.test(lib) && /or the empty field again\)\.\n \*\/\nexport function discountLine\(/.test(lib) && !/\*\/\n\/\*\*/.test(lib))
   // the box: a cart's only, in the page's one queue, locked while a payment is made
   check('box: drawn for a cart\'s checkout, never for a link\'s', discountBoxShown({ link: false }) && !discountBoxShown({ link: true }) && /const codeBox = discountBoxShown\(\{ link: linkView !== null \|\| ps\.link \}\) \? \(/.test(src) && (src.match(/<DiscountBox /g) ?? []).length === 1)
   check('box: above the totals in both layouts, and nowhere else', /<div className="mt-6 hidden lg:block">\{codeBox\}<TotalsBlock rows=\{rows\} \/><\/div>/.test(src) && /<div className="mt-9 lg:hidden">\{codeBox\}<TotalsBlock rows=\{rows\} \/><\/div>/.test(src) && (src.match(/\{codeBox\}/g) ?? []).length === 2)
