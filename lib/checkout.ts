@@ -25,6 +25,10 @@ export const US_STATES: ReadonlyArray<readonly [code: string, name: string]> = [
 ]
 
 export const MAX_CART_LINES = 50
+/** An order's lines: an office order (made in admin, not from a cart) may hold up to this many; its receipt is read by the same parser. */
+export const MAX_ORDER_LINES = 300
+/** An order's state as admin stores it: an office order's may be typed in full ("North Carolina"). */
+export const MAX_ORDER_STATE = 20
 /** A request body this site's routes read: a few kilobytes is far more than a cart or an address. */
 export const MAX_BODY_BYTES = 8 * 1024
 
@@ -278,14 +282,14 @@ const orderSchema = z.object({
   state: z.enum(orderLineStates),
   number: z.union([z.number().int(), z.string().max(40)]),
   // Admin's order lines carry no variant id (by design: no ids but the order's number), so the key may be absent
-  lines: z.array(lineSchema.extend({ variantId: z.string().max(255).nullish().transform((v) => v ?? null) })).max(MAX_CART_LINES).default([]),
+  lines: z.array(lineSchema.extend({ variantId: z.string().max(255).nullish().transform((v) => v ?? null) })).max(MAX_ORDER_LINES).default([]),
   subtotalCents: cents,
   discountCents: cents.default(0),
   shippingCents: cents,
   taxCents: cents,
   totalCents: cents,
   delivery: z.enum(['shipping', 'local_delivery', 'pickup']),
-  shipTo: z.object({ city: z.string().max(200), state: z.string().max(10) }).nullish().transform((v) => v ?? null),
+  shipTo: z.object({ city: z.string().max(200), state: z.string().max(MAX_ORDER_STATE) }).nullish().transform((v) => v ?? null),
   shipments: z.array(shipmentSchema).max(20).default([]),
   placedDay: z.unknown().transform(dayOrNull),
   payment: paymentSchema.nullish().transform((v) => v ?? null),

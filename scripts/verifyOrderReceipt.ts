@@ -163,6 +163,29 @@ check('done: an order that is not paid has no such line, and its state in words 
   check('done: the page draws its one title through doneTitle, from the order it holds (source)', (done.match(/<h1 /g) ?? []).length === 1 && /<h1 className="mb-8 font-neue-haas text-3xl font-bold text-squarage-black md:text-4xl">\{doneTitle\(seen\?\.order\)\}<\/h1>/.test(done))
 }
 
+// --- an office order is larger than a cart's: up to 300 lines, and a state typed in full ---
+// Admin's office form saves up to 300 lines and a state of up to 20 characters ("North Carolina"). The receipt is sent
+// for such an order too; a parser that keeps the cart's limits (50 lines, 10 characters) reads it as "could not load".
+{
+  const fixtures = (Object.values(admin) as unknown[]).filter((v): v is Record<string, unknown> => typeof v === 'object' && v !== null && 'lines' in v && 'state' in v)
+  const base = fixtures.find((f) => Array.isArray(f.lines) && (f.lines as unknown[]).length > 0 && (f.shipTo as { state?: string } | null)?.state) ?? null
+  const read1 = (body: unknown) => parseStatusAnswer(200, body, true)
+  check('limits: a fixture with lines and a ship-to exists and parses', base !== null && read1(base).kind === 'order')
+  if (base) {
+    const line = (base.lines as unknown[])[0]
+    const withLines = (n: number) => ({ ...base, lines: Array.from({ length: n }, () => line) })
+    const withState = (state: string) => ({ ...base, shipTo: { ...(base.shipTo as object), state } })
+    const kindOf = (body: unknown) => read1(body).kind
+    check('limits: an order of 51, 100 and 300 lines is read (it was "could not load" above 50)', [51, 100, 300].every((n) => { const r = read1(withLines(n)); return r.kind === 'order' && r.order.lines.length === n }), [51, 100, 300].map((n) => kindOf(withLines(n))).join())
+    check('limits: 301 lines is still refused', kindOf(withLines(301)) === 'retry')
+    check('limits: a state typed in full is read ("Massachusetts", "North Carolina", 20 characters)', ['Massachusetts', 'North Carolina', 'x'.repeat(20)].every((state) => { const r = read1(withState(state)); return r.kind === 'order' && r.order.shipTo?.state === state }), ['Massachusetts', 'North Carolina', 'x'.repeat(20)].map((state) => kindOf(withState(state))).join())
+    check('limits: 21 characters is still refused', kindOf(withState('x'.repeat(21))) === 'retry')
+    check('limits: the same answer through the done page\'s read (no header) obeys the same limits', parseStatusAnswer(200, withLines(300)).kind === parseStatusAnswer(200, base).kind && parseStatusAnswer(200, withState('North Carolina')).kind === parseStatusAnswer(200, base).kind)
+  }
+  const src = read('lib/checkout.ts')
+  check('limits: only the order\'s parser changed: a cart\'s start answer, its changes and the start request keep 50 lines', (src.match(/\.max\(MAX_CART_LINES\)/g) ?? []).length === 3 && /export const MAX_CART_LINES = 50/.test(src) && /\.max\(MAX_ORDER_LINES\)\.default\(\[\]\)/.test(src) && /export const MAX_ORDER_LINES = 300/.test(src))
+}
+
 // --- the page around the receipt ---
 {
   const page = read('app/order/[token]/page.tsx')
