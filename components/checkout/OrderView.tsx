@@ -1,6 +1,6 @@
 import type { Order, Shipment } from '@/lib/checkout'
-import { lineMoney, orderStateWords } from '@/lib/checkoutPage'
-import { receiptOf, startLine, whereWords, type Receipt, type TrackerStep } from '@/lib/orderReceipt'
+import { lineMoney } from '@/lib/checkoutPage'
+import { receiptOf, underHeading, whereWords, type Receipt, type TrackerStep } from '@/lib/orderReceipt'
 import { OrderLines } from './parts'
 
 /**
@@ -22,8 +22,8 @@ export default function OrderView({ order, orderHref, heading, photoOrigins = []
   return (
     <div>
       <h2 className="font-neue-haas text-2xl font-bold text-squarage-black md:text-3xl">{heading}</h2>
-      {/* Where the order starts, when the answer carries its steps; else its state in plain words */}
-      <p className="mt-2 font-neue-haas text-lg text-squarage-black/80">{startLine(order) ?? orderStateWords(order.state)}</p>
+      {/* That it was cancelled or refunded; else where it starts, when the answer carries its steps; else its state in plain words */}
+      <p className="mt-2 font-neue-haas text-lg text-squarage-black/80">{underHeading(order)}</p>
 
       {/* The same lines as the checkout's "Your order" panel, pictures included */}
       <OrderLines lines={order.lines} photoOrigins={photoOrigins} className="mt-8" />

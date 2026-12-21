@@ -10,7 +10,7 @@ import { parseStatusAnswer, type Order } from '../lib/checkout'
 import { doneView, orderStateWords } from '../lib/checkoutPage'
 import {
   NOT_PAID, NOT_PAID_YET, ORDER_CANCELLED, ORDER_REFUNDED, REFUNDED_IN_FULL, TRACKER_SAID, UNPAID_QUESTIONS,
-  orderNumberText, paymentLines, receiptDay, receiptOf, startLine, trackerOf, whereWords,
+  doneHeading, orderNumberText, paymentLines, receiptDay, receiptOf, startLine, trackerOf, underHeading, whereWords,
 } from '../lib/orderReceipt'
 import { buildPurchase, purchaseMarkKey } from '../lib/purchaseEvent'
 import * as admin from './fixtures/adminAnswers'
@@ -48,7 +48,7 @@ check('number: analytics keep the plain number (the purchase ids and their store
   const built = buildPurchase(order({ ...admin.ADMIN_RECEIPT_CASH, number: 102 }))
   return !!built && built.ga.transaction_id === '102' && built.capi.eventId === 'purchase-102' && !purchaseMarkKey('102', 'meta').includes('0102') && !/orderNumberText/.test(read('lib/purchaseEvent.ts') + read('lib/purchaseClient.ts') + read('app/api/checkout/purchase/route.ts') + read('lib/analyticsAddress.ts'))
 })())
-check('number: both pages print it through the one helper, and nothing prints "#" + the number by hand', /heading=\{`Order \$\{orderNumberText\(result\.order\.number\)\}`\}/.test(read('app/order/[token]/page.tsx')) && /heading=\{`Thank you\. Your order \$\{orderNumberText\(order\.number\)\} is confirmed\.`\}/.test(read('components/checkout/DonePage.tsx')) && ['app/order/[token]/page.tsx', 'components/checkout/DonePage.tsx', 'components/checkout/OrderView.tsx', 'components/checkout/CheckoutPage.tsx', 'components/checkout/parts.tsx'].every((f) => !/#\$\{[^}]*number/.test(read(f))))
+check('number: both pages print it through the one helper, and nothing prints "#" + the number by hand', /heading=\{`Order \$\{orderNumberText\(result\.order\.number\)\}`\}/.test(read('app/order/[token]/page.tsx')) && /heading=\{doneHeading\(order\)\}/.test(read('components/checkout/DonePage.tsx')) && doneHeading({ state: 'paid', number: 102 }) === 'Thank you. Your order #0102 is confirmed.' && ['app/order/[token]/page.tsx', 'components/checkout/DonePage.tsx', 'components/checkout/OrderView.tsx', 'components/checkout/CheckoutPage.tsx', 'components/checkout/parts.tsx'].every((f) => !/#\$\{[^}]*number/.test(read(f))))
 
 // --- days ---
 check('day: "Dec 5, 2026", always with the year, no leading zero', receiptDay('2026-12-05') === 'Dec 5, 2026' && receiptDay('2027-01-31') === 'Jan 31, 2027' && receiptDay('2026-02-09') === 'Feb 9, 2026')
@@ -119,7 +119,7 @@ check('where it goes is said one way on every page: no pickup place and no "Ship
 {
   // The old drawing, element for element, is the page's at 6872618 (the base of this work) but for the number's form and the one line's source
   const view = read('components/checkout/OrderView.tsx')
-  check('the short drawing (the done page, and an old answer on the order page) is whole, in its order: heading, one line, lines, amounts, where it goes in the receipt\'s words, tracking, the link', /<h2 className="font-neue-haas text-2xl font-bold text-squarage-black md:text-3xl">\{heading\}<\/h2>\s*\{\/\*[^*]*\*\/\}\s*<p className="mt-2 font-neue-haas text-lg text-squarage-black\/80">\{startLine\(order\) \?\? orderStateWords\(order\.state\)\}<\/p>[\s\S]*<OrderLines lines=\{order\.lines\} photoOrigins=\{photoOrigins\} className="mt-8" \/>\s*<Amounts order=\{order\} totalLabel="Total" \/>\s*\{\/\*[^*]*\*\/\}\s*<p className="mt-6 font-neue-haas text-base text-squarage-black\/80">\{whereWords\(order\.delivery, order\.shipTo\)\}<\/p>\s*<Shipments shipments=\{order\.shipments\} className="mt-4" \/>[\s\S]*View this order any time/.test(view))
+  check('the short drawing (the done page, and an old answer on the order page) is whole, in its order: heading, one line, lines, amounts, where it goes in the receipt\'s words, tracking, the link', /<h2 className="font-neue-haas text-2xl font-bold text-squarage-black md:text-3xl">\{heading\}<\/h2>\s*\{\/\*[^*]*\*\/\}\s*<p className="mt-2 font-neue-haas text-lg text-squarage-black\/80">\{underHeading\(order\)\}<\/p>[\s\S]*<OrderLines lines=\{order\.lines\} photoOrigins=\{photoOrigins\} className="mt-8" \/>\s*<Amounts order=\{order\} totalLabel="Total" \/>\s*\{\/\*[^*]*\*\/\}\s*<p className="mt-6 font-neue-haas text-base text-squarage-black\/80">\{whereWords\(order\.delivery, order\.shipTo\)\}<\/p>\s*<Shipments shipments=\{order\.shipments\} className="mt-4" \/>[\s\S]*View this order any time/.test(view))
   check('the receipt is drawn only when asked for AND the answer has its keys', /const drawn = receipt \? receiptOf\(order\) : null\n  if \(drawn\) return <ReceiptView/.test(view) && /receipt \/>/.test(read('app/order/[token]/page.tsx')) && !/\breceipt\b/.test(read('components/checkout/DonePage.tsx').replace(/\/\/.*$/gm, '')))
 }
 
@@ -127,6 +127,9 @@ check('where it goes is said one way on every page: no pickup place and no "Ship
 check('done: one calm line from admin\'s row: where it is and what comes next', startLine(order(admin.ADMIN_RECEIPT_CASH)) === 'Order placed. Next: In production.' && startLine(order(admin.ADMIN_RECEIPT_ONLINE)) === 'Shipped. Next: Delivered.' && startLine(order(admin.ADMIN_RECEIPT_PICKUP_READY)) === 'Ready for pickup. Next: Picked up.')
 check('done: the last step has no next', startLine(order(MOCK_ORDERS.delivered)) === 'Delivered.' && startLine(order(MOCK_ORDERS['picked-up'])) === 'Picked up.')
 check('done: no row, a cancelled or a refunded order: no line (the state in words, as before)', startLine(order(admin.ADMIN_RECEIPT_CANCELLED)) === null && startLine(order(admin.ADMIN_RECEIPT_REFUNDED)) === null && startLine(order({ ...admin.ADMIN_RECEIPT_ONLINE, steps: undefined })) === null)
+check('done: the line under the heading: cancelled and refunded in the receipt\'s own sentences, else where it starts, else the state in words', underHeading(order(admin.ADMIN_RECEIPT_CANCELLED)) === ORDER_CANCELLED && underHeading(order(admin.ADMIN_RECEIPT_CANCELLED_UNPAID)) === ORDER_CANCELLED && underHeading(order(admin.ADMIN_RECEIPT_REFUNDED)) === ORDER_REFUNDED && underHeading(order(admin.ADMIN_RECEIPT_CASH)) === 'Order placed. Next: In production.' && underHeading(order(admin.ADMIN_ORDER_PAID)) === 'Paid. We are building it.' && underHeading(order(admin.ADMIN_ORDER_SHIPPED)) === 'Shipped' && underHeading(order({ ...admin.ADMIN_ORDER_PAID, state: 'cancelled' })) === ORDER_CANCELLED && underHeading(order({ ...admin.ADMIN_ORDER_PAID, state: 'refunded' })) === ORDER_REFUNDED)
+check('done: the heading says "is confirmed." only of an order that stands', (['paid', 'shipped', 'delivered'] as const).every((state) => doneHeading({ state, number: 102 }) === 'Thank you. Your order #0102 is confirmed.') && (['cancelled', 'refunded', 'unpaid'] as const).every((state) => doneHeading({ state, number: 102 }) === 'Order #0102') && doneHeading({ state: 'cancelled', number: 12345 }) === 'Order #12345')
+check('done: a cancelled or refunded order is still no purchase and empties only by the mark, as before (the rules did not move)', buildPurchase(order(admin.ADMIN_RECEIPT_CANCELLED)) === null && buildPurchase(order(admin.ADMIN_RECEIPT_REFUNDED)) === null && buildPurchase(order(admin.ADMIN_RECEIPT_CANCELLED_UNPAID)) === null)
 check('done: an order that is not paid has no such line, and its state in words is never "Paid" or "Confirmed"', startLine(order(admin.ADMIN_RECEIPT_UNPAID)) === null && orderStateWords('unpaid') === 'Not paid yet.')
 {
   // The done page cannot hold an order that is not paid: its status call does not ask for one, and both parsers on its path refuse one
@@ -135,10 +138,10 @@ check('done: an order that is not paid has no such line, and its state in words 
   check('done: and no purchase is built for one', buildPurchase({ ...order(admin.ADMIN_RECEIPT_UNPAID) }) === null)
   const done = read('components/checkout/DonePage.tsx')
   check('done: the purchase is reported only for a paid, shipped or delivered order (unchanged)', /\['paid', 'shipped', 'delivered'\]\.includes\(answer\.order\.state\)/.test(done))
-  check('done: its asking, emptying, notes and purchase call are the lines of before (only the heading and one import changed)', (() => {
+  check('done: its asking, emptying, notes and purchase call are the lines of before (only the line of the heading and one import changed)', (() => {
     let base = ''
     try { base = execFileSync('git', ['show', '6872618:components/checkout/DonePage.tsx'], { cwd: join(__dirname, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return true /* no history here */ }
-    const strip = (src: string) => src.split('\n').filter((l) => !/orderNumberText|Your order #\$\{order\.number\}/.test(l)).join('\n')
+    const strip = (src: string) => src.split('\n').filter((l) => !/doneHeading|Your order #\$\{order\.number\}/.test(l)).join('\n')
     return base.length > 1000 && strip(base) === strip(done)
   })())
 }

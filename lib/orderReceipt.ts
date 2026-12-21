@@ -111,6 +111,26 @@ export function startLine(order: Order): string | null {
   return next ? `${tracker[at].label}. Next: ${next.label}.` : `${tracker[at].label}.`
 }
 
+/**
+ * The one line under the heading of the short drawing (the done page; the order page for an answer from
+ * before the redesign): that the order was cancelled or refunded, in the receipt's own sentences; else
+ * where it starts (`startLine`); else its state in words.
+ */
+export function underHeading(order: Order): string {
+  if (order.state === 'cancelled') return ORDER_CANCELLED
+  if (order.state === 'refunded') return ORDER_REFUNDED
+  return startLine(order) ?? orderStateWords(order.state)
+}
+
+/**
+ * The done page's heading. "is confirmed." is said only of an order that stands (paid, shipped,
+ * delivered); a cancelled or refunded order, or any other word, gets its number alone.
+ */
+export function doneHeading(order: Pick<Order, 'state' | 'number'>): string {
+  const number = orderNumberText(order.number)
+  return order.state === 'paid' || order.state === 'shipped' || order.state === 'delivered' ? `Thank you. Your order ${number} is confirmed.` : `Order ${number}`
+}
+
 export type Receipt = {
   /** "Placed Dec 5, 2026", or null when the day was not sent. */
   placed: string | null

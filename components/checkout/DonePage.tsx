@@ -17,7 +17,7 @@ import { useCart } from '@/context/CartContext'
 import { STATUS_TOKEN, type Order } from '@/lib/checkout'
 import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, PAID_HERE_KEY, readPaidHere, checkoutKindOf, donePlan, doneEmptiesNow, doneView, forgetCheckoutKind, nextPollDelayMs, type CheckoutKind, type DoneView } from '@/lib/checkoutPage'
 import { getStatus } from '@/lib/checkoutClient'
-import { orderNumberText } from '@/lib/orderReceipt'
+import { doneHeading } from '@/lib/orderReceipt'
 import { reportPurchase } from '@/lib/purchaseClient'
 import OrderView from './OrderView'
 import { OrderSkeleton } from './skeleton'
@@ -129,7 +129,7 @@ function Body({ token, view, order, fromLink, photoOrigins, ghostLines }: { toke
     )
   }
   if (view.kind === 'paid' && order) {
-    return <OrderView order={order} orderHref={`/order/${token}`} heading={`Thank you. Your order ${orderNumberText(order.number)} is confirmed.`} photoOrigins={photoOrigins} />
+    return <OrderView order={order} orderHref={`/order/${token}`} heading={doneHeading(order)} photoOrigins={photoOrigins} />
   }
   if (fromLink && (view.kind === 'open' || view.kind === 'expired')) {
     return (
