@@ -109,6 +109,7 @@ import {
   cartAfterPaid,
   leaveForDone,
   DELIVERY_CHOICE_KEY,
+  startForgets,
   startingDelivery,
   deliveryToKeep,
   sessionComparable,
@@ -411,7 +412,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     const before = psRef.current.clientSecret
     const asLink = linkRef.current !== null
     dispatch({ type: 'start', result, link: asLink, titleOf: (id) => (id ? titlesBefore.current.get(id) ?? null : null) })
-    if (result.kind === 'empty' || result.kind === 'not_found') forgetCheckout()
+    // Nothing to buy, no such link, or "closed" with no token to follow: the stored checkout is forgotten
+    if (startForgets(result)) forgetCheckout()
     if (result.kind === 'closed' && result.statusToken) {
       rememberKind(result.statusToken, asLink ? 'link' : 'cart')
       // Admin says this checkout is paid: the note goes with it (the done page must not believe a kept "open")

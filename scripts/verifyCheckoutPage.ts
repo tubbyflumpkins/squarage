@@ -176,6 +176,18 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
       check('switch (M1): a failed start keeps the page, its delivery and its offers (so the kept priced address still describes them)', priced.phase === 'ready' && priced.delivery === 'ship' && priced.shipping === 'offers' && priced.offers.length === 1 && priced.selectedId === 'shr_1')
     }
 
+    // site:M6: admin answers "closed" with the order's token whenever the caller named the checkout. Should one ever come
+    // without it, the page says "already paid" and must not keep the stored record: every reload would repeat the
+    // dead end and no new order could be started in that browser.
+    {
+      const forgets = (pagePure as unknown as { startForgets?: (r: { kind: string; statusToken?: string | null }) => boolean }).startForgets
+      check('closed (M6): a start answer forgets the stored checkout when it is empty, not found, or closed WITHOUT a token', typeof forgets === 'function' && forgets({ kind: 'empty' }) && forgets({ kind: 'not_found' }) && forgets({ kind: 'closed', statusToken: null }) && forgets({ kind: 'closed' }) && forgets({ kind: 'closed', statusToken: '' }))
+      check('closed (M6): closed WITH a token is not forgotten here (the page leaves for the done page, which clears by its mark); ok, retry and invalid keep the record', typeof forgets === 'function' && !forgets({ kind: 'closed', statusToken: TOKEN }) && !forgets({ kind: 'ok' }) && !forgets({ kind: 'retry' }) && !forgets({ kind: 'invalid' }))
+      check('closed (M6): admin\'s own answers read that way', typeof forgets === 'function' && forgets(parseStartAnswer(409, { problem: 'closed' })) && !forgets(parseStartAnswer(409, { problem: 'closed', statusToken: TOKEN })) && forgets(parseStartAnswer(422, { problem: 'empty' })) && !forgets(parseStartAnswer(503, {})))
+      const whole = readFileSync(join(__dirname, '..', 'components/checkout/CheckoutPage.tsx'), 'utf8')
+      check('closed (M6): the page asks that one rule when a start answer is applied', /if \(startForgets\(result\)\) forgetCheckout\(\)/.test(whole) && !/if \(result\.kind === 'empty' \|\| result\.kind === 'not_found'\) forgetCheckout\(\)/.test(whole))
+    }
+
     // cleared when the order is paid and when the checkout is forgotten; a link's checkout has no such key
     const keys = (link: boolean) => pagePure.storageKeysFor(link) as unknown as { delivery?: string | null }
     const donePlan = pagePure.donePlan

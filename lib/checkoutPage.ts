@@ -171,6 +171,18 @@ export function doneEmptiesNow(answerKind: string | null | undefined): boolean {
 }
 
 /**
+ * Whether a start answer ends the stored checkout (its record, its InitiateCheckout mark, its delivery
+ * choice): nothing to buy, no such link, or "closed" with no status token. Admin sends the token whenever
+ * the caller named the checkout; should it ever not, the page can only say "already paid", and a kept
+ * record would repeat that on every reload, with no new order possible in that browser. "Closed" WITH a
+ * token is not forgotten here: the page leaves for the done page, which clears by its own mark.
+ */
+export function startForgets(result: { kind: string; statusToken?: string | null }): boolean {
+  if (result.kind === 'empty' || result.kind === 'not_found') return true
+  return result.kind === 'closed' && !result.statusToken
+}
+
+/**
  * sessionStorage: the Deliver / Pick up choice of a cart's checkout in this tab. The word only ('ship' or
  * 'pickup'), nothing else. Cleared when the order is paid and when the checkout is forgotten. A link has none.
  */
