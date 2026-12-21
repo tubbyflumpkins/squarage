@@ -796,6 +796,7 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   })())
   check('pay (M2): a code that could not be checked keeps Pay off with its own line, after "One moment." and before the card\'s reason', (() => { const base = { delivery: 'pickup' as const, ready: true, canConfirm: true, shippingChosen: false, contactOk: true, addressOk: true, shipping: 'idle' as const, offersStale: false, total: '$100.00', busy: false }; const off = payView({ ...base, ...({ codeUnchecked: true } as object) }); return payView(base).enabled && !off.enabled && off.reason === DISCOUNT_NOT_CHECKED && off.label === 'Pay $100.00' && payView({ ...base, busy: true, ...({ codeUnchecked: true } as object) }).reason === 'One moment.' && payView({ ...base, canConfirm: false, ...({ codeUnchecked: true } as object) }).reason === DISCOUNT_NOT_CHECKED && payView({ ...base, contactOk: false, ...({ codeUnchecked: true } as object) }).reason === 'Enter your name and email to continue.' })())
   check('pay (M2): a press is refused too, read fresh, with the same words', (() => { const base = { view: { enabled: true, reason: null }, settled: 'ok' as const, drawn: { totalMinor: 100, optionId: null }, live: { totalMinor: 100, optionId: null }, formKey: null }; const no = pressGate({ ...base, ...({ codeUnchecked: true } as object) }); return pressGate(base).ok && !no.ok && no.message === DISCOUNT_NOT_CHECKED })() && /const codeFresh = \(\) => settleCode\(rememberedCode\.current, \{ link: linkRef\.current !== null, ready: actionsRef\.current !== null, discount: sessionDiscount\(actionsRef\.current\?\.getSession\(\)\), secret: psRef\.current\.clientSecret, idle: false, codeBusy: true \}\)/.test(src) && /pressGate\(\{ order: freshOrder\(\), sessionMatches: freshMatch\(\), updateOut: updateOut\(\), codeUnchecked: codeFresh\(\)\.unchecked,/.test(src) && /codeUnchecked: codeNow\.unchecked,/.test(src))
+  check('pay (M2): a session that holds a discount is believed even when it names no code: the code is no longer unchecked, and is remembered with that session', (() => { const now = settleCode({ code: 'A1', secret: 's1', unchecked: true }, { link: false, ready: true, discount: { applied: true, cents: 100, amount: '$1.00', code: null }, secret: 's2', idle: true, codeBusy: false }); const later = settleCode(now.memory, { link: false, ready: true, discount: { applied: false, cents: 0, amount: null, code: null }, secret: 's2', idle: true, codeBusy: false }); return !now.unchecked && !now.owed && now.do === 'nothing' && same(now.memory, { code: 'A1', secret: 's2' }) && later.do === 'lost' && !later.unchecked })() && !settleCode({ code: 'A1', secret: 's1', unchecked: true }, { link: true, ready: true, discount: { applied: false, cents: 0, amount: null, code: null }, secret: 's2', idle: true, codeBusy: false }).unchecked)
   check('box (M2): while a code is unchecked the box keeps the field and Apply and adds Remove; both are the page\'s two calls', /unchecked=\{codeNow\.unchecked\}/.test(src) && /\{!applied && unchecked && \(\s*<button ref=\{forget\} type="button" onClick=\{press\(onRemove\)\} disabled=\{locked \|\| waiting \|\| working\}/.test(parts) && (parts.match(/>\{DISCOUNT_REMOVE\}<\/button>/g) ?? []).length === 2)
   check('box (M1): while the page\'s own re-apply is owed the field cannot be typed in (what it clears or keeps is then only its own)', /locked=\{paying \|\| !actionsReady \|\| codeNow\.owed\}/.test(src) && /readOnly=\{locked \|\| working\}/.test(parts))
   check('confirm error: it is not shown as a card decline (no card line, so the reason beside Pay does not ask for another card)', (() => { const pay = src.slice(src.indexOf('if (pressHadDiscount(captured)'), src.indexOf('if (confirmed.threw) { setPayError(CONFIRM_THREW); return }')); return pay.length > 200 && !/setCardError\(/.test(pay) && /declined: cardError !== null/.test(src) })())
@@ -983,6 +984,8 @@ void (async () => {
       const inTurn = <T,>(link: () => Promise<T>, onStall: () => T): Promise<T> => turns.run(link, onStall)
       const log: string[] = []
       let mode: Mode = 'ok'
+      // the card form's change event: it comes BEFORE the call that caused it has answered, and the page's effect runs on it
+      let changed: () => void = () => undefined
       const formFor = (sess: Sess): CodeActions<Sess> & { sess: Sess } => ({
         sess,
         applyPromotionCode: async (code) => {
@@ -994,6 +997,7 @@ void (async () => {
           if (mode === 'inactive') return { type: 'error', error: { message: 'This Checkout Session is no longer active.', code: null } }
           if (mode === 'refuse') return { type: 'error', error: { message: 'This promotion code is invalid.', code: 'invalidCode' } }
           sess.code = code.toUpperCase()
+          changed()
           return { type: 'success', session: sess }
         },
         removePromotionCode: async () => {
@@ -1002,16 +1006,17 @@ void (async () => {
           if (mode === 'network') throw new TypeError('Failed to fetch')
           if (mode === 'inactive') return { type: 'error', error: { message: 'This Checkout Session is no longer active.', code: null } }
           sess.code = null
+          changed()
           return { type: 'success', session: sess }
         },
       })
-      const page = { form: null as ReturnType<typeof formFor> | null, secret: null as string | null, memory: null as CodeMemory, field: '', note: null as string | null, payLine: null as string | null, codeBusy: false, paying: false, recovered: 0, held: [] as string[] }
+      const page = { form: null as ReturnType<typeof formFor> | null, secret: null as string | null, memory: null as CodeMemory, field: '', note: null as string | null, payLine: null as string | null, codeBusy: false, paying: false, recovered: 0, held: [] as string[], said: [] as string[] }
       const discountOf = (): SessionDiscount => { const code = page.form?.sess.code ?? null; return { applied: code !== null, cents: code !== null ? 2100 : 0, amount: code !== null ? '$21.00' : null, code } }
       const facts = (codeBusy: boolean) => ({ link: false, ready: page.form !== null, discount: discountOf(), secret: page.secret, idle: turns.out() === 0 && !page.paying, codeBusy })
       // every value the field is given by the page (never by the customer) is kept, to see what it ever held
       const setField = (value: string) => { page.field = value; page.held.push(value) }
       // as the page's takeCodeStep
-      const take = (step: CodeStep) => { page.memory = step.memory; if (step.field !== null) setField(step.field); page.note = step.note }
+      const take = (step: CodeStep) => { page.memory = step.memory; if (step.field !== null) setField(step.field); page.note = step.note; if (step.note !== null) page.said.push(step.note) }
       // as the page's changeCode: the one rule first, then the one call, then the step is taken
       const changeCode = async (code: string | null, again = false, o: { anyway?: boolean } = {}): Promise<boolean> => {
         // `anyway`: a call that got into the queue all the same (a press the page let through a moment before the other call began)
@@ -1039,6 +1044,7 @@ void (async () => {
           return
         }
       }
+      changed = () => { void settle() }
       const owed = () => settleCode(page.memory, facts(false)).owed
       const unchecked = () => (settleCode(page.memory, facts(false)) as { unchecked?: boolean }).unchecked === true
       // Pay as the page draws it, with everything else in order: only the code's two flags vary
@@ -1134,6 +1140,18 @@ void (async () => {
       u.setMode('refuse')
       await u.settle()
       check('order (I1): and when the new session refuses it, the page says so: the code is on the session, or the words are shown', r2.code === null && u.page.note === DISCOUNT_REFUSED && u.page.memory === null && !u.owed())
+    }
+
+    // the customer's own Remove: the session's change event comes before the call has answered
+    {
+      const s1 = { secret: 's1', code: null as string | null }
+      const t = stage()
+      t.open(s1)
+      await t.changeCode('A1')
+      await t.settle()
+      await t.changeCode(null)
+      await t.settle()
+      check('order: the customer\'s own Remove is never read as a lost code: the effect leaves a call of the box alone until it has ended, and nothing is said', same(t.log, ['apply A1 on s1', 'remove on s1']) && t.page.said.length === 0 && t.page.note === null && t.page.memory === null && t.page.field === '')
     }
 
     // the page's own re-apply and the customer's own Apply at the same moment: one call at a time, never two codes fighting
