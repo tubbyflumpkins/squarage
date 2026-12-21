@@ -1306,15 +1306,23 @@ export type CodeStep = {
 /**
  * After a call of the box. `again` is the page's own re-apply; `secret` is the session the call is counted
  * for. A code Stripe took is remembered with that session; a Remove it took forgets it. A re-apply that did
- * not go through is never tried again: the code is forgotten and the field comes back holding it.
+ * not go through is never tried again: the code is forgotten. One Stripe REFUSED is a dead code: the field
+ * is cleared and the code is not put back.
  */
 export function afterCodeCall(i: { code: string | null; again: boolean; outcome: ReturnType<typeof afterDiscountCall>; secret: string | null; memory: CodeMemory }): CodeStep {
   const note = discountLine(i.code !== null ? 'apply' : 'remove', i.outcome)
   const recover = i.outcome === 'inactive'
   if (i.outcome === 'done') return { memory: i.code !== null ? { code: i.code, secret: i.secret } : null, field: '', note, forgetArrival: i.code !== null, recover }
-  if (i.again) return { memory: null, field: i.code, note, forgetArrival: false, recover }
+  if (i.again) return { memory: null, field: i.outcome === 'refused' ? '' : i.code, note, forgetArrival: false, recover }
   return { memory: i.memory, field: null, note, forgetArrival: false, recover }
 }
+
+/**
+ * A code the session no longer holds though nobody here took it off (Stripe refused it at the Pay press, or
+ * dropped it): forgotten, said under the box in the ruled words, and the field is cleared. The dead code is
+ * never put back.
+ */
+export const codeLostStep = (): CodeStep => ({ memory: null, field: '', note: DISCOUNT_REFUSED, forgetArrival: false, recover: false })
 
 /** The answer of Stripe.js's two calls, as far as the page reads it. */
 export type CodeAnswer<S> = { type: 'success'; session: S } | { type: 'error'; error: { message?: string | null; code?: string | null } }
@@ -1368,8 +1376,9 @@ export function learnCode(memory: CodeMemory, i: { ready: boolean; discount: Ses
  *  - a NEW session with no discount: `apply` the remembered code again, once, when the form is ready and
  *    nothing is out. Until then Pay is `owed` to wait (the total is about to change). The page forgets the
  *    code if that call does not go through, so it is never tried twice on one session;
- *  - the SAME session lost it (taken off in another tab): `hand_back`: the field comes back holding the
- *    code and the page forgets it. Nothing is applied.
+ *  - the SAME session lost it without this page's Remove (Stripe took it off, or another tab did): `lost`:
+ *    the page forgets it and says so under the box (`codeLostStep`). Nothing is applied and the code is
+ *    not put back in the field.
  * A link's checkout never does either.
  */
 export function reapplyStep(i: {
@@ -1384,17 +1393,16 @@ export function reapplyStep(i: {
   ready: boolean
   /** Nothing that changes the session is out, no payment is being made, no edit of the order is waiting. */
   idle: boolean
-}): { do: 'nothing' | 'apply' | 'hand_back'; owed: boolean } {
+}): { do: 'nothing' | 'apply' | 'lost'; owed: boolean } {
   if (i.link || i.remembered === null || i.applied) return { do: 'nothing', owed: false }
-  if (!i.newSession) return { do: i.ready ? 'hand_back' : 'nothing', owed: false }
+  if (!i.newSession) return { do: i.ready ? 'lost' : 'nothing', owed: false }
   return { do: i.ready && i.idle ? 'apply' : 'nothing', owed: true }
 }
 
 /**
  * Where the code stands for the session the page now holds: what is remembered from now on, what the page
  * does about it, and whether Pay waits. It is asked on every render (for Pay) and carried out by ONE effect
- * (which writes `memory`, puts `code` back in an empty field for `hand_back`, or makes the re-apply for
- * `apply`). While a call of the box is out (`codeBusy`) nothing is started beside it.
+ * (which writes `memory`, takes `codeLostStep` for `lost`, or makes the re-apply for `apply`). While a call of the box is out (`codeBusy`) nothing is started beside it.
  */
 export function settleCode(memory: CodeMemory, i: {
   link: boolean
@@ -1407,11 +1415,11 @@ export function settleCode(memory: CodeMemory, i: {
   /** Nothing that changes the session is out, no payment is being made, no edit of the order is waiting. */
   idle: boolean
   codeBusy: boolean
-}): { memory: CodeMemory; do: 'nothing' | 'apply' | 'hand_back'; owed: boolean; code: string | null } {
+}): { memory: CodeMemory; do: 'nothing' | 'apply' | 'lost'; owed: boolean; code: string | null } {
   const learned = learnCode(memory, i)
   const step = reapplyStep({ link: i.link, remembered: learned?.code ?? null, newSession: learned !== null && learned.secret !== i.secret, applied: i.discount.applied, ready: i.ready, idle: i.idle })
   if (learned === null || i.codeBusy || step.do === 'nothing') return { memory: learned, do: 'nothing', owed: step.owed, code: null }
-  if (step.do === 'hand_back') return { memory: null, do: 'hand_back', owed: false, code: learned.code }
+  if (step.do === 'lost') return { memory: null, do: 'lost', owed: false, code: null }
   return { memory: learned, do: 'apply', owed: true, code: learned.code }
 }
 

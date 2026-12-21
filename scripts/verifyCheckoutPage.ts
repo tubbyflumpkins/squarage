@@ -16,7 +16,7 @@ import {
   mayUpdateOrder, repriceAfterEdit, sessionMatchesOrder, rereadAfterUpdate, rereadSession, sessionUpdate, createTurns, confirmOrAsk, confirmErrorAsks, choiceNoticeAfterPick, cartAfterPaid, paidHereNote, readPaidHere, leaveForDone, PAID_HERE_KEY, sessionComparable, fieldToFix, pressMessageStands, sessionEmailIs, emailStep, pickMoved, EMAIL_UPDATING, EMAIL_NOT_SAVED, EMAIL_RESEND_LIMIT, DELIVERY_CHECK, TURN_LIMIT_MS, type ServerUpdate, healStep, failureOver, retryOnReturn, syncStep, syncOutcome, SDK_UPDATE_LIMIT_MS, HEAL_WAIT_MS, HEAL_SLOW_MS, HEAL_SLOW_TRIES, chargeFacts as factsOf, orderSettled, cartSignature, steppedQuantity, summaryLines, rowsWhileOrderUpdates, afterSyncFailure, cartPutBack, choiceAfterEdit, DELIVERY_KEPT, cardLineAfterEdit, editMayLoseRates, afterConfirmThrew, CONFIRM_THREW, CARD_AGAIN, NO_RATES_FOR_QUANTITY, EDIT_QUIET_MS, EDIT_RETRY_MS, ORDER_UPDATING, ORDER_UPDATE_FAILED, DELIVERY_REPRICED, MAX_LINE_QUANTITY,
   type ShippingStatus, type AddressForm, type PayInput, type PageState, type ChargeFacts,
   DISCOUNT_LABEL, DISCOUNT_APPLY, DISCOUNT_REMOVE, DISCOUNT_APPLIED, DISCOUNT_REFUSED, DISCOUNT_NOT_CHECKED, DISCOUNT_NOT_REMOVED, DISCOUNT_ROW, MAX_CODE_LENGTH, POPUP_CODE_KEY, CODE_LOST_AT_PAY, codeLostAtConfirm, pressHadDiscount,
-  discountBoxShown, thrownDiscountAnswer, typedCode, prefillCode, mayChangeCode, afterCodeCall, runCodeCall, learnCode, settleCode, type CodeMemory, type CodeActions, type SessionDiscount, startingCode, sessionDiscount, discountAmountText, afterDiscountCall, discountLine, reapplyStep,
+  discountBoxShown, thrownDiscountAnswer, typedCode, prefillCode, mayChangeCode, afterCodeCall, runCodeCall, learnCode, settleCode, codeLostStep, type CodeStep, type CodeMemory, type CodeActions, type SessionDiscount, startingCode, sessionDiscount, discountAmountText, afterDiscountCall, discountLine, reapplyStep,
 } from '../lib/checkoutPage'
 import { ARRIVED_CODE_KEY } from '../lib/discountArrival'
 
@@ -757,7 +757,7 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('box: Apply and Remove are Stripe.js\'s own calls, each written once, inside the turn the page\'s one queue gives (so Pay is refused while one is out)', (() => { const run = lib.slice(lib.indexOf('export async function runCodeCall'), lib.indexOf('export function learnCode')); return (lib.match(/applyPromotionCode\(/g) ?? []).length === 1 && (lib.match(/removePromotionCode\(/g) ?? []).length === 1 && /const answer = await i\.inTurn<[^\n]*>\(async \(\) => \{\s*const now = i\.current\(\)\s*const actions = \(used = now\.actions\)\s*usedSecret = now\.secret\s*return actions \? \(i\.code !== null \? actions\.applyPromotionCode\(i\.code\) : actions\.removePromotionCode\(\)\) : null\s*\}, \(\) => null\)\.catch\(thrownDiscountAnswer\)/.test(run) && !/applyPromotionCode|removePromotionCode/.test(src) && (src.match(/runCodeCall\(/g) ?? []).length === 1 && /const done = await runCodeCall\(\{ code, again, inTurn, current: \(\) => \(\{ actions: actionsRef\.current, secret: psRef\.current\.clientSecret \}\), memory: \(\) => rememberedCode\.current \}\)/.test(src) })())
   check('box: while a call of the queue is out Pay says "One moment." and a press is refused', !payView({ delivery: 'ship', ready: true, canConfirm: true, shippingChosen: true, contactOk: true, addressOk: true, shipping: 'offers', offersStale: false, busy: true, total: '$774.18' }).enabled && payView({ delivery: 'ship', ready: true, canConfirm: true, shippingChosen: true, contactOk: true, addressOk: true, shipping: 'offers', offersStale: false, busy: true, total: '$774.18' }).reason === 'One moment.' && !pressGate({ view: { enabled: true, reason: null }, settled: 'ok', drawn: { totalMinor: 1, optionId: null }, live: { totalMinor: 1, optionId: null }, formKey: null, updateOut: true }).ok)
   check('box: an empty string never goes to Stripe.js (it would take the code OFF and answer success), nor one with a space around it', (() => { const ok = { link: false, paying: false, codeBusy: false, hasActions: true, out: false }; return ['', ' ', ' A1', 'A1 ', '\tA1', 'x'.repeat(65)].every((code) => !mayChangeCode({ ...ok, code })) && mayChangeCode({ ...ok, code: 'A1' }) && mayChangeCode({ ...ok, code: 'welcome10-abc123' }) && mayChangeCode({ ...ok, code: null }) })())
-  check('box: the handler refuses a link, a payment being made, a second call and a missing card form by itself, before anything else', (() => { const ok = { link: false, paying: false, codeBusy: false, hasActions: true, out: false, code: 'A1' as string | null }; return mayChangeCode(ok) && !mayChangeCode({ ...ok, out: true }) && !mayChangeCode({ ...ok, out: true, code: null }) && !mayChangeCode({ ...ok, link: true }) && !mayChangeCode({ ...ok, paying: true }) && !mayChangeCode({ ...ok, codeBusy: true }) && !mayChangeCode({ ...ok, hasActions: false }) && !mayChangeCode({ ...ok, code: null, link: true }) && /const changeCode = async \(code: string \| null, again = false\) => \{\n    if \(!mayChangeCode\(\{ link: !!linkRef\.current, paying: payingRef\.current, codeBusy: codeBusy\.current, hasActions: actionsRef\.current !== null, out: sessionOut\.current > 0, code \}\)\) return\n/.test(src) && /locked=\{paying \|\| !actionsReady\}/.test(src) })())
+  check('box: the handler refuses a link, a payment being made, a second call and a missing card form by itself, before anything else', (() => { const ok = { link: false, paying: false, codeBusy: false, hasActions: true, out: false, code: 'A1' as string | null }; return mayChangeCode(ok) && !mayChangeCode({ ...ok, out: true }) && !mayChangeCode({ ...ok, out: true, code: null }) && !mayChangeCode({ ...ok, link: true }) && !mayChangeCode({ ...ok, paying: true }) && !mayChangeCode({ ...ok, codeBusy: true }) && !mayChangeCode({ ...ok, hasActions: false }) && !mayChangeCode({ ...ok, code: null, link: true }) && /const changeCode = async \(code: string \| null, again = false\) => \{\n    if \(!mayChangeCode\(\{ link: !!linkRef\.current, paying: payingRef\.current, codeBusy: codeBusy\.current, hasActions: actionsRef\.current !== null, out: sessionOut\.current > 0, code \}\)\) return\n/.test(src) && /locked=\{paying \|\| !actionsReady \|\| codeNow\.owed\}/.test(src) })())
   check('box (I1): Apply and Remove are off while any call of the page\'s queue is out (a start call among them); the field can still be typed in', /waiting=\{busy\}/.test(src) && /disabled=\{locked \|\| waiting \|\| working \|\| value\.trim\(\) === ''\}/.test(parts) && /disabled=\{locked \|\| waiting \|\| working\}/.test(parts) && /if \(e\.key === 'Enter'\) \{ e\.preventDefault\(\); if \(!waiting\) press\(onApply\)\(\) \}/.test(parts) && /readOnly=\{locked \|\| working\}/.test(parts))
   check('box: the code goes to Stripe.js and nowhere else: no storage, no log, no event, no start call and no address holds it', (() => {
     const lines = src.split('\n')
@@ -773,11 +773,12 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   const step = (o: Partial<Parameters<typeof reapplyStep>[0]>) => reapplyStep({ link: false, remembered: 'WELCOME10-ABC123', newSession: true, applied: false, ready: true, idle: true, ...o })
   check('re-apply: on a new session with no discount the remembered code is applied again, once the form is ready and nothing is out; Pay waits for it', same(step({}), { do: 'apply', owed: true }) && same(step({ idle: false }), { do: 'nothing', owed: true }) && same(step({ ready: false }), { do: 'nothing', owed: true }) && same(step({ ready: false, idle: false }), { do: 'nothing', owed: true }))
   check('re-apply: nothing while the session holds a discount, with no code remembered, or on a link', same(step({ applied: true }), { do: 'nothing', owed: false }) && same(step({ remembered: null }), { do: 'nothing', owed: false }) && same(step({ link: true }), { do: 'nothing', owed: false }) && same(step({ applied: true, newSession: false }), { do: 'nothing', owed: false }))
-  check('re-apply: never on the SAME session (Stripe keeps a code there; one that is gone was taken off): the field gets it back, nothing is applied, Pay does not wait', same(step({ newSession: false }), { do: 'hand_back', owed: false }) && same(step({ newSession: false, idle: false }), { do: 'hand_back', owed: false }) && same(step({ newSession: false, ready: false }), { do: 'nothing', owed: false }))
+  check('re-apply: never on the SAME session (Stripe keeps a code there; one that is gone was taken off): it is lost: nothing is applied, Pay does not wait', same(step({ newSession: false }), { do: 'lost', owed: false }) && same(step({ newSession: false, idle: false }), { do: 'lost', owed: false }) && same(step({ newSession: false, ready: false }), { do: 'nothing', owed: false }))
   check('re-apply: Pay waits for an owed re-apply at the view and at a press', /busy: busy \|\| paying \|\| codeNow\.owed,/.test(src) && /const updateOut = \(\) => sessionOut\.current > 0 \|\| syncing\.current \|\| shippingBusy\.current \|\| codeOwed\(\)/.test(src) && /const codeOwed = \(\) => settleCode\(rememberedCode\.current, \{ link: linkRef\.current !== null, ready: false, discount: sessionDiscount\(actionsRef\.current\?\.getSession\(\)\), secret: psRef\.current\.clientSecret, idle: false, codeBusy: true \}\)\.owed/.test(src))
-  check('re-apply: the page asks the one function (for the view, fresh in its one effect, and fresh at a press) and only carries it out', (src.match(/settleCode\(/g) ?? []).length === 3 && !/reapplyStep|learnCode|afterCodeCall|afterDiscountCall|discountLine/.test(src) && /const codeFacts = \{ link: linkView !== null \|\| ps\.link, ready: actionsReady && session !== null, discount, secret, idle: !busy && !paying && orderState === 'ok' \}\n  const codeNow = settleCode\(rememberedCode\.current, \{ \.\.\.codeFacts, codeBusy: false \}\)/.test(src) && /const now = settleCode\(rememberedCode\.current, \{ \.\.\.codeFacts, codeBusy: codeBusy\.current \}\)\n    rememberedCode\.current = now\.memory\n    if \(now\.do === 'apply' && now\.code !== null\) void changeCode\(now\.code, true\)\n    if \(now\.do === 'hand_back' && now\.code !== null\) \{ const code = now\.code; setCodeInput\(\(typed\) => typed \|\| code\) \}/.test(src) && /\}, \[codeNow\.do, session, actionsReady, secret\]\)/.test(src))
-  check('re-apply: once per session: a re-apply that went through is remembered with the session it is counted for, one that did not is forgotten (the field holds the code, with the page\'s line)', same(afterCodeCall({ code: 'A1', again: true, outcome: 'done', secret: 's2', memory: { code: 'A1', secret: 's1' } }), { memory: { code: 'A1', secret: 's2' }, field: '', note: null, forgetArrival: true, recover: false }) && (['refused', 'failed'] as const).every((outcome) => same(afterCodeCall({ code: 'A1', again: true, outcome, secret: 's2', memory: { code: 'A1', secret: 's1' } }), { memory: null, field: 'A1', note: outcome === 'refused' ? DISCOUNT_REFUSED : DISCOUNT_NOT_CHECKED, forgetArrival: false, recover: false })))
-  check('remembered: in the page\'s memory only (a ref written from a step or from the one effect), learned from the session that holds the code (after a reload too), cleared by Remove', /const rememberedCode = useRef<CodeMemory>\(null\)/.test(src) && same(learnCode(null, { ready: true, discount: sessionDiscount(sess(4500)), secret: 's1' }), { code: 'WELCOME10-ABC123', secret: 's1' }) && same(learnCode({ code: 'OLD1', secret: 's0' }, { ready: true, discount: sessionDiscount(sess(4500)), secret: 's1' }), { code: 'WELCOME10-ABC123', secret: 's1' }) && same(learnCode({ code: 'OLD1', secret: 's0' }, { ready: false, discount: sessionDiscount(sess(4500)), secret: 's1' }), { code: 'OLD1', secret: 's0' }) && same(learnCode({ code: 'OLD1', secret: 's0' }, { ready: true, discount: sessionDiscount(sess(0)), secret: 's1' }), { code: 'OLD1', secret: 's0' }) && afterCodeCall({ code: null, again: false, outcome: 'done', secret: 's1', memory: { code: 'A1', secret: 's1' } }).memory === null && src.split('\n').filter((l) => /rememberedCode\.current = /.test(l)).length === 3 && src.split('\n').filter((l) => /rememberedCode/.test(l)).every((l) => !/Storage|setItem|persist|console|track/.test(l)))
+  check('re-apply: the page asks the one function (for the view, fresh in its one effect, and fresh at a press) and only carries it out', (src.match(/settleCode\(/g) ?? []).length === 3 && !/reapplyStep|learnCode|afterCodeCall|afterDiscountCall|discountLine/.test(src) && /const codeFacts = \{ link: linkView !== null \|\| ps\.link, ready: actionsReady && session !== null, discount, secret, idle: !busy && !paying && orderState === 'ok' \}\n  const codeNow = settleCode\(rememberedCode\.current, \{ \.\.\.codeFacts, codeBusy: false \}\)/.test(src) && /const now = settleCode\(rememberedCode\.current, \{ \.\.\.codeFacts, codeBusy: codeBusy\.current \}\)\n    rememberedCode\.current = now\.memory\n    if \(now\.do === 'apply' && now\.code !== null\) void changeCode\(now\.code, true\)\n    if \(now\.do === 'lost'\) takeCodeStep\(codeLostStep\(\)\)/.test(src) && /\}, \[codeNow\.do, session, actionsReady, secret\]\)/.test(src))
+  check('re-apply: once per session: a re-apply that went through is remembered with the session it is counted for, one that did not is forgotten (with the page\'s line; after a call that never answered the field holds the code)', same(afterCodeCall({ code: 'A1', again: true, outcome: 'done', secret: 's2', memory: { code: 'A1', secret: 's1' } }), { memory: { code: 'A1', secret: 's2' }, field: '', note: null, forgetArrival: true, recover: false }) && (['refused', 'failed'] as const).every((outcome) => same(afterCodeCall({ code: 'A1', again: true, outcome, secret: 's2', memory: { code: 'A1', secret: 's1' } }), { memory: null, field: outcome === 'refused' ? '' : 'A1', note: outcome === 'refused' ? DISCOUNT_REFUSED : DISCOUNT_NOT_CHECKED, forgetArrival: false, recover: false })))
+  check('re-apply (M1): a refused re-apply CLEARS the field: the dead code is not put back', afterCodeCall({ code: 'A1', again: true, outcome: 'refused', secret: 's2', memory: { code: 'A1', secret: 's1' } }).field === '')
+  check('remembered: in the page\'s memory only (a ref written from a step or from the one effect), learned from the session that holds the code (after a reload too), cleared by Remove', /const rememberedCode = useRef<CodeMemory>\(null\)/.test(src) && same(learnCode(null, { ready: true, discount: sessionDiscount(sess(4500)), secret: 's1' }), { code: 'WELCOME10-ABC123', secret: 's1' }) && same(learnCode({ code: 'OLD1', secret: 's0' }, { ready: true, discount: sessionDiscount(sess(4500)), secret: 's1' }), { code: 'WELCOME10-ABC123', secret: 's1' }) && same(learnCode({ code: 'OLD1', secret: 's0' }, { ready: false, discount: sessionDiscount(sess(4500)), secret: 's1' }), { code: 'OLD1', secret: 's0' }) && same(learnCode({ code: 'OLD1', secret: 's0' }, { ready: true, discount: sessionDiscount(sess(0)), secret: 's1' }), { code: 'OLD1', secret: 's0' }) && afterCodeCall({ code: null, again: false, outcome: 'done', secret: 's1', memory: { code: 'A1', secret: 's1' } }).memory === null && src.split('\n').filter((l) => /rememberedCode\.current = /.test(l)).length === 2 && src.split('\n').filter((l) => /rememberedCode/.test(l)).every((l) => !/Storage|setItem|persist|console|track/.test(l)))
   check('remembered: the box shows the code as the session names it', /code=\{discount\.code \?\? rememberedCode\.current\?\.code \?\? null\}/.test(src))
 
   // a code that stopped being usable is refused only at the Pay press: Stripe charges nothing and takes the discount off the session
@@ -791,8 +792,9 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
     const look = pay.indexOf("if (pressHadDiscount(captured) && (confirmed.threw || (confirmed.result as { type?: string }).type === 'error')) {")
     return look !== -1 && look > pay.indexOf("if (confirmed.then === 'done') {") && look < pay.indexOf('if (confirmed.threw) { setPayError(CONFIRM_THREW); return }') && look < pay.indexOf('setCardError(confirmErrorNote(result.error))')
       && /if \(!codeLostAtConfirm\(captured, chargeFacts\(actions\.getSession\(\)\)\)\) \{\s*const read = await inTurn\(\(\) => rereadSession\(\(run\) => actions\.runServerUpdate\(run\)\), \(\) => 'failed' as const\)\s*if \(read === 'failed'\) markUnread\(true\)/.test(pay)
-      && /const now = actions\.getSession\(\)\s*if \(codeLostAtConfirm\(captured, chargeFacts\(now\)\)\) \{\s*rememberedCode\.current = null\s*setSession\(now\)\s*setCodeNote\(DISCOUNT_REFUSED\)\s*setPayError\(CODE_LOST_AT_PAY\)\s*return\s*\}/.test(pay)
+      && /if \(codeLostAtConfirm\(captured, chargeFacts\(now\)\)\) \{\s*takeCodeStep\(codeLostStep\(\)\)\s*setSession\(now\)\s*setPayError\(CODE_LOST_AT_PAY\)\s*return\s*\}/.test(pay)
   })())
+  check('box (M1): while the page\'s own re-apply is owed the field cannot be typed in (what it clears or keeps is then only its own)', /locked=\{paying \|\| !actionsReady \|\| codeNow\.owed\}/.test(src) && /readOnly=\{locked \|\| working\}/.test(parts))
   check('confirm error: it is not shown as a card decline (no card line, so the reason beside Pay does not ask for another card)', (() => { const pay = src.slice(src.indexOf('if (pressHadDiscount(captured)'), src.indexOf('if (confirmed.threw) { setPayError(CONFIRM_THREW); return }')); return pay.length > 200 && !/setCardError\(/.test(pay) && /declined: cardError !== null/.test(src) })())
   check('confirm error: an unread session after it is never payable', !sessionMatchesOrder({ unread: true, delivery: 'ship', preTaxCents: 71517, discountCents: 4500, sessionSubtotalCents: 45000, subtotalCents: 45000, sessionOptionId: 'r1', offers: [{ id: 'r1', amountCents: 31017 }] }))
 }
@@ -992,9 +994,13 @@ void (async () => {
         },
         removePromotionCode: async () => { await tick(); log.push(`remove on ${sess.secret}`); sess.code = null; return { type: 'success', session: sess } },
       })
-      const page = { form: null as ReturnType<typeof formFor> | null, secret: null as string | null, memory: null as CodeMemory, field: '', note: null as string | null, codeBusy: false, paying: false, recovered: 0 }
+      const page = { form: null as ReturnType<typeof formFor> | null, secret: null as string | null, memory: null as CodeMemory, field: '', note: null as string | null, payLine: null as string | null, codeBusy: false, paying: false, recovered: 0, held: [] as string[] }
       const discountOf = (): SessionDiscount => { const code = page.form?.sess.code ?? null; return { applied: code !== null, cents: code !== null ? 2100 : 0, amount: code !== null ? '$21.00' : null, code } }
       const facts = (codeBusy: boolean) => ({ link: false, ready: page.form !== null, discount: discountOf(), secret: page.secret, idle: turns.out() === 0 && !page.paying, codeBusy })
+      // every value the field is given by the page (never by the customer) is kept, to see what it ever held
+      const setField = (value: string) => { page.field = value; page.held.push(value) }
+      // as the page's takeCodeStep
+      const take = (step: CodeStep) => { page.memory = step.memory; if (step.field !== null) setField(step.field); page.note = step.note }
       // as the page's changeCode: the one rule first, then the one call, then the step is taken
       const changeCode = async (code: string | null, again = false, o: { anyway?: boolean } = {}): Promise<boolean> => {
         // `anyway`: a call that got into the queue all the same (a press the page let through a moment before the other call began)
@@ -1003,9 +1009,7 @@ void (async () => {
         page.note = null
         try {
           const done = await runCodeCall<Sess>({ code, again, inTurn, current: () => ({ actions: page.form, secret: page.secret }), memory: () => page.memory })
-          page.memory = done.step.memory
-          if (done.step.field !== null) page.field = done.step.field
-          page.note = done.step.note
+          take(done.step)
           if (done.step.recover) page.recovered += 1
         } finally {
           page.codeBusy = false
@@ -1019,12 +1023,14 @@ void (async () => {
           rounds += 1
           const now = settleCode(page.memory, facts(page.codeBusy))
           page.memory = now.memory
-          if (now.do === 'hand_back' && now.code !== null) page.field = page.field || now.code
+          if (now.do === 'lost') take(codeLostStep())
           if (now.do === 'apply' && now.code !== null) { await changeCode(now.code, true); continue }
           return
         }
       }
       const owed = () => settleCode(page.memory, facts(false)).owed
+      // as the page's branch after a confirm that did not pay because the code was refused
+      const lostAtPay = () => { take(codeLostStep()); page.payLine = CODE_LOST_AT_PAY }
       const open = (sess: Sess) => { page.form = formFor(sess); page.secret = sess.secret }
       // a start call that replaces the session, as the page makes it: the call takes its turn, and the new secret is
       // installed by the CALLER after it (applyStart); the new card form loads later still
@@ -1037,7 +1043,7 @@ void (async () => {
         await tick()
         page.form = formFor(next)
       }
-      return { page, log, changeCode, settle, owed, open, replacingStart, setMode: (m: Mode) => { mode = m }, rounds: () => rounds }
+      return { page, log, changeCode, settle, owed, open, replacingStart, lostAtPay, setMode: (m: Mode) => { mode = m }, rounds: () => rounds }
     }
     const asked = (log: string[], on: string) => log.filter((line) => /^(apply|remove) /.test(line) && line.endsWith(` on ${on}`))
 
@@ -1179,6 +1185,7 @@ void (async () => {
       await t.settle()
       await t.settle()
       check('order: a re-apply that is refused is tried once on that session, the words are said and the code is forgotten: never a loop', same(asked(t.log, 's2'), ['apply A1 on s2']) && t.page.note === DISCOUNT_REFUSED && t.page.memory === null && !t.owed() && t.rounds() === rounds + 2)
+      check('order (M1): and the field is cleared: the page never puts the refused code back in it', t.page.field === '' && !t.page.held.includes('A1'))
       t.setMode('ok')
       await t.replacingStart(s3)
       await t.settle()
@@ -1203,7 +1210,27 @@ void (async () => {
       await t.settle()
       s1.code = null
       await t.settle()
-      check('order: the same session lost its code elsewhere: the page applies nothing by itself, the field gets the code back', same(t.log, ['apply A1 on s1']) && t.page.memory === null && t.page.field === 'A1' && !t.owed())
+      check('order (M1): the same session lost its code without this page: nothing is applied by itself, the page says the code is not on the order, and does not put it back in the field', same(t.log, ['apply A1 on s1']) && t.page.memory === null && t.page.note === DISCOUNT_REFUSED && t.page.field === '' && !t.page.held.includes('A1') && !t.owed())
+      await t.settle()
+      check('order (M1): said once: the next runs of the effect change nothing', t.page.note === DISCOUNT_REFUSED && t.page.field === '' && same(t.log, ['apply A1 on s1']))
+    }
+
+    // M1: the code is refused at the Pay press (Stripe takes the discount off the session and charges nothing)
+    {
+      const s1 = { secret: 's1', code: null as string | null }
+      const t = stage()
+      t.open(s1)
+      await t.changeCode('A1')
+      await t.settle()
+      t.page.paying = true
+      s1.code = null // the session's change event comes while the press is still out
+      await t.settle()
+      const during = { field: t.page.field, asked: t.log.length }
+      t.lostAtPay()
+      t.page.paying = false
+      await t.settle()
+      check('order (M1): a code lost at the Pay press: the field is empty during and after, the code is never put back, nothing is applied again', during.field === '' && during.asked === 1 && t.page.field === '' && !t.page.held.includes('A1') && same(t.log, ['apply A1 on s1']) && t.page.memory === null)
+      check('order (M1): the words are under the box and beside Pay, and Pay does not wait: a fresh press is asked', t.page.note === DISCOUNT_REFUSED && t.page.payLine === CODE_LOST_AT_PAY && !t.owed())
     }
 
     // the wiring this stand-in copies is the page's own: the rule first, the one call, the step taken, one effect
@@ -1211,7 +1238,7 @@ void (async () => {
       const src = readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')
       const handler = src.slice(src.indexOf('const changeCode = async'), src.indexOf('const applyCode ='))
       check('order: the page\'s handler is the rule, the one call and the step, in that order, and decides nothing itself', handler.indexOf('if (!mayChangeCode(') !== -1 && handler.indexOf('if (!mayChangeCode(') < handler.indexOf('codeBusy.current = true') && handler.indexOf('codeBusy.current = true') < handler.indexOf('await runCodeCall(') && handler.indexOf('await runCodeCall(') < handler.indexOf('takeCodeStep(done.step)') && /\} finally \{\s*codeBusy\.current = false\s*setCodeWorking\(false\)\s*\}/.test(handler) && !/outcome|=== 'done'|=== 'refused'|again\)/.test(handler.replace(/if \(!again\) \{ setPayError\(null\); setPressMessage\(null\) \}[^\n]*/, '')))
-      check('order: a step is taken in one place: the memory, the field, the note, the stored arrival', /const takeCodeStep = \(step: CodeStep\) => \{\s*rememberedCode\.current = step\.memory\s*if \(step\.field !== null\) setCodeInput\(step\.field\)\s*setCodeNote\(step\.note\)\s*if \(step\.forgetArrival\)/.test(src) && (src.match(/takeCodeStep\(/g) ?? []).length === 1)
+      check('order: a step is taken in one place: the memory, the field, the note, the stored arrival', /const takeCodeStep = \(step: CodeStep\) => \{\s*rememberedCode\.current = step\.memory\s*if \(step\.field !== null\) setCodeInput\(step\.field\)\s*setCodeNote\(step\.note\)\s*if \(step\.forgetArrival\)/.test(src) && (src.match(/takeCodeStep\(/g) ?? []).length === 3 && same(codeLostStep(), { memory: null, field: '', note: DISCOUNT_REFUSED, forgetArrival: false, recover: false }))
     }
   }
 

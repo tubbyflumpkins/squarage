@@ -128,6 +128,7 @@ import {
   CODE_LOST_AT_PAY,
   DISCOUNT_REFUSED,
   codeLostAtConfirm,
+  codeLostStep,
   pressHadDiscount,
   discountBoxShown,
   mayChangeCode,
@@ -1154,9 +1155,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
         }
         const now = actions.getSession()
         if (codeLostAtConfirm(captured, chargeFacts(now))) {
-          rememberedCode.current = null
+          takeCodeStep(codeLostStep())
           setSession(now)
-          setCodeNote(DISCOUNT_REFUSED)
           setPayError(CODE_LOST_AT_PAY)
           return
         }
@@ -1398,7 +1398,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     const now = settleCode(rememberedCode.current, { ...codeFacts, codeBusy: codeBusy.current })
     rememberedCode.current = now.memory
     if (now.do === 'apply' && now.code !== null) void changeCode(now.code, true)
-    if (now.do === 'hand_back' && now.code !== null) { const code = now.code; setCodeInput((typed) => typed || code) }
+    if (now.do === 'lost') takeCodeStep(codeLostStep())
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [codeNow.do, session, actionsReady, secret])
 
@@ -1527,7 +1527,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   // The discount code box: a cart's checkout only, never a link's. Drawn above the totals (twice, like them: one per layout).
   const codeBox = discountBoxShown({ link: linkView !== null || ps.link }) ? (
     <div className="mb-5">
-      <DiscountBox value={codeInput} onChange={(value) => { setCodeInput(value); setCodeNote(null) }} onApply={applyCode} onRemove={removeCode} applied={discount.applied} code={discount.code ?? rememberedCode.current?.code ?? null} note={codeNote} working={codeWorking} locked={paying || !actionsReady} waiting={busy} />
+      <DiscountBox value={codeInput} onChange={(value) => { setCodeInput(value); setCodeNote(null) }} onApply={applyCode} onRemove={removeCode} applied={discount.applied} code={discount.code ?? rememberedCode.current?.code ?? null} note={codeNote} working={codeWorking} locked={paying || !actionsReady || codeNow.owed} waiting={busy} />
     </div>
   ) : null
 
