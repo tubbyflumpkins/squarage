@@ -1247,15 +1247,23 @@ export function afterDiscountCall(answer: DiscountAnswer): 'done' | 'refused' | 
   return inactiveMessage(answer.error?.message) ? 'inactive' : 'refused'
 }
 
+/** The Checkout Session's parameter that lets a session take codes. An API name, not a sentence: Stripe.js names it when it throws for its absence. */
+export const PROMOTION_CODES_PARAM = 'allow_promotion_codes'
+
 /**
  * The call THREW instead of answering. Stripe.js throws an `IntegrationError` when the session was made
  * without promotion codes (one from before admin allowed them): no code can be used on it, which a customer
- * reads as a refusal, "That code doesn't work." Told by the error's name, never its words. Any other throw
- * is no answer at all (null): "We could not check that code. Try again."
+ * reads as a refusal, "That code doesn't work." But `IntegrationError` is Stripe.js's general class for a
+ * call it will not make (an object that can no longer be used, a call out of turn), and a good code must
+ * never be called a bad one: the throw is a refusal only when its name is that class AND its message holds
+ * the parameter's name (`PROMOTION_CODES_PARAM`; the words around it are not read). Any other throw is no
+ * answer at all (null): "We could not check that code. Try again.", and nothing is forgotten. Nothing of
+ * what was thrown is kept or shown.
  */
 export function thrownDiscountAnswer(error: unknown): { type: 'error'; error: { message: null; code: null } } | null {
-  const name = typeof error === 'object' && error !== null ? (error as { name?: unknown }).name : undefined
-  return name === 'IntegrationError' ? { type: 'error', error: { message: null, code: null } } : null
+  const thrown = typeof error === 'object' && error !== null ? (error as { name?: unknown; message?: unknown }) : null
+  const noCodesHere = thrown !== null && thrown.name === 'IntegrationError' && typeof thrown.message === 'string' && thrown.message.includes(PROMOTION_CODES_PARAM)
+  return noCodesHere ? { type: 'error', error: { message: null, code: null } } : null
 }
 
 /**

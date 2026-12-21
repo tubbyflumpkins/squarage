@@ -16,7 +16,7 @@ import {
   mayUpdateOrder, repriceAfterEdit, sessionMatchesOrder, rereadAfterUpdate, rereadSession, sessionUpdate, createTurns, confirmOrAsk, confirmErrorAsks, choiceNoticeAfterPick, cartAfterPaid, paidHereNote, readPaidHere, leaveForDone, PAID_HERE_KEY, sessionComparable, fieldToFix, pressMessageStands, sessionEmailIs, emailStep, pickMoved, EMAIL_UPDATING, EMAIL_NOT_SAVED, EMAIL_RESEND_LIMIT, DELIVERY_CHECK, TURN_LIMIT_MS, type ServerUpdate, healStep, failureOver, retryOnReturn, syncStep, syncOutcome, SDK_UPDATE_LIMIT_MS, HEAL_WAIT_MS, HEAL_SLOW_MS, HEAL_SLOW_TRIES, chargeFacts as factsOf, orderSettled, cartSignature, steppedQuantity, summaryLines, rowsWhileOrderUpdates, afterSyncFailure, cartPutBack, choiceAfterEdit, DELIVERY_KEPT, cardLineAfterEdit, editMayLoseRates, afterConfirmThrew, CONFIRM_THREW, CARD_AGAIN, NO_RATES_FOR_QUANTITY, EDIT_QUIET_MS, EDIT_RETRY_MS, ORDER_UPDATING, ORDER_UPDATE_FAILED, DELIVERY_REPRICED, MAX_LINE_QUANTITY,
   type ShippingStatus, type AddressForm, type PayInput, type PageState, type ChargeFacts,
   DISCOUNT_LABEL, DISCOUNT_APPLY, DISCOUNT_REMOVE, DISCOUNT_APPLIED, DISCOUNT_REFUSED, DISCOUNT_NOT_CHECKED, DISCOUNT_NOT_REMOVED, DISCOUNT_ROW, MAX_CODE_LENGTH, POPUP_CODE_KEY, CODE_LOST_AT_PAY, codeLostAtConfirm, pressHadDiscount,
-  discountBoxShown, thrownDiscountAnswer, typedCode, prefillCode, mayChangeCode, afterCodeCall, runCodeCall, learnCode, settleCode, codeLostStep, type CodeStep, type CodeMemory, type CodeActions, type SessionDiscount, startingCode, sessionDiscount, discountAmountText, afterDiscountCall, discountLine, reapplyStep,
+  discountBoxShown, thrownDiscountAnswer, typedCode, prefillCode, PROMOTION_CODES_PARAM, mayChangeCode, afterCodeCall, runCodeCall, learnCode, settleCode, codeLostStep, type CodeStep, type CodeMemory, type CodeActions, type SessionDiscount, startingCode, sessionDiscount, discountAmountText, afterDiscountCall, discountLine, reapplyStep,
 } from '../lib/checkoutPage'
 import { ARRIVED_CODE_KEY } from '../lib/discountArrival'
 
@@ -743,14 +743,30 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   // a call that throws: a session made without promotion codes (seen on the sandbox: IntegrationError), or anything else
   {
     const integration = Object.assign(new Error('You cannot use applyPromotionCode() without first enabling `allow_promotion_codes`.'), { name: 'IntegrationError' })
-    check('throw: a session that takes no codes (Stripe.js throws an IntegrationError) reads as a refusal: "That code doesn\'t work.", told by the error\'s name', afterDiscountCall(thrownDiscountAnswer(integration)) === 'refused' && discountLine('apply', afterDiscountCall(thrownDiscountAnswer(integration))) === DISCOUNT_REFUSED && afterDiscountCall(thrownDiscountAnswer({ name: 'IntegrationError' })) === 'refused')
+    check('throw: a session that takes no codes (Stripe.js throws an IntegrationError) reads as a refusal: "That code doesn\'t work.", told by the error\'s name', afterDiscountCall(thrownDiscountAnswer(integration)) === 'refused' && discountLine('apply', afterDiscountCall(thrownDiscountAnswer(integration))) === DISCOUNT_REFUSED && afterDiscountCall(thrownDiscountAnswer({ name: 'IntegrationError', message: 'allow_promotion_codes' })) === 'refused')
+    // M9: IntegrationError is Stripe.js's general class for a call it will not make; only the one that names the session's missing flag is about codes
+    const otherIntegration = [
+      Object.assign(new Error('This checkout object can no longer be used.'), { name: 'IntegrationError' }),
+      Object.assign(new Error('You cannot call applyPromotionCode() while another update is in progress.'), { name: 'IntegrationError' }),
+      Object.assign(new Error('Promotion codes are not allowed here.'), { name: 'IntegrationError' }),
+      Object.assign(new Error(''), { name: 'IntegrationError' }),
+      { name: 'IntegrationError' },
+      { name: 'IntegrationError', message: null },
+      { name: 'IntegrationError', message: { text: 'allow_promotion_codes' } },
+      { name: 'IntegrationError', message: 'ALLOW_PROMOTION_CODES' },
+      { name: 'IntegrationError', message: 'allow promotion codes' },
+    ]
+    check('throw (M9): the name read is the API\'s own parameter, written once', PROMOTION_CODES_PARAM === 'allow_promotion_codes' && (lib.match(/'allow_promotion_codes'/g) ?? []).length === 1 && /thrown\.name === 'IntegrationError' && typeof thrown\.message === 'string' && thrown\.message\.includes\(PROMOTION_CODES_PARAM\)/.test(lib))
+    check('throw (M9): any other IntegrationError is no answer, not a bad code: "We could not check that code. Try again."', otherIntegration.every((thrown) => thrownDiscountAnswer(thrown) === null && discountLine('apply', afterDiscountCall(thrownDiscountAnswer(thrown))) === DISCOUNT_NOT_CHECKED))
+    check('throw (M9): the refusal needs both: the class\'s name AND the parameter\'s name in the message (a name, not a sentence: any wording around it will do)', [{ name: 'IntegrationError', message: 'x allow_promotion_codes y' }, { name: 'IntegrationError', message: '`allow_promotion_codes`' }, integration].every((thrown) => afterDiscountCall(thrownDiscountAnswer(thrown)) === 'refused') && [{ name: 'Error', message: 'allow_promotion_codes' }, { name: 'TypeError', message: 'allow_promotion_codes' }, new Error('allow_promotion_codes')].every((thrown) => thrownDiscountAnswer(thrown) === null))
+    check('throw (M9): and such a throw forgets nothing: the customer\'s Apply leaves the memory as it was, the page\'s re-apply keeps the code as unchecked', otherIntegration.every((thrown) => { const outcome = afterDiscountCall(thrownDiscountAnswer(thrown)); const mine = afterCodeCall({ code: 'B2', again: false, outcome, secret: 's1', memory: { code: 'A1', secret: 's1' } }); const pages = afterCodeCall({ code: 'A1', again: true, outcome, secret: 's2', memory: { code: 'A1', secret: 's1' } }); return same(mine.memory, { code: 'A1', secret: 's1' }) && mine.field === null && mine.note === DISCOUNT_NOT_CHECKED && same(pages.memory, { code: 'A1', secret: 's1', unchecked: true }) && pages.field === 'A1' && pages.note === DISCOUNT_NOT_CHECKED }))
     check('throw: any other throw is no answer: "We could not check that code. Try again." (never read from the words)', [new Error('IntegrationError'), new TypeError('Failed to fetch'), 'IntegrationError', null, undefined, { message: 'allow_promotion_codes' }, { name: 'integrationerror' }].every((thrown) => thrownDiscountAnswer(thrown) === null && discountLine('apply', afterDiscountCall(thrownDiscountAnswer(thrown))) === DISCOUNT_NOT_CHECKED))
     check('throw: nothing of what was thrown is kept or shown (no message, no code)', same(thrownDiscountAnswer(integration), { type: 'error', error: { message: null, code: null } }))
     // a re-apply that throws is one that did not go through: the code is forgotten, never tried again
     check('throw: the page\'s own re-apply that throws ends like any that did not go through: forgotten, never tried again', afterCodeCall({ code: 'A1', again: true, outcome: afterDiscountCall(thrownDiscountAnswer(integration)), secret: 's2', memory: { code: 'A1', secret: 's1' } }).memory === null && afterCodeCall({ code: 'A1', again: true, outcome: afterDiscountCall(thrownDiscountAnswer(new TypeError('Failed to fetch'))), secret: 's2', memory: { code: 'A1', secret: 's1' } }).note === DISCOUNT_NOT_CHECKED)
   }
 
-  check('comments: each function of the code\'s answers has its own comment, right above it', /is no answer at all \(null\): "We could not check that code\. Try again\."\n \*\/\nexport function thrownDiscountAnswer\(/.test(lib) && /or the empty field again\)\.\n \*\/\nexport function discountLine\(/.test(lib) && !/\*\/\n\/\*\*/.test(lib))
+  check('comments: each function of the code\'s answers has its own comment, right above it', /what was thrown is kept or shown\.\n \*\/\nexport function thrownDiscountAnswer\(/.test(lib) && /or the empty field again\)\.\n \*\/\nexport function discountLine\(/.test(lib) && !/\*\/\n\/\*\*/.test(lib))
   // the box: a cart's only, in the page's one queue, locked while a payment is made
   check('box: drawn for a cart\'s checkout, never for a link\'s', discountBoxShown({ link: false }) && !discountBoxShown({ link: true }) && /const codeBox = discountBoxShown\(\{ link: linkView !== null \|\| ps\.link \}\) \? \(/.test(src) && (src.match(/<DiscountBox /g) ?? []).length === 1)
   check('box: above the totals in both layouts, and nowhere else', /<div className="mt-6 hidden lg:block">\{codeBox\}<TotalsBlock rows=\{rows\} \/><\/div>/.test(src) && /<div className="mt-9 lg:hidden">\{codeBox\}<TotalsBlock rows=\{rows\} \/><\/div>/.test(src) && (src.match(/\{codeBox\}/g) ?? []).length === 2)
@@ -977,7 +993,7 @@ void (async () => {
   // session, is read from the stand-in's own log ---
   {
     type Sess = { secret: string; code: string | null }
-    type Mode = 'ok' | 'refuse' | 'network' | 'inactive' | 'throw' | 'answer lost'
+    type Mode = 'ok' | 'refuse' | 'network' | 'inactive' | 'throw' | 'no codes' | 'answer lost'
     const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
     const stage = () => {
       const turns = createTurns({ limitMs: 2000 })
@@ -991,7 +1007,8 @@ void (async () => {
         applyPromotionCode: async (code) => {
           await tick()
           log.push(`apply ${code} on ${sess.secret}`)
-          if (mode === 'throw') throw Object.assign(new Error('not allowed here'), { name: 'IntegrationError' })
+          if (mode === 'throw') throw Object.assign(new Error('This checkout object can no longer be used.'), { name: 'IntegrationError' })
+          if (mode === 'no codes') throw Object.assign(new Error('You cannot use applyPromotionCode() without first enabling `allow_promotion_codes`.'), { name: 'IntegrationError' })
           if (mode === 'network') throw new TypeError('Failed to fetch')
           if (mode === 'answer lost') { sess.code = code.toUpperCase(); throw new TypeError('Failed to fetch') }
           if (mode === 'inactive') return { type: 'error', error: { message: 'This Checkout Session is no longer active.', code: null } }
@@ -1280,6 +1297,39 @@ void (async () => {
       await f.t.replacingStart(s3)
       await f.t.settle()
       check('order (M2): on the session that follows nothing is applied by itself (never a loop): Pay still waits, and the customer\'s Apply puts the code on THAT session', asked(f.t.log, 's3').length === 0 && f.t.unchecked() && !f.t.payNow().enabled && (await f.t.changeCode('A1')) && s3.code === 'A1' && f.t.payNow().enabled)
+    }
+
+    // M9: Stripe.js throws: only the session's missing flag is a refusal
+    {
+      const s1 = { secret: 's1', code: null as string | null }
+      const s2 = { secret: 's2', code: null as string | null }
+      const t = stage()
+      t.open(s1)
+      await t.changeCode('A1')
+      await t.settle()
+      await t.replacingStart(s2)
+      t.setMode('throw')
+      await t.settle()
+      check('order (M9): a re-apply that Stripe.js throws on for another reason is not a bad code: nothing is forgotten, Pay waits with "We could not check that code. Try again."', same(asked(t.log, 's2'), ['apply A1 on s2']) && !t.page.said.includes(DISCOUNT_REFUSED) && t.page.note === DISCOUNT_NOT_CHECKED && t.page.memory !== null && t.page.memory.code === 'A1' && t.unchecked() && t.page.field === 'A1' && t.payNow().reason === DISCOUNT_NOT_CHECKED)
+      t.setMode('ok')
+      await t.changeCode('A1')
+      check('order (M9): and the good code goes on when the customer applies it again', s2.code === 'A1' && t.payNow().enabled && !t.unchecked())
+      const u = stage()
+      u.open({ secret: 'u1', code: null })
+      u.page.field = 'A1'
+      u.setMode('throw')
+      await u.changeCode('A1')
+      check('order (M9): the customer\'s own Apply that throws so reads "We could not check that code. Try again.", the field keeps the code', u.page.note === DISCOUNT_NOT_CHECKED && u.page.field === 'A1' && !u.page.said.includes(DISCOUNT_REFUSED))
+      const n1 = { secret: 'n1', code: null as string | null }
+      const n2 = { secret: 'n2', code: null as string | null }
+      const v = stage()
+      v.open(n1)
+      await v.changeCode('A1')
+      await v.settle()
+      await v.replacingStart(n2)
+      v.setMode('no codes')
+      await v.settle()
+      check('order (M9): a session that takes no codes is still a refusal: "That code doesn\'t work.", the code forgotten, the field cleared, Pay not held', v.page.note === DISCOUNT_REFUSED && v.page.memory === null && v.page.field === '' && !v.unchecked() && v.payNow().enabled && same(asked(v.log, 'n2'), ['apply A1 on n2']))
     }
 
     // a Remove or an Apply that reaches a session that is gone
