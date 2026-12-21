@@ -131,6 +131,7 @@ import {
   totalRows,
   POPUP_CODE_KEY,
   applyHint,
+  paidCodeOf,
   popupCodeSpent,
   CODE_LOST_AT_PAY,
   DISCOUNT_REFUSED,
@@ -1152,11 +1153,6 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       // an order the customer has already seen: anything else is shown, and Pay is pressed again.
       // Captured NOW, before any await: what the customer is looking at (the order, the pre-tax amount
       // and the chosen delivery option). Nothing below reads "what the page shows" again.
-      // The code this order is paid with, read from the live session when the page leaves as paid
-      const paidCode = (): string | null => {
-        const held = sessionDiscount(actions.getSession())
-        return held.applied ? held.code ?? rememberedCode.current?.code ?? null : null
-      }
       const shownNow = psRef.current.start
       const captured: Captured = {
         order: shownNow ? { lines: shownNow.lines, subtotalCents: shownNow.subtotalCents } : null,
@@ -1180,6 +1176,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       // The second look, after every await above: the address is still the one the first look saw and still priced
       const second = pressGate({ order: freshOrder(), sessionMatches: freshMatch(), emailOnSession: freshEmail(), view: { enabled: true, reason: null }, settled: freshSettled(), drawn: liveFacts(), live: liveFacts(), formKey: freshAddressKey(), expectKey: seen.key, delivery: psRef.current.delivery, expect: { delivery: seen.delivery, facts: seen.facts } })
       if (!second.ok) { setPayError(second.message); return }
+      // The code this order is paid with: read now, BEFORE the confirm, and never a throw. Nothing after a payment
+      // reads the card form, so nothing there can keep a customer who has paid from the done page
+      const paidWith = paidCodeOf({ session: () => actions.getSession(), remembered: rememberedCode.current?.code ?? null })
       // The confirm. Thrown (a missing email or address, our fault), or answered with an error that is not the
       // card's own (Stripe's connection: the payment may have gone through): before anything is said admin is
       // asked whether it was paid all the same (`confirmOrAsk`). A card decline is shown at once, as it was.
@@ -1191,7 +1190,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       })
       if (confirmed.then === 'done') {
         leaving = true
-        leaveAsPaid(captured.order?.lines ?? [], token, paidCode())
+        leaveAsPaid(captured.order?.lines ?? [], token, paidWith)
         return
       }
       // Not paid. With a code on the press, the code may be what failed: Stripe refuses one that stopped being usable
@@ -1220,7 +1219,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       }
       // Paid, or being confirmed: the done page asks admin (the address says nothing). Pay stays off while the page leaves.
       leaving = true
-      leaveAsPaid(captured.order?.lines ?? [], token, paidCode())
+      leaveAsPaid(captured.order?.lines ?? [], token, paidWith)
     } finally {
       clearTimeout(slowTimer)
       // The quiet line stays as long as the button says Processing... (also while the page leaves for the done page)

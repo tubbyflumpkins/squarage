@@ -1330,6 +1330,21 @@ export function sessionDiscount(session: DiscountSessionLike): SessionDiscount {
   }
 }
 
+/**
+ * The code an order is about to be paid with: Stripe's own name for it, else the one the page applied, and
+ * none when the session holds no discount. Read at the Pay press BEFORE the confirm, never after it, and a
+ * session that cannot be read answers null: nothing about a code may keep a customer who has paid from the
+ * done page (the read only decides whether the popup's stored code is removed).
+ */
+export function paidCodeOf(i: { session: () => DiscountSessionLike; remembered: string | null }): string | null {
+  try {
+    const held = sessionDiscount(i.session())
+    return held.applied ? held.code ?? i.remembered ?? null : null
+  } catch {
+    return null
+  }
+}
+
 /** A discount as a row draws it: Stripe's string with a minus in front ("-$45.00"); one that already has its sign is left alone. */
 export function discountAmountText(amount: string): string {
   return /^\s*[-\u2212]/.test(amount) ? amount.trim() : `-${amount.trim()}`
