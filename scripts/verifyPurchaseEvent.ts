@@ -70,13 +70,14 @@ for (const state of ['refunded', 'cancelled', 'unpaid'] as const) check(`${state
   // as the site reads admin's own answer for such an order, through the parser the route and the done page use
   const held = parseStatusAnswer(200, admin.ADMIN_RECEIPT_HELD_NOT_ASKED)
   check("admin's answer for such an order (state paid, payment unpaid, no header) is read as an order and builds nothing", held.kind === 'order' && held.order.state === 'paid' && buildPurchase(held.order) === null)
-  check('the route and the page both build through buildPurchase (source)', /const built = buildPurchase\(status\.order\)\n  if \(!built\) return answer\(200, \{ state: status\.order\.state \}\)/.test(readFileSync(join(__dirname, '..', 'app/api/checkout/purchase/route.ts'), 'utf8')) && /const built = buildPurchase\(order\)\n  if \(!built\) return/.test(readFileSync(join(__dirname, '..', 'lib/purchaseClient.ts'), 'utf8')))
+  check('the route and the page both build through buildPurchase (source)', /const built = buildPurchase\(status\.order\)\n  if \(!built\) return answer\(200, \{ state: status\.order\.state \}\)/.test(readFileSync(join(__dirname, '..', 'app/api/checkout/purchase/route.ts'), 'utf8')) && /const built = buildPurchase\(order, kind\)\n  if \(!built\) return/.test(readFileSync(join(__dirname, '..', 'lib/purchaseClient.ts'), 'utf8')))
 }
 check('a confirming answer builds nothing', buildPurchase({ kind: 'confirming' } as never) === null)
 check('an open answer builds nothing', buildPurchase({ kind: 'open' } as never) === null)
 check('null builds nothing', buildPurchase(null as never) === null)
 
-const built = buildPurchase(order())!
+// A cart's order (the done page's mark says so): the lines' names go to Google
+const built = buildPurchase(order(), 'cart')!
 check('event id is purchase-<number>', built.capi.eventId === 'purchase-1042')
 check('event id for a string number', buildPurchase(order({ number: 'SQ-77' }))!.capi.eventId === 'purchase-SQ-77')
 check('an unsafe number is refused', buildPurchase(order({ number: 'a b/../c' })) === null)
@@ -177,6 +178,30 @@ check('another version: allowed (as the existing helper)', same(consentFromBlob(
   check('discount: the id and the marks are the order number\'s, as for any order', event !== null && event.capi.eventId === 'purchase-119' && purchaseMarkKey(119, 'meta') === 'squarage_purchase_sent_meta_119' && purchaseMarkKey(119, 'ga') === 'squarage_purchase_sent_ga_119')
   const sources = ['lib/purchaseEvent.ts', 'app/api/checkout/purchase/route.ts', 'components/checkout/DonePage.tsx', 'lib/metaCapi.ts', 'lib/metaPixel.ts']
   check('discount: nothing that builds or sends a Purchase names a discount, a coupon or a code, or reads the code\'s storage', sources.every((f) => { const text = readFileSync(join(__dirname, '..', f), 'utf8'); return !/coupon|promo|discount|email_popup_discount_code|squarage_discount_arrival/i.test(text) && !/\bcode\b(?!\s*[:=]\s*(META_TEST|testEventCode))/.test(text.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/test_event_code|testEventCode|status code|\.code\b|error_code|postal_code|zip_code/gi, '')) }))
+}
+
+// --- Google's purchase for an order that did not come from a cart: one fixed item name, never the lines' text ---
+// A link's lines are typed by the studio in labs (an invoice's descriptions can hold a customer's name). Only an order this
+// browser knows to be a cart's sends its lines' names; a link's order, and one with no mark, sends "Custom order".
+{
+  type Kind = 'cart' | 'link' | null
+  const build = buildPurchase as unknown as (o: unknown, kind?: Kind) => ReturnType<typeof buildPurchase>
+  const typed = order({ lines: [
+    { variantId: null, title: 'Oak sheets for Jane Roe', variantTitle: 'Jane\'s kitchen', quantity: 3, unitCents: 12_000, image: null },
+    { variantId: null, title: 'Delivery to 12 Elm St', variantTitle: null, quantity: 1, unitCents: 4_000, image: null },
+  ] as never, subtotalCents: 40_000, shippingCents: 0, taxCents: 0, totalCents: 40_000 })
+  const link = build(typed, 'link')
+  const unknown = build(typed, null)
+  const cart = build(typed, 'cart')
+  const fixed = [{ item_name: 'Custom order', item_variant: '', quantity: 1, price: 400 }]
+  check('link: Google\'s items are one line named "Custom order", at the order\'s subtotal', link !== null && same(link.ga.items, fixed), JSON.stringify(link?.ga.items))
+  check('link: no typed word leaves in Google\'s event', link !== null && !/Jane|Oak|Elm|kitchen|Delivery/.test(JSON.stringify(link.ga)))
+  check('link: the rest of Google\'s event is the order\'s (number, value, tax, shipping), and Meta\'s is as for any order', link !== null && cart !== null && same({ ...link.ga, items: 0 }, { ...cart.ga, items: 0 }) && same(link.capi, cart.capi) && link.capi.customData.num_items === 4)
+  check('an order with no mark in this browser is treated as a link\'s (nothing typed leaves unless it is known to be a cart\'s)', unknown !== null && same(unknown.ga.items, fixed) && same(build(typed)?.ga.items, fixed))
+  check('a cart\'s order still sends its lines\' names, as before', cart !== null && same(cart.ga.items.map((i) => i.item_name), ['Oak sheets for Jane Roe', 'Delivery to 12 Elm St']) && same(buildPurchase(order(), 'cart' as never)?.ga.items.map((i) => i.item_name), ['Harper Shelf', 'Holly Stool']))
+  const done = readFileSync(join(__dirname, '..', 'components/checkout/DonePage.tsx'), 'utf8')
+  const client = readFileSync(join(__dirname, '..', 'lib/purchaseClient.ts'), 'utf8')
+  check('the done page hands the purchase the kind its mark says (cart, link or none), and the sender builds with it', /void reportPurchase\(token, answer\.order, kind\)/.test(done) && /export async function reportPurchase\(token: string, order: Order, kind: 'cart' \| 'link' \| null\): Promise<void>/.test(client) && /const built = buildPurchase\(order, kind\)/.test(client))
 }
 
 console.log(`${checks} checks, ${failures} failed`)

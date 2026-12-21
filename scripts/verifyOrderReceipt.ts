@@ -144,17 +144,18 @@ check('done: an order that is not paid has no such line, and its state in words 
   // The done page against the page at 6872618, read from this repository's history. Where there is no history
   // (a copy without .git, a shallow clone) the comparison cannot be made, and says so: SKIPPED, never a pass.
   {
-    const name = 'done: its asking, emptying, notes and purchase call are the lines of before (only the title\'s line, the heading\'s line and one import changed)'
+    const name = 'done: its asking, emptying and notes are the lines of before (only the title\'s line, the heading\'s line, one import and the purchase call\'s kind changed)'
     let base: string | null = null
     try { base = execFileSync('git', ['show', '6872618:components/checkout/DonePage.tsx'], { cwd: join(__dirname, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { base = null }
     if (base === null) {
       skipped.push(name)
       console.log(`  SKIPPED (commit 6872618 cannot be read here: no git history) ${name}`)
     } else {
-      // The three lines that may differ: the import, the title (the h1) and the heading handed to the order view
-      const strip = (src: string) => src.split('\n').filter((l) => !/doneHeading|Your order #\$\{order\.number\}|<h1 className="mb-8 /.test(l)).join('\n')
+      // The lines that may differ: the import, the title (the h1), the heading handed to the order view, and the
+      // purchase call (it now hands over the kind the page's mark says: a link's order sends no typed line names)
+      const strip = (src: string) => src.split('\n').filter((l) => !/doneHeading|Your order #\$\{order\.number\}|<h1 className="mb-8 |void reportPurchase\(/.test(l)).join('\n')
       const dropped = (src: string) => src.split('\n').length - strip(src).split('\n').length
-      check(name, base.length > 1000 && strip(base) === strip(done) && dropped(base) === 2 && dropped(done) === 3)
+      check(name, base.length > 1000 && strip(base) === strip(done) && dropped(base) === 3 && dropped(done) === 4 && /^\s*void reportPurchase\(token, answer\.order\)$/m.test(base) && /^\s*void reportPurchase\(token, answer\.order, kind\)$/m.test(done))
     }
   }
   check('done: the title is "Thank you" while the page waits and for an order that stands, "Your order" for any other order', doneTitle(undefined) === 'Thank you' && doneTitle(null) === 'Thank you' && (['paid', 'shipped', 'delivered'] as const).every((state) => doneTitle({ state }) === 'Thank you') && (['cancelled', 'refunded', 'unpaid'] as const).every((state) => doneTitle({ state }) === 'Your order'))

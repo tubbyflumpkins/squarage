@@ -87,7 +87,7 @@ export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonl
         // One purchase event per order (Meta through the server, then Google Analytics), never on the order page
         if (!reported.current && answer.kind === 'order' && ['paid', 'shipped', 'delivered'].includes(answer.order.state)) {
           reported.current = true
-          void reportPurchase(token, answer.order)
+          void reportPurchase(token, answer.order, kind)
         }
         return
       }

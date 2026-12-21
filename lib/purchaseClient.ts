@@ -4,7 +4,9 @@
 // (admin mode only: the done page exists only there). Two channels, each with its own mark in
 // localStorage keyed by the order's number, set only when that channel's send was handed over:
 //   Google Analytics: built here from the status answer the page already holds and sent at once
-//     (waiting briefly for gtag); mark set after gtag was called.
+//     (waiting briefly for gtag); mark set after gtag was called. The lines' names go only for an
+//     order the done page's mark says was a cart's; a link's lines are typed text, so its order,
+//     and one with no mark, sends the one name "Custom order".
 //   Meta: the server route is asked to send the Conversions API event from admin's own answer;
 //     mark set only when the route says Meta answered ok (`sent: true`); one attempt per page load.
 // A failed Meta call leaves only Meta's mark unset, so a later visit retries Meta and never
@@ -51,9 +53,9 @@ async function sendMeta(token: string): Promise<boolean> {
   }
 }
 
-export async function reportPurchase(token: string, order: Order): Promise<void> {
+export async function reportPurchase(token: string, order: Order, kind: 'cart' | 'link' | null): Promise<void> {
   if (typeof window === 'undefined') return
-  const built = buildPurchase(order)
+  const built = buildPurchase(order, kind)
   if (!built) return
   const number = built.ga.transaction_id
   if (inFlight.has(number)) return

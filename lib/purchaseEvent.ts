@@ -77,25 +77,34 @@ export type BuiltPurchase = {
   ga: GaPurchase
 }
 
+/** The one item name Google is sent for an order that did not come from a cart (a custom link's, or one this browser has no mark for). */
+export const CUSTOM_ORDER_NAME = 'Custom order'
+
 /**
- * The events for an order, or null when it is not a counted order. An order whose payment says it is not
+ * The events for an order, or null when it is not a counted order. `kind` is whose checkout the done
+ * page's mark says it was; it changes Google's `items` only (Meta's event carries no names). An order whose payment says it is not
  * paid is never counted, whatever its state: admin keeps the old word (paid, shipped, delivered) for an
  * order Stripe took money for that the office later marked not paid, and that is no purchase.
  */
-export function buildPurchase(order: Order | null | undefined): BuiltPurchase | null {
+export function buildPurchase(order: Order | null | undefined, kind: 'cart' | 'link' | null = null): BuiltPurchase | null {
   if (!order || typeof order !== 'object' || !COUNTED.has(order.state) || !Array.isArray(order.lines)) return null
   if (order.payment?.status === 'unpaid') return null
   const number = String(order.number)
   if (!SAFE_NUMBER.test(number)) return null
   const value = centsToDollars(order.totalCents)
   if (Number.isNaN(value)) return null
-  const items = order.lines.map((l) => ({ item_name: l.title, item_variant: l.variantTitle ?? '', quantity: l.quantity, price: centsToDollars(l.unitCents) }))
-  if (items.some((i) => Number.isNaN(i.price))) return null
+  const lines = order.lines.map((l) => ({ item_name: l.title, item_variant: l.variantTitle ?? '', quantity: l.quantity, price: centsToDollars(l.unitCents) }))
+  if (lines.some((i) => Number.isNaN(i.price))) return null
+  // Google is sent the lines' names only for an order this browser knows to be a cart's (catalog names).
+  // A link's lines are typed by the studio and can hold a customer's name: one fixed name, at the subtotal.
+  const subtotal = centsToDollars(order.subtotalCents)
+  if (Number.isNaN(subtotal)) return null
+  const items = kind === 'cart' ? lines : [{ item_name: CUSTOM_ORDER_NAME, item_variant: '', quantity: 1, price: subtotal }]
   const tax = centsToDollars(order.taxCents)
   const shipping = centsToDollars(order.shippingCents)
   if (Number.isNaN(tax) || Number.isNaN(shipping)) return null
   return {
-    capi: { eventId: `purchase-${number}`, customData: { value, currency: 'USD', num_items: items.reduce((n, i) => n + i.quantity, 0) } },
+    capi: { eventId: `purchase-${number}`, customData: { value, currency: 'USD', num_items: lines.reduce((n, i) => n + i.quantity, 0) } },
     ga: { transaction_id: number, value, currency: 'USD', tax, shipping, items },
   }
 }
