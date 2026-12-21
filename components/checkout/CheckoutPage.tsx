@@ -107,8 +107,7 @@ import {
   rememberCheckoutKind,
   forgetCheckoutKind,
   cartAfterPaid,
-  PAID_HERE_KEY,
-  paidHereNote,
+  leaveForDone,
   fieldToFix,
   pressMessageStands,
   storageKeysFor,
@@ -147,6 +146,11 @@ let arrivalTracked = false
 const SHIPPING_RETRY_DELAYS = [3000, 8000]
 
 type Actions = StripeCheckoutLoadActionsSuccess
+
+/** Every way from this page to the done page after a payment: the paid-here note, then the address (`leaveForDone`). */
+function goDone(statusToken: string, lines: number) {
+  leaveForDone({ statusToken, lines, store: (key, value) => window.sessionStorage.setItem(key, value), go: (address) => window.location.replace(address) })
+}
 
 /** Marks a status token as a cart's or a link's checkout (by a short stamp), so the done page knows what to clear. */
 function rememberKind(statusToken: string, kind: 'cart' | 'link') {
@@ -379,7 +383,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     if (result.kind === 'empty' || result.kind === 'not_found') forgetCheckout()
     if (result.kind === 'closed' && result.statusToken) {
       rememberKind(result.statusToken, asLink ? 'link' : 'cart')
-      window.location.replace(`/checkout/done?t=${encodeURIComponent(result.statusToken)}`)
+      // Admin says this checkout is paid: the note goes with it (the done page must not believe a kept "open")
+      goDone(result.statusToken, psRef.current.start?.lines.length ?? 0)
       return false
     }
     if (result.kind !== 'ok') return false
@@ -551,7 +556,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     if (token) {
       const status = await getStatus(token)
       if (status.kind === 'order' || status.kind === 'confirming') {
-        window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
+        goDone(token, psRef.current.start?.lines.length ?? 0)
         return
       }
     }
@@ -982,12 +987,11 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     }
   }
 
-  // Leaving for the done page as paid, a cart's or a link's: the note first (this tab saw the payment made, so the
-  // done page does not believe an "open" that admin kept from a moment before), then the cart, then the page goes.
+  // Leaving for the done page as paid, a cart's or a link's: the cart first, then the one exit (it writes the note:
+  // this tab saw the payment made, so the done page does not believe an "open" that admin kept from a moment before).
   const leaveAsPaid = (paid: readonly { variantId: string | null; quantity: number }[], token: string) => {
-    try { window.sessionStorage.setItem(PAID_HERE_KEY, paidHereNote(token, paid.length)) } catch { /* storage blocked: the done page asks as before */ }
     paidLeavesCart(paid, token)
-    window.location.replace(`/checkout/done?t=${encodeURIComponent(token)}`)
+    goDone(token, paid.length)
   }
 
   const pay = async () => {

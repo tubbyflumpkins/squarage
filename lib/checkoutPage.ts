@@ -968,6 +968,20 @@ export function pressMessageStands(message: string | null, now: { ok: true } | {
 }
 
 /**
+ * The one way from the checkout page to the done page once admin or Stripe has said the payment was made
+ * (the confirm's success, admin's answer after an unclear confirm, a start answer of `closed`, the
+ * recovery's status): the note first, then the address. With storage blocked the page still goes.
+ */
+export function leaveForDone(i: { statusToken: string; lines: number; store: (key: string, value: string) => void; go: (address: string) => void }): void {
+  try {
+    i.store(PAID_HERE_KEY, paidHereNote(i.statusToken, i.lines))
+  } catch {
+    // storage blocked: the done page asks as it did before the note
+  }
+  i.go(`/checkout/done?t=${encodeURIComponent(i.statusToken)}`)
+}
+
+/**
  * Where a refused press puts the focus: the first field with a problem, in the form's order. An email that
  * is valid but not the card form's (the page could not hand it over) is something to fix as well, so the
  * press points at it instead of nowhere.
