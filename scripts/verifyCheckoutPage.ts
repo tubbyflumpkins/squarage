@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseStartAnswer, parseShippingAnswer, type StartData } from '../lib/checkout'
 import * as checkoutClient from '../lib/checkoutClient'
+import * as pagePure from '../lib/checkoutPage'
 import { send, START_SEND_LIMIT_MS, SEND_LIMIT_MS } from '../lib/checkoutClient'
 import {
   POLL_GIVE_UP_MS,
@@ -96,6 +97,81 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('reload: the form is filled from shipTo', shipTo !== null && addressComplete({ ...formFromShipTo(shipTo), name: 'N' }))
   const pickup = started({ delivery: 'pickup', shipping: { mode: 'pickup' } })
   check('pickup start sets the delivery', pickup.delivery === 'pickup')
+
+  // --- the Deliver / Pick up choice is kept for the tab, so a reload of a Pick up checkout keeps its session (site:I1) ---
+  // The page used to start every load with 'ship'. Admin compares the request with the row: another delivery is another
+  // order, so it replaced the session, and a new session holds no discount. The choice is kept in sessionStorage (the word
+  // only), the page starts with it, and admin then sees the same request and keeps the session. Never for a link.
+  {
+    type Pure = {
+      DELIVERY_CHOICE_KEY?: string
+      startingDelivery?: (stored: string | null | undefined, link: boolean) => 'ship' | 'pickup'
+      deliveryToKeep?: (i: { link: boolean; delivery: 'ship' | 'pickup' }) => string | null
+    }
+    const pure = pagePure as unknown as Pure
+    const KEY = pure.DELIVERY_CHOICE_KEY ?? ''
+    const startWith = pure.startingDelivery ?? (() => 'ship' as const)
+    const keep = pure.deliveryToKeep ?? (() => null)
+    check('delivery kept: the steps exist, under one sessionStorage key', typeof pure.startingDelivery === 'function' && typeof pure.deliveryToKeep === 'function' && KEY === 'squarage_checkout_delivery')
+    check('delivery kept: a cart\'s page starts with the kept word; nothing kept, or anything that is not the word, is Deliver', startWith('pickup', false) === 'pickup' && startWith('ship', false) === 'ship' && startWith(null, false) === 'ship' && startWith(undefined, false) === 'ship' && ['', 'PICKUP', ' pickup', '"pickup"', 'true', '{"delivery":"pickup"}'].every((raw) => startWith(raw, false) === 'ship'))
+    check('delivery kept: what is kept is the word and nothing else, the one admin answered with', keep({ link: false, delivery: 'pickup' }) === 'pickup' && keep({ link: false, delivery: 'ship' }) === 'ship')
+    check('delivery kept: never read and never written for a link', startWith('pickup', true) === 'ship' && keep({ link: true, delivery: 'pickup' }) === null && keep({ link: true, delivery: 'ship' }) === null)
+
+    // Admin, as far as this matters: one row per checkout id; the same lines and delivery keep the session, anything else replaces it.
+    // A code lives on the session it was applied on, so a replaced session has none.
+    const admin = (() => {
+      let row: { id: string; print: string; session: number; code: string | null } | null = null
+      let made = 0
+      const start = (request: { checkoutId: string | null; delivery: 'ship' | 'pickup'; lines: unknown }) => {
+        const print = JSON.stringify([request.delivery, request.lines])
+        if (!row || row.id !== request.checkoutId) row = { id: `ck_${made + 1}`, print, session: ++made, code: null }
+        else if (row.print !== print) row = { ...row, print, session: ++made, code: null }
+        return { checkoutId: row.id, delivery: request.delivery, clientSecret: `cs_${row.session}`, code: row.code }
+      }
+      const applyCode = (code: string) => { if (row) row.code = code }
+      return { start, applyCode, sessions: () => made }
+    })()
+    // One tab: its sessionStorage (lives through a reload) and the stored checkout id (localStorage, lives through it too)
+    const tab = new Map<string, string>()
+    let storedId: string | null = null
+    const lines = [{ variantId: 'v1', quantity: 2 }]
+    /** One page load of a cart's checkout: what it starts with, the state before any answer, the first call, what it keeps. */
+    const load = (startingAs?: 'ship') => {
+      const first = startingAs ?? startWith(tab.get(KEY) ?? null, false)
+      const before = pageReducer(initialState(), { type: 'kept', delivery: first } as never)
+      const answer = admin.start({ checkoutId: storedId, delivery: first, lines })
+      storedId = answer.checkoutId
+      const kept = keep({ link: false, delivery: answer.delivery })
+      if (kept !== null) tab.set(KEY, kept)
+      return { first, before, answer }
+    }
+    const choose = (delivery: 'ship' | 'pickup') => {
+      const answer = admin.start({ checkoutId: storedId, delivery, lines })
+      const kept = keep({ link: false, delivery: answer.delivery })
+      if (kept !== null) tab.set(KEY, kept)
+      return answer
+    }
+    const one = load()
+    const picked = choose('pickup')
+    admin.applyCode('WELCOME10-ABC123')
+    check('delivery kept: a first load starts with Deliver; choosing Pick up is a new session, and the tab now keeps the word "pickup" and nothing else', one.first === 'ship' && one.answer.clientSecret === 'cs_1' && picked.clientSecret === 'cs_2' && same([...tab.entries()], [[KEY, 'pickup']]))
+    const again = load()
+    check('delivery kept: a RELOAD of that Pick up checkout asks with the same checkout id and delivery "pickup"', again.first === 'pickup' && again.answer.checkoutId === one.answer.checkoutId && again.answer.delivery === 'pickup')
+    check('delivery kept: so admin keeps the session, and the discount on it is still there', again.answer.clientSecret === picked.clientSecret && again.answer.code === 'WELCOME10-ABC123' && admin.sessions() === 2)
+    check('delivery kept: the page holds "pickup" before the first answer too (a failed first start, tried again, asks the same way)', again.before.delivery === 'pickup' && again.before.phase === 'loading' && pageReducer(again.before, { type: 'start', result: parseStartAnswer(503, {}), titleOf }).delivery === 'pickup')
+    const old = load('ship')
+    check('delivery kept: the same reload the old way (always "ship") is what lost them: a third session with no code', old.answer.clientSecret === 'cs_3' && old.answer.code === null && admin.sessions() === 3)
+    check('delivery kept: a reload of a Deliver checkout is as before (the same session)', (() => { tab.clear(); storedId = null; const a = load(); const b = load(); return a.first === 'ship' && b.first === 'ship' && a.answer.clientSecret === b.answer.clientSecret && tab.get(KEY) === 'ship' })())
+    check('delivery kept: the kept word only moves the page before its first answer; after one, and on a link, the event does nothing', pageReducer(started(), { type: 'kept', delivery: 'pickup' } as never).delivery === 'ship' && pageReducer(initialState('ship', true), { type: 'kept', delivery: 'pickup' } as never).delivery === 'ship')
+
+    // cleared when the order is paid and when the checkout is forgotten; a link's checkout has no such key
+    const keys = (link: boolean) => pagePure.storageKeysFor(link) as unknown as { delivery?: string | null }
+    const donePlan = pagePure.donePlan
+    check('delivery kept: a cart\'s keys name it and a link\'s do not; the done page clears it for a cart\'s paid order only', keys(false).delivery === KEY && keys(true).delivery === null && donePlan('cart').session.includes(KEY) && !donePlan('link').session.includes(KEY) && !donePlan(null).session.includes(KEY))
+    const page = readFileSync(join(__dirname, '..', 'components/checkout/CheckoutPage.tsx'), 'utf8')
+    check('delivery kept (page): the first start of a cart\'s checkout reads it, tells the page, and asks with it; a link\'s still asks to ship', /const startWith = startingDelivery\(keptDelivery, false\)\s*dispatch\(\{ type: 'kept', delivery: startWith \}\)/.test(page) && /const first = await buildStart\(startWith\)/.test(page) && (page.match(/await buildStart\('ship'\)/g) ?? []).length === 1 && page.indexOf("await buildStart('ship')") < page.indexOf('const first = await buildStart(startWith)'))
+    check('delivery kept (page): every ok answer of a cart\'s start writes the word admin answered with; forgetting the checkout removes it (and so does a card payment, which forgets it)', /const keep = deliveryToKeep\(\{ link: asLink, delivery: d\.delivery \}\)\s*if \(keep !== null\) try \{ window\.sessionStorage\.setItem\(DELIVERY_CHOICE_KEY, keep\) \}/.test(page) && /if \(keys\.delivery\) window\.sessionStorage\.removeItem\(keys\.delivery\)/.test(page) && /void replaceLines\(cartAfterPaid\(storedLines\(\), paid\)\)\s*forgetCheckout\(\)/.test(page) && (page.match(/DELIVERY_CHOICE_KEY/g) ?? []).length === 3)
+  }
 
   // shipping answers, with several offers
   const many = parseShippingAnswer(200, {

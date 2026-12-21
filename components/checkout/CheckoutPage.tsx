@@ -108,6 +108,9 @@ import {
   forgetCheckoutKind,
   cartAfterPaid,
   leaveForDone,
+  DELIVERY_CHOICE_KEY,
+  startingDelivery,
+  deliveryToKeep,
   sessionComparable,
   fieldToFix,
   pressMessageStands,
@@ -319,6 +322,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     try {
       const keys = storageKeysFor(linkRef.current !== null)
       window.sessionStorage.removeItem(keys.initiated)
+      // The Deliver / Pick up choice goes with the checkout it was made for (a link has none)
+      if (keys.delivery) window.sessionStorage.removeItem(keys.delivery)
       window.localStorage.removeItem(keys.record)
     } catch {
       // nothing to forget
@@ -425,6 +430,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     persist()
     // A link's order is told apart from a cart's on the done page by this mark (the cart is then left alone)
     rememberKind(d.statusToken, asLink ? 'link' : 'cart')
+    // The delivery admin holds for this cart's checkout is kept for the tab (the word only), so a reload asks the
+    // same way and admin keeps the session, and with it the discount. Never for a link.
+    const keep = deliveryToKeep({ link: asLink, delivery: d.delivery })
+    if (keep !== null) try { window.sessionStorage.setItem(DELIVERY_CHOICE_KEY, keep) } catch { /* storage blocked: a reload starts with Deliver, as before */ }
 
     // The browser's cart follows what admin froze (a gone item out, a clamped quantity). A link's checkout never reads or changes the cart.
     if (!asLink) {
@@ -529,6 +538,13 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       checkoutIdRef.current = stored.checkoutId
       expiresAtRef.current = stored.expiresAt
       if (stored.email) { emailRef.current = stored.email; setEmail(stored.email) }
+      // The Deliver / Pick up choice this tab made for its checkout: the page starts with it, so a reload of a
+      // Pick up checkout asks admin the same way and keeps its session. (Read here, not in the reducer's first
+      // state: the server's first paint cannot read the tab's storage. Never for a link: it returned above.)
+      let keptDelivery: string | null = null
+      try { keptDelivery = window.sessionStorage.getItem(DELIVERY_CHOICE_KEY) } catch { /* storage blocked: Deliver */ }
+      const startWith = startingDelivery(keptDelivery, false)
+      dispatch({ type: 'kept', delivery: startWith })
       const lines = storedLines()
       if (lines.length === 0) { dispatch({ type: 'start', result: { kind: 'empty' }, titleOf: () => null }); return }
       setGhostLines(Math.min(lines.length, 4))
@@ -552,7 +568,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       } catch {
         // titles are only for a notice
       }
-      const first = await buildStart('ship')
+      const first = await buildStart(startWith)
       const result = await postStart(first.request)
       if (alive) applyStart(result, first.sent)
     })()

@@ -155,7 +155,7 @@ export function forgetCheckoutKind(raw: string | null | undefined, statusToken: 
  * knows it was a cart's: a link's order, or one with no mark, leaves the cart and the cart's checkout alone.
  */
 export function donePlan(kind: CheckoutKind | null): { clearCart: boolean; local: string[]; session: string[] } {
-  if (kind === 'cart') return { clearCart: true, local: [CHECKOUT_STORAGE_KEY], session: [INITIATED_KEY] }
+  if (kind === 'cart') return { clearCart: true, local: [CHECKOUT_STORAGE_KEY], session: [INITIATED_KEY, DELIVERY_CHOICE_KEY] }
   if (kind === 'link') return { clearCart: false, local: [LINK_STORAGE_KEY], session: [LINK_INITIATED_KEY] }
   return { clearCart: false, local: [], session: [] }
 }
@@ -170,8 +170,37 @@ export function doneEmptiesNow(answerKind: string | null | undefined): boolean {
   return answerKind === 'order' || answerKind === 'confirming'
 }
 
-/** The keys a checkout of this kind stores its record and its InitiateCheckout mark under. */
-export const storageKeysFor = (asLink: boolean) => (asLink ? { record: LINK_STORAGE_KEY, initiated: LINK_INITIATED_KEY } : { record: CHECKOUT_STORAGE_KEY, initiated: INITIATED_KEY })
+/**
+ * sessionStorage: the Deliver / Pick up choice of a cart's checkout in this tab. The word only ('ship' or
+ * 'pickup'), nothing else. Cleared when the order is paid and when the checkout is forgotten. A link has none.
+ */
+export const DELIVERY_CHOICE_KEY = 'squarage_checkout_delivery'
+
+/**
+ * The keys a checkout of this kind stores its record, its InitiateCheckout mark and its delivery choice
+ * under. A link has no delivery choice (admin sets its shape), so no key: nothing is read or written for it.
+ */
+export const storageKeysFor = (asLink: boolean): { record: string; initiated: string; delivery: string | null } =>
+  asLink
+    ? { record: LINK_STORAGE_KEY, initiated: LINK_INITIATED_KEY, delivery: null }
+    : { record: CHECKOUT_STORAGE_KEY, initiated: INITIATED_KEY, delivery: DELIVERY_CHOICE_KEY }
+
+/**
+ * The delivery a page load starts with: the word this tab kept for a cart's checkout, else Deliver.
+ * Admin compares a start request with the checkout's row, and another delivery is another order: it
+ * replaces the session, and a new session holds no discount. A reload of a Pick up checkout that asked
+ * to ship lost the choice and the code; one that asks with the kept word keeps its session. A link
+ * always asks to ship (admin decides its shape), whatever is stored.
+ */
+export function startingDelivery(stored: string | null | undefined, link: boolean): Delivery {
+  return !link && stored === 'pickup' ? 'pickup' : 'ship'
+}
+
+/** What an ok start answer leaves kept for the tab: the delivery admin answered with, for a cart's checkout. Null (write nothing) for a link. */
+export function deliveryToKeep(i: { link: boolean; delivery: Delivery }): Delivery | null {
+  if (i.link) return null
+  return i.delivery === 'pickup' ? 'pickup' : 'ship'
+}
 
 // --- a line's picture ---------------------------------------------------------------------------
 
@@ -446,6 +475,8 @@ export type PageEvent =
   | { type: 'picked'; id: string }
   | { type: 'addressEdited' }
   | { type: 'busy'; on: boolean }
+  /** The delivery this tab kept for its cart's checkout (startingDelivery), told to the page before its first start call. */
+  | { type: 'kept'; delivery: Delivery }
 
 /** What a start answer does to the page: the frozen order, a notice for each change, the offers a reload brings back. */
 export function pageReducer(state: PageState, event: PageEvent): PageState {
@@ -492,6 +523,9 @@ export function pageReducer(state: PageState, event: PageEvent): PageState {
       return { ...state, selectedId: event.id }
     case 'busy':
       return { ...state, busy: Math.max(0, state.busy + (event.on ? 1 : -1)) }
+    case 'kept':
+      // Only before the first answer, and never for a link: afterwards the delivery is admin's answer
+      return state.start === null && state.phase === 'loading' && !state.link ? { ...state, delivery: event.delivery } : state
     case 'addressEdited':
       // The offers stay as they are: whether they still belong to the address typed is derived
       // (offersStale), so an edit that is undone brings the choice back with its selection.

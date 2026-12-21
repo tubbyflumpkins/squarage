@@ -28,8 +28,11 @@ import {
   donePlan,
   doneEmptiesNow,
   storageKeysFor,
+  startingDelivery,
+  deliveryToKeep,
   CHECKOUT_KINDS_KEY,
   INITIATED_KEY,
+  DELIVERY_CHOICE_KEY,
   LINK_INITIATED_KEY,
   designHref,
   initialState,
@@ -125,10 +128,11 @@ async function main() {
   check('done: the clearing happens as soon as admin says the order exists or the payment is being confirmed, never on a failed or open answer', doneEmptiesNow('order') && doneEmptiesNow('confirming') && ['open', 'expired', 'not_found', 'retry', null, undefined].every((kind) => !doneEmptiesNow(kind)))
   check('done: the page acts on the answer itself (not on its own waiting view), clears once and reports the purchase once', (() => { const doneSrc = readFileSync(join(__dirname, '..', 'components/checkout/DonePage.tsx'), 'utf8'); return /if \(doneEmptiesNow\(answer\.kind\) && !cleared\.current\) \{\s*cleared\.current = true\s*const plan = donePlan\(kind\)/.test(doneSrc) && /if \(!reported\.current && answer\.kind === 'order' && \['paid', 'shipped', 'delivered'\]\.includes\(answer\.order\.state\)\) \{\s*reported\.current = true\s*void reportPurchase\(token, answer\.order, kind\)/.test(doneSrc) && (doneSrc.match(/clearCart\(\)/g) ?? []).length === 1 && (doneSrc.match(/reportPurchase\(/g) ?? []).length === 1 })())
   check('done: a link\'s order with its mark leaves the cart and the cart\'s checkout, clears the link\'s own', (() => { const p = donePlan(checkoutKindOf(marks('link'), ST)); return !p.clearCart && same(p.local, [LINK_STORAGE_KEY]) && same(p.session, [LINK_INITIATED_KEY]) })())
-  check('done: a cart\'s order with its mark empties the cart and the cart\'s checkout', (() => { const p = donePlan(checkoutKindOf(marks('cart'), ST)); return p.clearCart && same(p.local, [CHECKOUT_STORAGE_KEY]) && same(p.session, [INITIATED_KEY]) })())
+  check('done: a cart\'s order with its mark empties the cart and the cart\'s checkout', (() => { const p = donePlan(checkoutKindOf(marks('cart'), ST)); return p.clearCart && same(p.local, [CHECKOUT_STORAGE_KEY]) && same(p.session, [INITIATED_KEY, DELIVERY_CHOICE_KEY]) })())
   check('done: a link\'s order whose mark is gone (evicted, cleared) leaves the cart: nothing is cleared', (() => { const p = donePlan(checkoutKindOf(null, ST)); return !p.clearCart && p.local.length === 0 && p.session.length === 0 })())
   check('done: a cart\'s order whose mark is gone leaves the cart too (the lesser harm), clearing nothing', (() => { const evicted = marks('cart'); const gone = forgetCheckoutKind(evicted, ST); const p = donePlan(checkoutKindOf(gone, ST)); return !p.clearCart && p.local.length === 0 })())
-  check('keys: a link stores under its own keys and a cart under the cart\'s', same(storageKeysFor(true), { record: LINK_STORAGE_KEY, initiated: LINK_INITIATED_KEY }) && same(storageKeysFor(false), { record: CHECKOUT_STORAGE_KEY, initiated: INITIATED_KEY }) && CHECKOUT_KINDS_KEY.length > 0)
+  check('keys: a link stores under its own keys and a cart under the cart\'s', same(storageKeysFor(true), { record: LINK_STORAGE_KEY, initiated: LINK_INITIATED_KEY, delivery: null }) && same(storageKeysFor(false), { record: CHECKOUT_STORAGE_KEY, initiated: INITIATED_KEY, delivery: DELIVERY_CHOICE_KEY }) && CHECKOUT_KINDS_KEY.length > 0)
+  check('delivery choice: a link\'s checkout never reads or writes the tab\'s Deliver / Pick up word, and its paid order leaves a cart\'s word alone', startingDelivery('pickup', true) === 'ship' && deliveryToKeep({ link: true, delivery: 'pickup' }) === null && storageKeysFor(true).delivery === null && !donePlan('link').session.includes(DELIVERY_CHOICE_KEY) && /const first = await buildStart\('ship'\)\s*const result = await postStart\(first\.request\)\s*if \(alive\) applyStart\(result, first\.sent\)\s*return\s*\}/.test(read('components/checkout/CheckoutPage.tsx')))
 
   // --- the state for each shipping mode ---
   const fresh = initialState('ship', true)
