@@ -1261,6 +1261,91 @@ export function discountLine(call: 'apply' | 'remove', outcome: ReturnType<typeo
   return outcome === 'refused' ? DISCOUNT_REFUSED : DISCOUNT_NOT_CHECKED
 }
 
+// The box's calls and the code's memory: every decision of the page about a code, in the order it is made.
+// The page (components/checkout/CheckoutPage.tsx) only carries these out: it holds the memory in a ref and
+// the field, the note and the session in state. Checked in scripts/verifyCheckoutPage.ts by running them
+// with the real turn chain (`createTurns`) and stand-ins for the card form.
+
+/** The code the page remembers and the session (its client secret) it was last seen on. In memory only. */
+export type CodeMemory = { code: string; secret: string | null } | null
+
+/**
+ * Whether a call of the box (Apply, Remove, the page's own re-apply) may be made at all. Never for a link
+ * (Stripe.js throws there), never while a payment is being made, one at a time, and never an empty string
+ * or one with a space around it (Stripe.js takes '' as "remove the code" and answers success). The handler
+ * asks this itself: it does not depend on the controls being locked.
+ */
+export function mayChangeCode(i: { link: boolean; paying: boolean; codeBusy: boolean; hasActions: boolean; code: string | null }): boolean {
+  if (i.code !== null && typedCode(i.code) !== i.code) return false
+  return !i.link && !i.paying && !i.codeBusy && i.hasActions
+}
+
+/** What the page does after a call of the box. */
+export type CodeStep = {
+  /** The memory from now on. */
+  memory: CodeMemory
+  /** What the field holds from now on; null leaves what is typed. */
+  field: string | null
+  /** The line under the box (null: none). */
+  note: string | null
+  /** A code was applied: the one that came in the address has done its work and fills no field again. */
+  forgetArrival: boolean
+  /** The session can no longer be used: the page starts again. */
+  recover: boolean
+}
+
+/**
+ * After a call of the box. `again` is the page's own re-apply; `secret` is the session the call is counted
+ * for. A code Stripe took is remembered with that session; a Remove it took forgets it. A re-apply that did
+ * not go through is never tried again: the code is forgotten and the field comes back holding it.
+ */
+export function afterCodeCall(i: { code: string | null; again: boolean; outcome: ReturnType<typeof afterDiscountCall>; secret: string | null; memory: CodeMemory }): CodeStep {
+  const note = discountLine(i.code !== null ? 'apply' : 'remove', i.outcome)
+  const recover = i.outcome === 'inactive'
+  if (i.outcome === 'done') return { memory: i.code !== null ? { code: i.code, secret: i.secret } : null, field: '', note, forgetArrival: i.code !== null, recover }
+  if (i.again) return { memory: null, field: i.code, note, forgetArrival: false, recover }
+  return { memory: i.memory, field: null, note, forgetArrival: false, recover }
+}
+
+/** The answer of Stripe.js's two calls, as far as the page reads it. */
+export type CodeAnswer<S> = { type: 'success'; session: S } | { type: 'error'; error: { message?: string | null; code?: string | null } }
+/** The two calls of the card form's object the box makes. */
+export type CodeActions<S> = { applyPromotionCode: (code: string) => Promise<CodeAnswer<S>>; removePromotionCode: () => Promise<CodeAnswer<S>> }
+
+/**
+ * One call of the box, from the queue to what the page then does. It waits its turn in the page's one queue
+ * (`inTurn`), takes the card form's object as it is WHEN THE TURN COMES (a call before this one may have
+ * replaced it), makes Stripe.js's own call, and reads the answer (`afterDiscountCall`, `afterCodeCall`).
+ * `used` is the object the call was made on and `session` the session Stripe answered with: the page draws
+ * it only while that object is still the one it holds.
+ */
+export async function runCodeCall<S>(i: {
+  /** The code to apply, or null to remove the one applied. */
+  code: string | null
+  again: boolean
+  inTurn: <T>(link: () => Promise<T>, onStall: () => T) => Promise<T>
+  /** The card form's object and its session's client secret, as the page holds them when asked. */
+  current: () => { actions: CodeActions<S> | null; secret: string | null }
+  /** The memory as it is when the call has ended. */
+  memory: () => CodeMemory
+}): Promise<{ step: CodeStep; used: CodeActions<S> | null; session: S | null }> {
+  let used: CodeActions<S> | null = null
+  const answer = await i.inTurn<CodeAnswer<S> | ReturnType<typeof thrownDiscountAnswer>>(async () => {
+    const actions = (used = i.current().actions)
+    return actions ? (i.code !== null ? actions.applyPromotionCode(i.code) : actions.removePromotionCode()) : null
+  }, () => null).catch(thrownDiscountAnswer)
+  const step = afterCodeCall({ code: i.code, again: i.again, outcome: afterDiscountCall(answer), secret: i.current().secret, memory: i.memory() })
+  return { step, used, session: answer !== null && answer.type === 'success' ? answer.session : null }
+}
+
+/**
+ * What a loaded session teaches: the code is the session's, not the page's, so whatever a session names is
+ * what is remembered, with that session (after a reload too). Otherwise the memory stays as it is.
+ */
+export function learnCode(memory: CodeMemory, i: { ready: boolean; discount: SessionDiscount; secret: string | null }): CodeMemory {
+  return i.ready && i.discount.applied && i.discount.code !== null ? { code: i.discount.code, secret: i.secret } : memory
+}
+
 /**
  * The code the session holds is remembered in the page's memory only (never in storage), with the session it
  * was on. Stripe keeps a code through every update of ONE session, but a session admin replaces (a delivery
@@ -1288,6 +1373,31 @@ export function reapplyStep(i: {
   if (i.link || i.remembered === null || i.applied) return { do: 'nothing', owed: false }
   if (!i.newSession) return { do: i.ready ? 'hand_back' : 'nothing', owed: false }
   return { do: i.ready && i.idle ? 'apply' : 'nothing', owed: true }
+}
+
+/**
+ * Where the code stands for the session the page now holds: what is remembered from now on, what the page
+ * does about it, and whether Pay waits. It is asked on every render (for Pay) and carried out by ONE effect
+ * (which writes `memory`, puts `code` back in an empty field for `hand_back`, or makes the re-apply for
+ * `apply`). While a call of the box is out (`codeBusy`) nothing is started beside it.
+ */
+export function settleCode(memory: CodeMemory, i: {
+  link: boolean
+  /** The card form has loaded and reads its session. */
+  ready: boolean
+  /** What that session holds (sessionDiscount). */
+  discount: SessionDiscount
+  /** The page's session (its client secret). */
+  secret: string | null
+  /** Nothing that changes the session is out, no payment is being made, no edit of the order is waiting. */
+  idle: boolean
+  codeBusy: boolean
+}): { memory: CodeMemory; do: 'nothing' | 'apply' | 'hand_back'; owed: boolean; code: string | null } {
+  const learned = learnCode(memory, i)
+  const step = reapplyStep({ link: i.link, remembered: learned?.code ?? null, newSession: learned !== null && learned.secret !== i.secret, applied: i.discount.applied, ready: i.ready, idle: i.idle })
+  if (learned === null || i.codeBusy || step.do === 'nothing') return { memory: learned, do: 'nothing', owed: step.owed, code: null }
+  if (step.do === 'hand_back') return { memory: null, do: 'hand_back', owed: false, code: learned.code }
+  return { memory: learned, do: 'apply', owed: true, code: learned.code }
 }
 
 /**

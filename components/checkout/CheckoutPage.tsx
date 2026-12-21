@@ -129,13 +129,14 @@ import {
   DISCOUNT_REFUSED,
   codeLostAtConfirm,
   pressHadDiscount,
-  afterDiscountCall,
   discountBoxShown,
-  discountLine,
-  reapplyStep,
+  mayChangeCode,
+  runCodeCall,
+  type CodeMemory,
+  type CodeStep,
+  settleCode,
   sessionDiscount,
   startingCode,
-  thrownDiscountAnswer,
   typedCode,
   type AddressForm,
   type FieldKey,
@@ -253,8 +254,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const codeBusy = useRef(false) // an apply or a remove is out
   const codePrefilled = useRef(false)
   // The code the session holds, and the session (its client secret) it was last seen on. In this memory only:
-  // never in storage, never in the stored record. The ONE place a re-apply reads (`reapplyStep`, followed by one effect below).
-  const rememberedCode = useRef<{ code: string; secret: string | null } | null>(null)
+  // never in storage, never in the stored record. The ONE place a re-apply reads (`settleCode`, carried out by one effect below).
+  const rememberedCode = useRef<CodeMemory>(null)
   // A custom link's checkout (/checkout?link=...&option=...). The token lives in this component's memory
   // only: storage holds a hash of it, never the token. null: the cart's checkout, exactly as before.
   const [linkView, setLinkView] = useState<LinkRef | null>(null)
@@ -941,34 +942,26 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
    * Apply (`code`) or Remove (null), in the page's one queue like every other call that changes the session,
    * so Pay is refused while it is out. `again`: the page's own re-apply of the remembered code.
    */
+  /** What a step of the code's memory asks of the page: the one place its ref, field, note and stored arrival are written from a step. */
+  const takeCodeStep = (step: CodeStep) => {
+    rememberedCode.current = step.memory
+    if (step.field !== null) setCodeInput(step.field)
+    setCodeNote(step.note)
+    if (step.forgetArrival) { try { window.sessionStorage.removeItem(ARRIVED_CODE_KEY) } catch { /* storage blocked */ } }
+  }
   const changeCode = async (code: string | null, again = false) => {
-    // Never an empty string: Stripe.js takes one as "remove the code" and answers success
-    if (code !== null && typedCode(code) !== code) return
-    // Never for a link, never while a payment is being made, one at a time (the handler must not depend on the controls being locked)
-    if (linkRef.current || payingRef.current || codeBusy.current || !actionsRef.current) return
+    if (!mayChangeCode({ link: !!linkRef.current, paying: payingRef.current, codeBusy: codeBusy.current, hasActions: actionsRef.current !== null, code })) return
     codeBusy.current = true
     setCodeWorking(true)
     setCodeNote(null)
     if (!again) { setPayError(null); setPressMessage(null) } // the customer acted: a notice has said its piece
     try {
-      // The card form's object as it is when the turn comes (an update before this one may have replaced it)
-      let used: Actions | null = null
-      const answer = await inTurn(async () => { const actions = (used = actionsRef.current); return actions ? (code !== null ? actions.applyPromotionCode(code) : actions.removePromotionCode()) : null }, () => null).catch(thrownDiscountAnswer)
-      const outcome = afterDiscountCall(answer)
-      if (outcome === 'done') {
-        rememberedCode.current = code !== null ? { code, secret: psRef.current.clientSecret } : null
-        setCodeInput('')
-        // A code was applied here: the one that came in the address has done its work and fills no field again
-        if (code !== null) { try { window.sessionStorage.removeItem(ARRIVED_CODE_KEY) } catch { /* storage blocked */ } }
-        // The session with the change in it, at once (the form's change event says the same)
-        if (answer?.type === 'success' && used !== null && actionsRef.current === used) setSession(answer.session)
-      } else if (again) {
-        // The page's own re-apply did not go through: the field comes back holding the code, and it is not tried again
-        rememberedCode.current = null
-        if (code !== null) setCodeInput(code)
-      }
-      setCodeNote(discountLine(code !== null ? 'apply' : 'remove', outcome))
-      if (outcome === 'inactive') await recover()
+      // The call, in the page's one queue, and what it leads to: all of it is `runCodeCall` (lib/checkoutPage.ts)
+      const done = await runCodeCall({ code, again, inTurn, current: () => ({ actions: actionsRef.current, secret: psRef.current.clientSecret }), memory: () => rememberedCode.current })
+      takeCodeStep(done.step)
+      // The session with the change in it, at once (the form's change event says the same), while its object is still the page's
+      if (done.session !== null && done.used !== null && actionsRef.current === done.used) setSession(done.session)
+      if (done.step.recover) await recover()
     } finally {
       codeBusy.current = false
       setCodeWorking(false)
@@ -997,9 +990,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const sessionFacts = { delivery, preTaxCents: charge.preTaxCents, discountCents: charge.discountCents, sessionSubtotalCents: charge.sessionSubtotalCents, link: linkView !== null || ps.link, subtotalCents: ps.start?.subtotalCents ?? null, sessionOptionId: session?.shipping?.shippingOption?.id ?? null, offers: ps.offers, currency: session?.currency }
   const matches = sessionMatchesOrder({ unread, ...sessionFacts })
   // The discount the session holds (Stripe's), and what becomes of the code when a session no longer holds it.
-  // `reapplyStep` is the ONE place that decides: on a new session it is applied again, once.
+  // `settleCode` is the ONE place that decides: on a new session it is applied again, once.
   const discount = sessionDiscount(session)
-  const reapply = reapplyStep({ link: linkView !== null || ps.link, remembered: rememberedCode.current?.code ?? null, newSession: rememberedCode.current !== null && rememberedCode.current.secret !== secret, applied: discount.applied, ready: actionsReady && session !== null, idle: !busy && !paying && orderState === 'ok' })
+  const codeFacts = { link: linkView !== null || ps.link, ready: actionsReady && session !== null, discount, secret, idle: !busy && !paying && orderState === 'ok' }
+  const codeNow = settleCode(rememberedCode.current, { ...codeFacts, codeBusy: false })
   const view = payView({
     delivery,
     settled,
@@ -1017,7 +1011,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     shipping: ps.shipping,
     offersStale,
     // (a remembered code about to be applied again counts: the total is about to change)
-    busy: busy || paying || reapply.owed,
+    busy: busy || paying || codeNow.owed,
     total,
     declined: cardError !== null, // Stripe's own refusal only: the page's press message never flips the reason beside Pay
   })
@@ -1053,7 +1047,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     return sessionMatchesOrder({ unread: unreadRef.current, delivery: current.delivery, preTaxCents: liveCharge.preTaxCents, discountCents: liveCharge.discountCents, sessionSubtotalCents: liveCharge.sessionSubtotalCents, link: linkRef.current !== null, subtotalCents: current.start?.subtotalCents ?? null, sessionOptionId: live?.shipping?.shippingOption?.id ?? null, offers: current.offers, currency: live?.currency })
   }
   // A remembered code is about to be applied again on a new session, read from the live session: as good as a call that is out
-  const codeOwed = () => reapplyStep({ link: linkRef.current !== null, remembered: rememberedCode.current?.code ?? null, newSession: rememberedCode.current !== null && rememberedCode.current.secret !== psRef.current.clientSecret, applied: sessionDiscount(actionsRef.current?.getSession()).applied, ready: false, idle: false }).owed
+  const codeOwed = () => settleCode(rememberedCode.current, { link: linkRef.current !== null, ready: false, discount: sessionDiscount(actionsRef.current?.getSession()), secret: psRef.current.clientSecret, idle: false, codeBusy: true }).owed
   const updateOut = () => sessionOut.current > 0 || syncing.current || shippingBusy.current || codeOwed()
   const freshEmail = () => sessionEmailIs(actionsRef.current?.getSession()?.email, emailRef.current)
   const firstLook = () => pressGate({ order: freshOrder(), sessionMatches: freshMatch(), updateOut: updateOut(), emailOnSession: freshEmail(), view, settled: freshSettled(), drawn: drawnFacts(), live: actionsRef.current ? liveFacts() : drawnFacts(), formKey: freshAddressKey() })
@@ -1398,16 +1392,15 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [failureDone])
 
-  // --- the remembered code: learned from the session that holds it; what `reapplyStep` decided above is done here, and only here ---
+  // --- the remembered code: what `settleCode` decided above is carried out here, and only here ---
   useEffect(() => {
-    // The code is the session's, not the page's: whatever a loaded session names is what is remembered (after a reload too)
-    if (actionsReady && discount.applied && discount.code !== null) { rememberedCode.current = { code: discount.code, secret }; return }
-    const code = rememberedCode.current?.code ?? null
-    if (code === null || codeBusy.current) return
-    if (reapply.do === 'apply') void changeCode(code, true)
-    if (reapply.do === 'hand_back') { rememberedCode.current = null; setCodeInput((typed) => typed || code) }
+    // Asked again with the memory as it is now (a call of the box may have ended since the render)
+    const now = settleCode(rememberedCode.current, { ...codeFacts, codeBusy: codeBusy.current })
+    rememberedCode.current = now.memory
+    if (now.do === 'apply' && now.code !== null) void changeCode(now.code, true)
+    if (now.do === 'hand_back' && now.code !== null) { const code = now.code; setCodeInput((typed) => typed || code) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reapply.do, session, actionsReady, secret])
+  }, [codeNow.do, session, actionsReady, secret])
 
   // The page's own controls: the cart is changed at once (the drawer and the cart icon follow, it is one cart),
   // the order panel shows the new count, and the checkout is updated by the same path as any other cart change.

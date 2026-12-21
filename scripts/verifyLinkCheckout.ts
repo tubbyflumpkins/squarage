@@ -48,6 +48,8 @@ import {
   CHECKOUT_STORAGE_KEY,
   type PageState,
   discountBoxShown,
+  mayChangeCode,
+  settleCode,
   reapplyStep,
   sessionMatchesOrder,
   chargeFacts,
@@ -237,16 +239,16 @@ async function main() {
     const parts = read('components/checkout/parts.tsx')
     check('discount: the box is not drawn for a link (the decision, and the page asks it for both of its link marks)', !discountBoxShown({ link: true }) && discountBoxShown({ link: false }) && /const codeBox = discountBoxShown\(\{ link: linkView !== null \|\| ps\.link \}\) \? \(/.test(page) && (page.match(/<DiscountBox /g) ?? []).length === 1 && /<DiscountBox [^\n]*\/>\s*<\/div>\s*\) : null/.test(page))
     check('discount: the box is the only thing that draws the field, Apply and Remove', (parts.match(/DISCOUNT_LABEL\}<\/label>/g) ?? []).length === 1 && !/DISCOUNT_(LABEL|APPLY|REMOVE)/.test(page) && !/Discount code/.test(page.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')))
-    check('discount: on a link the handler makes no call to Stripe.js: it returns before anything, and both calls are made only inside it', (() => {
+    check('discount: on a link the handler makes no call to Stripe.js: its first line asks the one rule, which refuses a link whatever else holds, and the calls exist nowhere in the page', (() => {
       const from = page.indexOf('const changeCode = async')
       const body = page.slice(from, page.indexOf('const applyCode ='))
-      const guard = body.indexOf('if (linkRef.current || payingRef.current || codeBusy.current || !actionsRef.current) return')
-      return from !== -1 && guard !== -1 && guard < body.indexOf('applyPromotionCode(') && guard < body.indexOf('removePromotionCode(') && guard < body.indexOf('inTurn(') && guard < body.indexOf('setCodeWorking(')
-        && (page.match(/applyPromotionCode\(/g) ?? []).length === 1 && (page.match(/removePromotionCode\(/g) ?? []).length === 1 && page.indexOf('applyPromotionCode(') > from && page.indexOf('applyPromotionCode(') < from + body.length
+      const guard = body.indexOf('if (!mayChangeCode({ link: !!linkRef.current, paying: payingRef.current, codeBusy: codeBusy.current, hasActions: actionsRef.current !== null, code })) return')
+      return from !== -1 && guard !== -1 && guard < body.indexOf('runCodeCall(') && guard < body.indexOf('setCodeWorking(') && !/applyPromotionCode|removePromotionCode/.test(page) && (page.match(/runCodeCall\(/g) ?? []).length === 1
+        && ['A1', null].every((code) => [true, false].every((paying) => [true, false].every((codeBusy) => [true, false].every((hasActions) => !mayChangeCode({ link: true, paying, codeBusy, hasActions, code })))))
     })())
     check('discount: a link\'s first load fills no field: the prefill is in the cart\'s branch, after the link\'s has returned', firstLoad.indexOf('setCodeInput(startingCode(') > firstLoad.indexOf('let raw: string | null = null') && firstLoad.indexOf('let raw: string | null = null') > firstLoad.indexOf("params.kind === 'link'") && (page.match(/setCodeInput\(startingCode\(/g) ?? []).length === 1)
     check('discount: a link\'s start request carries no code, and no request of the page does (the schema refuses an unknown key on a link, and the page builds none)', (() => { const build = page.slice(page.indexOf('const buildStart'), page.indexOf('const titlesBefore')); return build.length > 500 && !/code|discount|promo/i.test(build.replace(/postal_code/g, '')) && !startRequestSchema.safeParse({ delivery: 'ship', link: { token: 'a'.repeat(22), option: 1, discount: 'X' } }).success && startRequestSchema.safeParse({ delivery: 'ship', link: { token: 'a'.repeat(22), option: 1 } }).success })())
-    check('discount: a remembered code is never applied again or handed back on a link, whatever else holds', [true, false].every((newSession) => [true, false].every((applied) => [true, false].every((ready) => same(reapplyStep({ newSession, link: true, remembered: 'WELCOME10-ABC123', applied, ready, idle: true }), { do: 'nothing', owed: false })))))
+    check('discount: a remembered code is never applied again or handed back on a link, whatever else holds', [true, false].every((newSession) => [true, false].every((applied) => [true, false].every((ready) => same(reapplyStep({ newSession, link: true, remembered: 'WELCOME10-ABC123', applied, ready, idle: true }), { do: 'nothing', owed: false })))) && [true, false].every((ready) => [true, false].every((applied) => { const now = settleCode({ code: 'WELCOME10-ABC123', secret: 's1' }, { link: true, ready, discount: { applied, cents: applied ? 100 : 0, amount: null, code: null }, secret: 's2', idle: true, codeBusy: false }); return now.do === 'nothing' && !now.owed })))
     // Stripe would refuse the call on a link's session (it is made without allow_promotion_codes); should one hold a discount all the same, Pay is refused
     const linkSession = { total: { total: { minorUnitsAmount: 90000 + 9500 }, taxExclusive: { minorUnitsAmount: 0 }, discount: { minorUnitsAmount: 10000 }, subtotal: { minorUnitsAmount: 100000 } }, shipping: { shippingOption: { id: 'f' } } }
     const facts = chargeFacts(linkSession)
