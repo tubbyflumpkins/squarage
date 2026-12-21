@@ -916,8 +916,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   // Whether the offers, the session's shipping and its total belong to the address in the form
   const settled = settledState({ delivery, formKey: addressComplete(form) ? addressKey(form) : null, postedKey, posting: ps.shipping === 'working', shipping: ps.shipping, failedKey })
   const orderState: OrderSettled = orderView?.state ?? 'ok'
-  // The card form's total is the total of the lines and the delivery the page shows (and the form has read the session)
-  const sessionFacts = { delivery, preTaxCents: chargeFacts(session).preTaxCents, subtotalCents: ps.start?.subtotalCents ?? null, sessionOptionId: session?.shipping?.shippingOption?.id ?? null, offers: ps.offers, currency: session?.currency }
+  // The card form's total is the total of the lines and the delivery the page shows (and the form has read the session).
+  // A discount is the session's own figure (Stripe's), never the page's; a link's checkout takes none.
+  const charge = chargeFacts(session)
+  const sessionFacts = { delivery, preTaxCents: charge.preTaxCents, discountCents: charge.discountCents, sessionSubtotalCents: charge.sessionSubtotalCents, link: linkView !== null || ps.link, subtotalCents: ps.start?.subtotalCents ?? null, sessionOptionId: session?.shipping?.shippingOption?.id ?? null, offers: ps.offers, currency: session?.currency }
   const matches = sessionMatchesOrder({ unread, ...sessionFacts })
   const view = payView({
     delivery,
@@ -966,8 +968,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const freshMatch = (): boolean => {
     const current = psRef.current
     const live = actionsRef.current?.getSession() ?? null
+    const liveCharge = chargeFacts(live)
     // (no session or no order yet is not judged, but an unread session is refused whatever else is known)
-    return sessionMatchesOrder({ unread: unreadRef.current, delivery: current.delivery, preTaxCents: chargeFacts(live).preTaxCents, subtotalCents: current.start?.subtotalCents ?? null, sessionOptionId: live?.shipping?.shippingOption?.id ?? null, offers: current.offers, currency: live?.currency })
+    return sessionMatchesOrder({ unread: unreadRef.current, delivery: current.delivery, preTaxCents: liveCharge.preTaxCents, discountCents: liveCharge.discountCents, sessionSubtotalCents: liveCharge.sessionSubtotalCents, link: linkRef.current !== null, subtotalCents: current.start?.subtotalCents ?? null, sessionOptionId: live?.shipping?.shippingOption?.id ?? null, offers: current.offers, currency: live?.currency })
   }
   const updateOut = () => sessionOut.current > 0 || syncing.current || shippingBusy.current
   const freshEmail = () => sessionEmailIs(actionsRef.current?.getSession()?.email, emailRef.current)

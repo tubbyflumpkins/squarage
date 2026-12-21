@@ -733,16 +733,41 @@ export type PayGate =
  * delivery option. Tax moving alone (a pickup's tax appears only once the card's ZIP is typed) is not
  * a change the customer needs to confirm; the goods, the shipping and the option are.
  */
-export type ChargeFacts = { preTaxCents: number | null; optionId: string | null }
+export type ChargeFacts = {
+  preTaxCents: number | null
+  optionId: string | null
+  /**
+   * Stripe's own discount on the session (`total.discount`), in cents: 0 when the session has none, null when
+   * it names one that cannot be read. Never a figure of the page's or the browser's. Left out: none (0).
+   */
+  discountCents?: number | null
+  /** The session's own subtotal (`total.subtotal`: its lines before any discount), null when it cannot be read. */
+  sessionSubtotalCents?: number | null
+}
 
-type SessionLike = { total?: { total?: { minorUnitsAmount?: number }; taxExclusive?: { minorUnitsAmount?: number } } | null; shipping?: { shippingOption?: { id?: string } } | null } | null | undefined
+type MinorLike = { minorUnitsAmount?: number } | null
+type SessionLike = { total?: { total?: MinorLike; taxExclusive?: MinorLike; discount?: MinorLike; subtotal?: MinorLike } | null; shipping?: { shippingOption?: { id?: string } } | null } | null | undefined
 
-/** The charge facts of a session as `actions.getSession()` reads it. A missing tax field is no tax; a missing total is unknown (null), never NaN. */
+const wholeCents = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value)
+
+/**
+ * The charge facts of a session as `actions.getSession()` reads it. A missing tax field is no tax; a missing total is unknown (null), never NaN.
+ * The discount and the subtotal are the session's own (`total.discount`, `total.subtotal`: the field names of
+ * @stripe/stripe-js 10.5.1's StripeCheckoutTotalSummary). No discount field is no discount; one that holds no
+ * whole number is unknown (null), and so is such a subtotal.
+ */
 export function chargeFacts(session: SessionLike): ChargeFacts {
   const total = session?.total?.total?.minorUnitsAmount
   const tax = session?.total?.taxExclusive?.minorUnitsAmount ?? 0
   const pre = typeof total === 'number' && Number.isFinite(total) && Number.isFinite(tax) ? total - tax : null
-  return { preTaxCents: pre, optionId: session?.shipping?.shippingOption?.id ?? null }
+  const discount = session?.total?.discount
+  const subtotal = session?.total?.subtotal?.minorUnitsAmount
+  return {
+    preTaxCents: pre,
+    optionId: session?.shipping?.shippingOption?.id ?? null,
+    discountCents: discount == null ? 0 : wholeCents(discount.minorUnitsAmount) ? discount.minorUnitsAmount : null,
+    sessionSubtotalCents: wholeCents(subtotal) ? subtotal : null,
+  }
 }
 /** Everything the customer was shown at the moment of the press, read before any await. */
 export type Captured = { order: ShownOrder | null; secret: string | null } & ChargeFacts
@@ -750,7 +775,8 @@ export type Captured = { order: ShownOrder | null; secret: string | null } & Cha
 /**
  * What Pay does with the start call it makes first (so the name and phone reach admin and the
  * order is checked against the catalog as it is now). Only an answer that leaves the order exactly
- * as the customer saw it goes on to confirm().
+ * as the customer saw it goes on to confirm(): the same lines, the same discount, the same amount
+ * before tax and the same delivery option.
  */
 export function payGate(captured: Captured, result: StartResult, after: ChargeFacts): PayGate {
   if (result.kind === 'closed') return { do: 'closed', statusToken: result.statusToken }
@@ -761,6 +787,11 @@ export function payGate(captured: Captured, result: StartResult, after: ChargeFa
   const d = result.data
   if (secretChanged(captured.secret, d.clientSecret)) return { do: 'stop', message: CHECKOUT_UPDATED, apply: true }
   if (d.changes.length > 0 || !captured.order || !sameOrder(captured.order, d)) return { do: 'stop', message: ORDER_CHANGED, apply: true }
+  // A discount code added or taken off while the start call was out: the discount at the press is not the
+  // session's discount now. Stripe's figures both. Stops once: the next press captures the new one.
+  const discountAtPress = captured.discountCents === undefined ? 0 : captured.discountCents
+  const discountNow = after.discountCents === undefined ? 0 : after.discountCents
+  if (discountAtPress === null || discountNow === null || discountAtPress !== discountNow) return { do: 'stop', message: TOTAL_CHANGED, apply: true }
   // What Stripe will charge before tax, and the chosen option, as the session reads them now,
   // against what the customer saw at the press. A repaired session can move either with the lines unchanged.
   if (captured.preTaxCents === null || after.preTaxCents === null || captured.preTaxCents !== after.preTaxCents || captured.optionId !== after.optionId) {
@@ -1120,10 +1151,16 @@ export const SDK_UPDATE_LIMIT_MS = 20_000
 
 /**
  * The page draws its lines from admin's answer and its total from Stripe's session. This compares the two:
- * the session's amount before tax must be the subtotal of the lines shown plus the delivery offer drawn
- * selected. With no offer drawn (a pickup, a delivery with no address yet, a link with nothing to ship) it
- * is the subtotal alone. False means the form holds a total for something else than what is on screen
- * (a session changed behind the form, a call that landed late): Pay is off until they agree again.
+ * the session's amount before tax must be the subtotal of the lines shown, minus Stripe's own discount,
+ * plus the delivery offer drawn selected. With no offer drawn (a pickup, a delivery with no address yet, a
+ * link with nothing to ship) it is the subtotal minus the discount alone. False means the form holds a total
+ * for something else than what is on screen (a session changed behind the form, a call that landed late):
+ * Pay is off until they agree again.
+ *
+ * The discount (a code the customer applied) is the session's figure, never the page's: it must be a whole
+ * number from 0 to the subtotal, and the session's own subtotal must then be the page's. Admin checks a paid
+ * session by the same rule. A link's checkout takes no code: any discount on it refuses Pay, and so does a
+ * discount that cannot be read.
  *
  * Not judged (true): no session or no order yet (Pay is off for that); a delivery whose session holds
  * an option the page does not show (offers for another address are being found; Pay is off until one of
@@ -1146,15 +1183,32 @@ export function sessionMatchesOrder(i: {
    * never came back): whatever it shows is not to be paid. Asked first, whatever else is known.
    */
   unread: boolean
+  /** Stripe's own discount on the session (chargeFacts): 0 for none, null when it cannot be read. Left out: none. */
+  discountCents?: number | null
+  /** The session's own subtotal (chargeFacts), null or left out when it is not known. */
+  sessionSubtotalCents?: number | null
+  /** A custom link's checkout: it takes no discount code. Left out: a cart's. */
+  link?: boolean
 }): boolean {
   if (i.unread) return false
+  const discount = i.discountCents === undefined ? 0 : i.discountCents
+  // A discount that cannot be read, and any discount on a link, whatever else is known
+  if (discount === null) return false
+  if (i.link && discount !== 0) return false
   if (i.preTaxCents === null || i.subtotalCents === null) return true
   if (i.currency && i.currency.toLowerCase() !== 'usd') return true
-  if (i.delivery === 'pickup') return i.preTaxCents === i.subtotalCents
-  if (i.sessionOptionId === null) return i.preTaxCents === i.subtotalCents
+  // 0 <= discount <= subtotal, and with a discount the session's subtotal is known
+  if (discount < 0 || discount > i.subtotalCents) return false
+  const sessionSubtotal = i.sessionSubtotalCents ?? null
+  if (discount > 0 && sessionSubtotal === null) return false
+  // The session's subtotal is the page's
+  if (sessionSubtotal !== null && sessionSubtotal !== i.subtotalCents) return false
+  const goods = i.subtotalCents - discount
+  if (i.delivery === 'pickup') return i.preTaxCents === goods
+  if (i.sessionOptionId === null) return i.preTaxCents === goods
   const drawn = i.offers.find((o) => o.id === i.sessionOptionId)
   if (!drawn) return true
-  return i.preTaxCents === i.subtotalCents + drawn.amountCents
+  return i.preTaxCents === goods + drawn.amountCents
 }
 
 /**
