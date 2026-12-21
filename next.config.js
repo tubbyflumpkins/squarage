@@ -53,6 +53,12 @@ const nextConfig = {
     // visible in Vercel logs; strip the rest in production.
     removeConsole: process.env.NODE_ENV === 'production' ? { exclude: ['error'] } : false,
   },
+  // Admin mode only (with the switch unset there is no `rewrites` key at all, and a policy file is served
+  // as it lies in public/). A policy asked for by its own address is answered with admin mode's wording
+  // (app/api/policy/[file]/route.ts): `beforeFiles` is checked before the files of public/.
+  ...(process.env.NEXT_PUBLIC_CATALOG_SOURCE === 'admin'
+    ? { rewrites: async () => ({ beforeFiles: [{ source: '/policies/:file', destination: '/api/policy/:file' }] }) }
+    : {}),
   headers: async () => {
     return [
       {
