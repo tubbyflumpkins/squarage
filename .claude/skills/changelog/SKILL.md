@@ -5,6 +5,20 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-21 — Checkout: discount codes (admin mode)
+
+On `storefront` (not shipped). The last feature before go-live; admin makes the codes at Stripe.
+
+- **A "Discount code" box above the totals of a cart's checkout**, never a link's. Apply and Remove are Stripe.js's own calls, made in the page's one queue, so Pay is refused while one is out. The typed string goes to Stripe.js and nowhere else; the browser sends no price and no discount amount. Words: "Code applied.", "That code doesn't work." (any refusal), "We could not check that code. Try again.", "We could not remove the code. Try again."
+- **A "Discount" row**, a negative amount above Shipping, from Stripe's figure on the checkout page and from admin's `discountCents` on the done page and `/order/<token>` (`amountRows`, `lib/orderReceipt.ts`).
+- **The pay rule knows a discount**: pre-tax = subtotal - Stripe's discount + the drawn offer, 0 <= discount <= subtotal, the session's subtotal equal to ours, never a discount on a link. A discount that changed between the press and the start call stops Pay once.
+- **The code is remembered in the page's memory only.** Stripe keeps a code through every update of one session; a session admin replaces starts without one, so the page applies it again there, once, with Pay waiting (`reapplyStep`: one decision, one effect).
+- **A code refused at the Pay press** (Stripe charges nothing and takes the discount off the session) is not a card decline: the session is read again, the code forgotten, "That code doesn't work. The total changed. Check it, then pay.", a fresh press.
+- **The box starts with the popup's stored code or a `?discount=` value.** Nothing is applied until Apply is pressed. `?discount=` is taken off the address by a script in the document's head, before React and so before any analytics tool exists; `safeAnalyticsAddress` takes it out as well. With the switch unset the script is not rendered.
+- **Purchase** is unchanged: the value is admin's total (what was paid); no code, coupon or discount key in any event.
+- **Policies (G16)**: a policy asked for by its own address (`/policies/<name>.md`) now answers with admin mode's wording too (a rewrite to `/api/policy/<name>`, built for the five files). The files and Shopify mode are unchanged.
+- The dev mock gains `paid-discount`.
+
 ## 2026-12-20 — The order page is a receipt, with the tracker (admin mode)
 
 On `storefront` (not shipped). The website's side of admin's orders redesign; it ships together with admin's (an unpaid order's link is a 404 until the site asks the new way).
