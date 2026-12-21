@@ -6,11 +6,14 @@ import { tokenPageReferrer } from '@/lib/analyticsAddress'
 import { catalogSource } from '@/lib/catalog'
 import { trustedClientIp } from '@/lib/checkoutGuard'
 import { adminReceipt, photoOrigins } from '@/lib/checkoutServer'
+import { orderNumberText } from '@/lib/orderReceipt'
 import OrderView from '@/components/checkout/OrderView'
 
-// An order, for later visits (the emails link here). Rendered per request from admin's status
+// An order, for later visits (the emails link here): the customer's receipt, for a website order and
+// for one made in the office (which may not be paid yet). Rendered per request from admin's status
 // answer, which carries no email, phone, name or street. Noindex, its own canonical, not in the
 // sitemap, and no referrer sent to other sites: the token in the address is the customer's own.
+// No pay button and no purchase event here: the office sends its own payment link.
 export const dynamic = 'force-dynamic'
 
 export async function generateMetadata({ params }: { params: Promise<{ token: string }> }): Promise<Metadata> {
@@ -43,7 +46,7 @@ export default async function OrderPage({ params }: { params: Promise<{ token: s
   // Outside any try/catch: notFound() works by throwing
   if (result.kind === 'not_found') notFound()
   if (result.kind === 'order') {
-    return <Frame><OrderView order={result.order} heading={`Order #${result.order.number}`} photoOrigins={photoOrigins()} /></Frame>
+    return <Frame><OrderView order={result.order} heading={`Order ${orderNumberText(result.order.number)}`} photoOrigins={photoOrigins()} receipt /></Frame>
   }
   const line =
     result.kind === 'confirming' ? 'We are confirming your payment. Reload this page in a minute.'

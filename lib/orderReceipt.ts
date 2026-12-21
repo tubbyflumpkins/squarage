@@ -1,0 +1,146 @@
+// The customer's receipt, in words: what /order/<token> and the done page print for an order answer.
+// Pure (no React, no window), checked by scripts/verifyOrderReceipt.ts. Every sentence a customer
+// reads on a receipt is in this file, so the owner can read them in one place.
+//
+// The answer is admin's (lib/checkout.ts reads it). Since the orders redesign it carries the day the
+// order was placed, the payment (whether, when, how) and the row of steps to draw. An answer from
+// before the redesign has none of them: `receiptOf` then returns null and the page draws the order as
+// it always did.
+import type { Order, OrderPayment, OrderStep } from '@/lib/checkout'
+import { lineMoney, orderStateWords } from '@/lib/checkoutPage'
+
+/**
+ * An order's number as a customer reads it: "#0102", at least four digits, more when the number is
+ * longer. Only for words on a page. Analytics ids, their stored marks and every address keep the plain
+ * number (lib/purchaseEvent.ts).
+ */
+export function orderNumberText(number: number | string): string {
+  const plain = String(number).trim()
+  return `#${/^\d+$/.test(plain) ? plain.padStart(4, '0') : plain}`
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/**
+ * A day as the receipt writes it, always with its year: "Dec 5, 2026". Read from the text admin sent
+ * ('YYYY-MM-DD', already the studio's day): never through a Date, which would move it by the reader's
+ * time zone. Anything that is no day is ''.
+ */
+export function receiptDay(day: string | null | undefined): string {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day ?? '')
+  if (!parts) return ''
+  const month = MONTHS[Number(parts[2]) - 1]
+  return month === undefined ? '' : `${month} ${Number(parts[3])}, ${Number(parts[1])}`
+}
+
+export const ORDER_CANCELLED = 'This order was cancelled.'
+export const ORDER_REFUNDED = 'This order was refunded.'
+export const NOT_PAID_YET = 'Not paid yet.'
+export const NOT_PAID = 'Not paid'
+export const REFUNDED_IN_FULL = 'Refunded in full'
+export const UNPAID_QUESTIONS = 'Questions? Reply to your order email.'
+
+const HOW_WORDS: Record<NonNullable<OrderPayment['how']>, string> = { cash: ' in cash', transfer: ' by bank transfer', online: ' online' }
+
+/** "Paid Dec 5, 2026 in cash". Never a company's name: admin sends one of three words, or none. */
+function paidWords(payment: OrderPayment): string {
+  const day = receiptDay(payment.day)
+  return `Paid${day === '' ? '' : ` ${day}`}${payment.how ? HOW_WORDS[payment.how] : ''}`
+}
+
+/**
+ * The money, a line at a time. Paid: when and how, and "Refunded $X" under it for a part refund.
+ * Refunded in full: said plainly under the day it was paid. Not paid: "Not paid yet." (for a cancelled
+ * order nothing is due any more: "Not paid").
+ */
+export function paymentLines(payment: OrderPayment, cancelled: boolean): string[] {
+  if (payment.status === 'unpaid') return [cancelled ? NOT_PAID : NOT_PAID_YET]
+  if (payment.status === 'refunded') return [paidWords(payment), REFUNDED_IN_FULL]
+  return [paidWords(payment), ...(payment.refundedCents > 0 ? [`Refunded ${lineMoney(payment.refundedCents)}`] : [])]
+}
+
+/** Where it goes. A pickup is one word: never an address, never a phone number (the owner's ruling). */
+export function whereWords(delivery: Order['delivery'], shipTo: Order['shipTo']): string {
+  if (delivery === 'pickup') return 'Pickup'
+  const where = shipTo && shipTo.city && shipTo.state ? ` to ${shipTo.city}, ${shipTo.state}` : ''
+  return delivery === 'local_delivery' ? `Local delivery${where}` : `Delivery${where}`
+}
+
+export type TrackerAt = 'done' | 'current' | 'next'
+export type TrackerStep = {
+  key: string
+  /** Admin's label, drawn as sent. */
+  label: string
+  at: TrackerAt
+  /** The day it was reached, "Dec 11, 2026", or '' (not reached, or reached on a day nobody wrote down). */
+  day: string
+  /** What a screen reader is told before the label. */
+  said: string
+}
+
+export const TRACKER_SAID: Record<TrackerAt, string> = { done: 'Done', current: 'Current step', next: 'Not yet' }
+
+/**
+ * The tracker's row from admin's steps, in admin's order and with admin's labels: the current step is
+ * the last one reached, those before it are done, the rest are still to come. The row is never worked
+ * out from the delivery. No step carries a promised day (there is none in the answer).
+ */
+export function trackerOf(steps: readonly OrderStep[] | null): TrackerStep[] {
+  if (!steps || steps.length === 0) return []
+  let last = -1
+  steps.forEach((step, i) => { if (step.reached) last = i })
+  // A row where nothing was reached says nothing: no tracker
+  if (last === -1) return []
+  return steps.map((step, i) => {
+    const at: TrackerAt = i < last ? 'done' : i === last ? 'current' : 'next'
+    return { key: step.key, label: step.label, at, day: at === 'next' ? '' : receiptDay(step.day), said: TRACKER_SAID[at] }
+  })
+}
+
+export type Receipt = {
+  /** "Placed Dec 5, 2026", or null when the day was not sent. */
+  placed: string | null
+  /** The steps to draw; empty for no tracker. */
+  tracker: TrackerStep[]
+  /** One line in the tracker's place when there is none: that the order was cancelled or refunded, or its state in words. */
+  notice: string | null
+  /** "Total", or "Total due" for an order that is not paid. */
+  totalLabel: 'Total' | 'Total due'
+  payment: string[]
+  where: string
+  /** For an order that is not paid: where to ask (this page has no pay button; the office sends its own link). */
+  questions: string | null
+}
+
+/**
+ * The receipt for an order answer, or null for an answer from before the orders redesign (no `payment`
+ * key): that one is drawn as the page always drew it.
+ *
+ * An order that is not paid never reads as paid: its total is "Total due", its payment line is "Not
+ * paid yet.", and (lib/checkout.ts) an answer whose state and payment disagree about that was refused
+ * before it got here.
+ */
+export function receiptOf(order: Order): Receipt | null {
+  const payment = order.payment
+  if (!payment) return null
+  const cancelled = order.state === 'cancelled'
+  const over = cancelled || order.state === 'refunded'
+  // A cancelled or refunded order has no tracker, whatever row came with it
+  const tracker = over ? [] : trackerOf(order.steps)
+  const unpaid = order.state === 'unpaid'
+  const notice = cancelled ? ORDER_CANCELLED
+    : order.state === 'refunded' ? ORDER_REFUNDED
+    // No row to draw (not sent, or not one the page could trust): the state in words, as before the row
+    // existed. Not for an order that is not paid: its payment line says so, and "Paid" must not appear
+    : tracker.length === 0 && !unpaid ? orderStateWords(order.state)
+    : null
+  return {
+    placed: receiptDay(order.placedDay) === '' ? null : `Placed ${receiptDay(order.placedDay)}`,
+    tracker,
+    notice,
+    totalLabel: unpaid ? 'Total due' : 'Total',
+    payment: paymentLines(payment, cancelled),
+    where: whereWords(order.delivery, order.shipTo),
+    questions: unpaid ? UNPAID_QUESTIONS : null,
+  }
+}

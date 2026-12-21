@@ -1,0 +1,161 @@
+// Checks for the customer's receipt (lib/orderReceipt.ts): the words /order/<token> prints for each
+// shape of admin's order answer, the tracker's row, the number's form, and the done page's one line.
+// The shapes are admin's own (scripts/fixtures/adminAnswers.ts), read through the site's parser first.
+//
+// Usage: npx tsx scripts/verifyOrderReceipt.ts
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { parseStatusAnswer, type Order } from '../lib/checkout'
+import { deliveryWords, doneView, orderStateWords } from '../lib/checkoutPage'
+import {
+  NOT_PAID, NOT_PAID_YET, ORDER_CANCELLED, ORDER_REFUNDED, REFUNDED_IN_FULL, TRACKER_SAID, UNPAID_QUESTIONS,
+  orderNumberText, paymentLines, receiptDay, receiptOf, trackerOf, whereWords,
+} from '../lib/orderReceipt'
+import { buildPurchase, purchaseMarkKey } from '../lib/purchaseEvent'
+import * as admin from './fixtures/adminAnswers'
+import { MOCK_ORDERS } from './fixtures/mockOrders'
+
+let checks = 0
+let failures = 0
+function check(name: string, ok: boolean, detail?: string) {
+  checks++
+  if (!ok) {
+    failures++
+    console.log(`  FAIL ${name}${detail ? `: ${detail}` : ''}`)
+  }
+}
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+const read = (f: string) => readFileSync(join(__dirname, '..', f), 'utf8')
+
+/** Admin's answer as the order page holds it (its read asks for orders that are not paid). */
+function order(body: unknown): Order {
+  const r = parseStatusAnswer(200, body, true)
+  if (r.kind !== 'order') throw new Error('fixture does not parse')
+  return r.order
+}
+const receipt = (body: unknown) => {
+  const r = receiptOf(order(body))
+  if (!r) throw new Error('no receipt')
+  return r
+}
+
+// --- the number ---
+check('number: at least four digits', orderNumberText(102) === '#0102' && orderNumberText(7) === '#0007' && orderNumberText(0) === '#0000' && orderNumberText(1042) === '#1042')
+check('number: more when the number is longer', orderNumberText(12345) === '#12345' && orderNumberText(1234567) === '#1234567')
+check('number: a number sent as text reads the same; text that is no number is left as it is', orderNumberText('102') === '#0102' && orderNumberText(' 64 ') === '#0064' && orderNumberText('A-17') === '#A-17')
+check('number: analytics keep the plain number (the purchase ids and their stored marks)', (() => {
+  const built = buildPurchase(order({ ...admin.ADMIN_RECEIPT_CASH, number: 102 }))
+  return !!built && built.ga.transaction_id === '102' && built.capi.eventId === 'purchase-102' && !purchaseMarkKey('102', 'meta').includes('0102') && !/orderNumberText/.test(read('lib/purchaseEvent.ts') + read('lib/purchaseClient.ts') + read('app/api/checkout/purchase/route.ts') + read('lib/analyticsAddress.ts'))
+})())
+check('number: both pages print it through the one helper, and nothing prints "#" + the number by hand', /heading=\{`Order \$\{orderNumberText\(result\.order\.number\)\}`\}/.test(read('app/order/[token]/page.tsx')) && /heading=\{`Thank you\. Your order \$\{orderNumberText\(order\.number\)\} is confirmed\.`\}/.test(read('components/checkout/DonePage.tsx')) && ['app/order/[token]/page.tsx', 'components/checkout/DonePage.tsx', 'components/checkout/OrderView.tsx', 'components/checkout/CheckoutPage.tsx', 'components/checkout/parts.tsx'].every((f) => !/#\$\{[^}]*number/.test(read(f))))
+
+// --- days ---
+check('day: "Dec 5, 2026", always with the year, no leading zero', receiptDay('2026-12-05') === 'Dec 5, 2026' && receiptDay('2027-01-31') === 'Jan 31, 2027' && receiptDay('2026-02-09') === 'Feb 9, 2026')
+check('day: what is no day is nothing', receiptDay(null) === '' && receiptDay(undefined) === '' && receiptDay('') === '' && receiptDay('2026-13-05') === '' && receiptDay('Dec 5') === '')
+check('day: read from the text, never through a Date (a reader west of the studio must not see the day before)', !/new Date|Date\.parse|toLocale|Intl\.DateTimeFormat/.test(read('lib/orderReceipt.ts').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')))
+
+// --- the payment, a line at a time ---
+const pay = (payment: Record<string, unknown>, cancelled = false) => paymentLines({ status: 'paid', day: '2026-12-05', how: null, refundedCents: 0, ...payment } as Parameters<typeof paymentLines>[0], cancelled)
+check('payment: paid in cash', same(pay({ how: 'cash' }), ['Paid Dec 5, 2026 in cash']))
+check('payment: paid by bank transfer', same(pay({ how: 'transfer' }), ['Paid Dec 5, 2026 by bank transfer']))
+check('payment: paid online', same(pay({ how: 'online' }), ['Paid Dec 5, 2026 online']))
+check('payment: how not said', same(pay({ how: null }), ['Paid Dec 5, 2026']))
+check('payment: paid on a day nobody wrote down', same(pay({ day: null, how: 'cash' }), ['Paid in cash']) && same(pay({ day: null }), ['Paid']))
+check('payment: a part refund is a second line, "Refunded $X"', same(pay({ how: 'online', refundedCents: 42_500 }), ['Paid Dec 5, 2026 online', 'Refunded $425.00']) && same(pay({ refundedCents: 500 }), ['Paid Dec 5, 2026', 'Refunded $5.00']))
+check('payment: refunded in full says so plainly, under the day it was paid', same(pay({ status: 'refunded', how: 'online', refundedCents: 200_578 }), ['Paid Dec 5, 2026 online', REFUNDED_IN_FULL]) && REFUNDED_IN_FULL === 'Refunded in full')
+check('payment: not paid', same(pay({ status: 'unpaid', day: null }), [NOT_PAID_YET]) && NOT_PAID_YET === 'Not paid yet.')
+check('payment: not paid and cancelled: nothing is due, so no "yet"', same(pay({ status: 'unpaid', day: null }, true), [NOT_PAID]) && NOT_PAID === 'Not paid')
+check('payment: an order that is not paid has no line that starts "Paid" or says "Refunded"', [false, true].every((c) => pay({ status: 'unpaid', day: '2026-12-05', how: 'cash', refundedCents: 500 }, c).every((line) => !/^Paid|Refunded/.test(line))))
+check('payment: never a company', !/stripe|shopify|klarna|visa|paypal/i.test(read('lib/orderReceipt.ts')))
+
+// --- where it goes ---
+check('where: a delivery, a local delivery, a pickup', whereWords('shipping', { city: 'Austin', state: 'TX' }) === 'Delivery to Austin, TX' && whereWords('local_delivery', { city: 'Pasadena', state: 'CA' }) === 'Local delivery to Pasadena, CA' && whereWords('pickup', null) === 'Pickup')
+check('where: a pickup is one word whatever came with it: never a place, an address or a phone number', whereWords('pickup', { city: 'Los Angeles', state: 'CA' }) === 'Pickup' && !/\d{3}[-. )]\d{3}|Los Angeles|\bSt\b|Ave|Blvd|Street/.test(read('lib/orderReceipt.ts')))
+check('where: no city sent: the kind alone', whereWords('shipping', null) === 'Delivery' && whereWords('local_delivery', null) === 'Local delivery' && whereWords('shipping', { city: '', state: 'TX' }) === 'Delivery')
+
+// --- the tracker ---
+const shippedRow = trackerOf(order(admin.ADMIN_RECEIPT_ONLINE).steps)
+check('tracker: admin\'s steps, in admin\'s order, with admin\'s labels', shippedRow.map((s) => s.label).join('|') === 'Order placed|In production|Built|Shipped|Delivered' && shippedRow.map((s) => s.key).join() === 'placed,in_production,built,shipped,delivered')
+check('tracker: the current step is the last one reached; before it done, after it not yet', shippedRow.map((s) => s.at).join() === 'done,done,done,current,next')
+check('tracker: a reached step has its day; a step to come never has one', shippedRow.map((s) => s.day).join('|') === 'Dec 10, 2026|Dec 11, 2026|Dec 14, 2026|Dec 15, 2026|')
+check('tracker: what a screen reader is told', shippedRow.map((s) => s.said).join('|') === 'Done|Done|Done|Current step|Not yet' && same(TRACKER_SAID, { done: 'Done', current: 'Current step', next: 'Not yet' }))
+check('tracker: a new order is at its first step', trackerOf(order(admin.ADMIN_RECEIPT_CASH).steps).map((s) => s.at).join() === 'current,next,next,next,next')
+check('tracker: everything reached: the last step is the current one', trackerOf(order(MOCK_ORDERS.delivered).steps).map((s) => s.at).join() === 'done,done,done,done,current')
+check('tracker: a pickup and a local delivery draw their own rows as sent', trackerOf(order(admin.ADMIN_RECEIPT_PICKUP_READY).steps).map((s) => `${s.label}:${s.at}`).join('|') === 'Order placed:done|In production:done|Built:done|Ready for pickup:current|Picked up:next' && trackerOf(order(admin.ADMIN_RECEIPT_LOCAL).steps).length === 4)
+check('tracker: a reached step whose day was not recorded has no day', trackerOf(order(MOCK_ORDERS['hand-shipped']).steps)[1].day === '' && trackerOf(order(MOCK_ORDERS['hand-shipped']).steps)[1].at === 'done')
+check('tracker: no row for [], for "not sent", or when nothing was reached', trackerOf([]).length === 0 && trackerOf(null).length === 0 && trackerOf([{ key: 'placed', label: 'Order placed', reached: false, day: null }]).length === 0)
+check('tracker: never worked out from the delivery (a pickup sent a shipping row draws the shipping row)', receipt({ ...admin.ADMIN_RECEIPT_ONLINE, delivery: 'pickup', shipTo: null }).tracker.map((s) => s.key).join() === 'placed,in_production,built,shipped,delivered' && !/delivery/.test(trackerOf.toString()))
+
+// --- the receipt, shape by shape ---
+const online = receipt(admin.ADMIN_RECEIPT_ONLINE)
+check('receipt: paid online and shipped', same({ ...online, tracker: online.tracker.length }, { placed: 'Placed Dec 10, 2026', tracker: 5, notice: null, totalLabel: 'Total', payment: ['Paid Dec 10, 2026 online'], where: 'Delivery to Austin, TX', questions: null }))
+check('receipt: paid in cash / by transfer / how not said', same(receipt(admin.ADMIN_RECEIPT_CASH).payment, ['Paid Dec 10, 2026 in cash']) && same(receipt(admin.ADMIN_RECEIPT_TRANSFER).payment, ['Paid Dec 10, 2026 by bank transfer']) && same(receipt(admin.ADMIN_RECEIPT_HOW_NULL).payment, ['Paid Dec 10, 2026']))
+check('receipt: a part refund', same(receipt(admin.ADMIN_RECEIPT_PART_REFUND).payment, ['Paid Dec 10, 2026 online', 'Refunded $5.00']) && receipt(admin.ADMIN_RECEIPT_PART_REFUND).tracker.length === 5 && receipt(admin.ADMIN_RECEIPT_PART_REFUND).notice === null)
+const refunded = receipt(admin.ADMIN_RECEIPT_REFUNDED)
+check('receipt: refunded in full: said plainly, no tracker', refunded.notice === ORDER_REFUNDED && ORDER_REFUNDED === 'This order was refunded.' && refunded.tracker.length === 0 && same(refunded.payment, ['Paid Dec 10, 2026 online', 'Refunded in full']) && refunded.totalLabel === 'Total')
+const cancelled = receipt(admin.ADMIN_RECEIPT_CANCELLED)
+check('receipt: cancelled: said so, no tracker, the payment as it was', cancelled.notice === ORDER_CANCELLED && ORDER_CANCELLED === 'This order was cancelled.' && cancelled.tracker.length === 0 && same(cancelled.payment, ['Paid Dec 10, 2026 online']) && cancelled.questions === null)
+const cancelledUnpaid = receipt(admin.ADMIN_RECEIPT_CANCELLED_UNPAID)
+check('receipt: cancelled, never paid: "Not paid", a plain Total, nothing due, no question line', cancelledUnpaid.notice === ORDER_CANCELLED && same(cancelledUnpaid.payment, ['Not paid']) && cancelledUnpaid.totalLabel === 'Total' && cancelledUnpaid.questions === null)
+check('receipt: a cancelled or refunded order has no tracker even if a row came with it', receipt({ ...admin.ADMIN_RECEIPT_CANCELLED, steps: admin.ADMIN_STEPS_SHIPPED }).tracker.length === 0 && receipt({ ...admin.ADMIN_RECEIPT_REFUNDED, steps: admin.ADMIN_STEPS_SHIPPED }).tracker.length === 0)
+const unpaid = receipt(admin.ADMIN_RECEIPT_UNPAID)
+check('receipt: not paid: "Not paid yet.", "Total due", the question line, and its steps like any order', same(unpaid.payment, ['Not paid yet.']) && unpaid.totalLabel === 'Total due' && unpaid.questions === UNPAID_QUESTIONS && UNPAID_QUESTIONS === 'Questions? Reply to your order email.' && unpaid.tracker.length === 5 && unpaid.notice === null)
+check('receipt: not paid: no word on the page says paid', !/\bpaid\b/i.test(JSON.stringify({ ...unpaid, payment: unpaid.payment.map((l) => l.replace('Not paid yet.', '')) })))
+check('receipt: not paid and no row to draw: still never the state words of a paid order', (() => { const r = receipt({ ...admin.ADMIN_RECEIPT_UNPAID, steps: undefined }); return r.notice === null && r.tracker.length === 0 && same(r.payment, ['Not paid yet.']) && r.totalLabel === 'Total due' })())
+check('receipt: a step set by hand: the tracker says shipped (the page draws no tracking: there is no shipment)', (() => { const o = order(admin.ADMIN_RECEIPT_HAND_SHIPPED); return o.shipments.length === 0 && receiptOf(o)?.tracker[3].at === 'current' && receiptOf(o)?.tracker[3].label === 'Shipped' })())
+check('receipt: a pickup: "Pickup", its own row', (() => { const r = receipt(admin.ADMIN_RECEIPT_PICKUP_READY); return r.where === 'Pickup' && r.tracker[3].label === 'Ready for pickup' && r.tracker[3].at === 'current' })())
+check('receipt: a local delivery', receipt(admin.ADMIN_RECEIPT_LOCAL).where === 'Local delivery to Austin, TX' && receipt(admin.ADMIN_RECEIPT_LOCAL).tracker.length === 4)
+check('receipt: an office order (no variant, no photo) is a receipt like any other', (() => { const r = receipt(admin.ADMIN_RECEIPT_OFFICE); return same(r.payment, ['Paid Dec 10, 2026 in cash']) && r.tracker.length === 5 })())
+check('receipt: no day placed sent: no "Placed" line', receipt({ ...admin.ADMIN_RECEIPT_ONLINE, placedDay: undefined }).placed === null)
+check('receipt: a row the page could not trust: the state in words in its place, as before the row existed', (() => { const r = receipt({ ...admin.ADMIN_RECEIPT_ONLINE, steps: [{ key: 'mystery', label: 'Mystery', reached: true, day: null }] }); return r.tracker.length === 0 && r.notice === orderStateWords('shipped') })())
+check('receipt: every mock order with a payment has a receipt whose lines are short and carry no dash', Object.entries(MOCK_ORDERS).filter(([, body]) => 'payment' in body).every(([, body]) => { const r = receipt(body); return [r.placed, r.notice, r.questions, r.where, ...r.payment, ...r.tracker.map((s) => s.label)].every((line) => line === null || (line.length <= 40 && !/[—–]/.test(line))) }))
+
+// --- an answer from before the redesign draws as it always did ---
+check('old answer: no receipt at all (the page keeps its old drawing)', receiptOf(order(admin.ADMIN_ORDER_PAID)) === null && receiptOf(order(admin.ADMIN_ORDER_SHIPPED)) === null && receiptOf(order(admin.ADMIN_ORDER_PICKUP)) === null)
+check('old answer: its words are the ones of before', orderStateWords('paid') === 'Paid. We are building it.' && deliveryWords('pickup', null) === 'Pick up in Los Angeles' && deliveryWords('shipping', { city: 'Austin', state: 'TX' }) === 'Shipping to Austin, TX')
+{
+  // The old drawing, element for element, is the page's at 6872618 (the base of this work) but for the number's form and the one line's source
+  const view = read('components/checkout/OrderView.tsx')
+  check('old answer: the old drawing is kept whole, in its order (heading, state line, lines, amounts, delivery words, tracking, the link)', /<h2 className="font-neue-haas text-2xl font-bold text-squarage-black md:text-3xl">\{heading\}<\/h2>\s*<p className="mt-2 font-neue-haas text-lg text-squarage-black\/80">\{orderStateWords\(order\.state\)\}<\/p>[\s\S]*<OrderLines lines=\{order\.lines\} photoOrigins=\{photoOrigins\} className="mt-8" \/>\s*<Amounts order=\{order\} totalLabel="Total" \/>\s*<p className="mt-6 font-neue-haas text-base text-squarage-black\/80">\{deliveryWords\(order\.delivery, order\.shipTo\)\}<\/p>\s*<Shipments shipments=\{order\.shipments\} className="mt-4" \/>[\s\S]*View this order any time/.test(view))
+  check('the receipt is drawn only when asked for AND the answer has its keys', /const drawn = receipt \? receiptOf\(order\) : null\n  if \(drawn\) return <ReceiptView/.test(view) && /receipt \/>/.test(read('app/order/[token]/page.tsx')) && !/\breceipt\b/.test(read('components/checkout/DonePage.tsx').replace(/\/\/.*$/gm, '')))
+}
+
+// --- the done page ---
+{
+  // The done page cannot hold an order that is not paid: its status call does not ask for one, and both parsers on its path refuse one
+  const viaRoute = parseStatusAnswer(200, admin.ADMIN_RECEIPT_UNPAID)
+  check('done: an order that is not paid never reaches the page as an order: it is "not found", the page\'s missing view', viaRoute.kind === 'not_found' && doneView(viaRoute, 0).kind === 'missing' && doneView(viaRoute, 0, true).kind === 'missing')
+  check('done: and no purchase is built for one', buildPurchase({ ...order(admin.ADMIN_RECEIPT_UNPAID) }) === null)
+  const done = read('components/checkout/DonePage.tsx')
+  check('done: the purchase is reported only for a paid, shipped or delivered order (unchanged)', /\['paid', 'shipped', 'delivered'\]\.includes\(answer\.order\.state\)/.test(done))
+  check('done: its asking, emptying, notes and purchase call are the lines of before (only the heading and one import changed)', (() => {
+    let base = ''
+    try { base = execFileSync('git', ['show', '6872618:components/checkout/DonePage.tsx'], { cwd: join(__dirname, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return true /* no history here */ }
+    const strip = (src: string) => src.split('\n').filter((l) => !/orderNumberText|Your order #\$\{order\.number\}/.test(l)).join('\n')
+    return base.length > 1000 && strip(base) === strip(done)
+  })())
+}
+
+// --- the page around the receipt ---
+{
+  const page = read('app/order/[token]/page.tsx')
+  const view = read('components/checkout/OrderView.tsx')
+  check('page: still noindex, its own canonical, the token page referrer, per request', /robots: \{ index: false, follow: false \}/.test(page) && /referrer: tokenPageReferrer\(\)/.test(page) && /canonical: `https:\/\/www\.squarage\.com\/order\/\$\{token\}`/.test(page) && /export const dynamic = 'force-dynamic'/.test(page))
+  check('page: not in the sitemap', !/order\//.test(read('app/sitemap.ts')))
+  check('page: redirects unless admin, before it reads anything', /if \(catalogSource\(\) !== 'admin'\) redirect\('\/products'\)\n  const \{ token \} = await params/.test(page))
+  check('page: no pay button, no form, no purchase event, no script of its own', !/<button|<form|onClick|reportPurchase|fbq|gtag|'use client'/.test(page + view))
+  check('page: the token goes nowhere but admin (never logged, never in a link the receipt draws)', !/console\./.test(page + view) && !/token/.test(view.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')))
+  check('tracker: an ordered list with a name, the current item marked, words for a screen reader', /<ol aria-label="Order progress"/.test(view) && /aria-current=\{step\.at === 'current' \? 'step' : undefined\}/.test(view) && /<span className="sr-only">\{step\.said\}: <\/span>/.test(view))
+  check('tracker: nothing animates', (() => { const a = view.indexOf('function Tracker'); const tracker = view.slice(a, view.indexOf('\n}\n', a)); return tracker.length > 200 && !/animate|transition|duration-|motion-/.test(tracker.replace(/\/\*[\s\S]*?\*\//g, '')) })())
+  check('tracker: the dots and lines are decoration, hidden from a screen reader', (view.match(/aria-hidden="true"/g) ?? []).length >= 2)
+  check('tracking: nothing at all when there is no shipment', /if \(shipments\.length === 0\) return null/.test(view))
+  check('lines: the one component the checkout and the done page use', /<OrderLines lines=\{order\.lines\} photoOrigins=\{photoOrigins\} className="mt-9" \/>/.test(view) && /from '\.\/parts'/.test(view))
+  check('the receipt\'s words are all in lib/orderReceipt.ts (the view writes none of its own but the amounts\' labels)', (() => { const a = view.indexOf('function ReceiptView'); const body = view.slice(a).replace(/\{[^{}]*\}/g, ''); return !/>\s*[A-Z][a-z]+[^<{]*</.test(body) })())
+}
+
+// the pure file stays pure
+check('lib/orderReceipt.ts uses no window, storage, React or server-only code', !/\bwindow\b|localStorage|sessionStorage|from 'react'|server-only|process\.env/.test(read('lib/orderReceipt.ts').replace(/\/\/.*$/gm, '')))
+
+console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
+process.exit(failures === 0 ? 0 : 1)
