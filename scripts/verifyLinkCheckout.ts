@@ -231,8 +231,10 @@ async function main() {
   const labsSrc = read('lib/sharedDesignServer.ts')
   check('prefill read: the checkout page asks with a short limit, the link page keeps its long one', PREFILL_TIMEOUT_MS <= 2500 && /fetchSharedDesign\(link\.link\.token, PREFILL_TIMEOUT_MS\)/.test(read('app/checkout/page.tsx')) && /timeoutMs: number = TIMEOUT_MS/.test(labsSrc) && /AbortSignal\.timeout\(timeoutMs\)/.test(labsSrc) && /const TIMEOUT_MS = 8000/.test(labsSrc) && /fetchSharedDesign\(token\)/.test(read('app/custom/[token]/page.tsx')))
   check('logs: a failed read of a link or a checkout call logs a class name or a status, never the error, message or address', !/console\.error\([^)]*,\s*error\)/.test(labsSrc) && /threw \(\$\{error instanceof Error \? error\.name/.test(labsSrc) && !/console\.error\([^)]*,\s*error\)/.test(read('lib/checkoutServer.ts')) && !/error\.message/.test(read('lib/checkoutServer.ts')))
+  // The start script's pins are decided in scripts/devStorefrontEnv.mjs from the shell as it was before .env.local was loaded (behaviour: scripts/verifyDevStorefront.ts)
   const dev = read('scripts/devStorefront.mjs')
-  check('dev script: LABS_API_URL defaults to the local labs, read before .env.local is loaded, and is passed on', /const labsUrl = process\.env\.LABS_API_URL \|\| 'http:\/\/127\.0\.0\.1:3200'/.test(dev) && dev.indexOf('const labsUrl') < dev.indexOf('loadEnvConfig(process.cwd()') && /LABS_API_URL: labsUrl/.test(dev) && /custom links are read from/.test(dev))
+  const devEnv = read('scripts/devStorefrontEnv.mjs')
+  check('dev script: LABS_API_URL defaults to the local labs, read before .env.local is loaded, and is passed on', /export const LOCAL_LABS = 'http:\/\/127\.0\.0\.1:3200'/.test(devEnv) && /LABS_API_URL: shell\.LABS_API_URL \|\| LOCAL_LABS/.test(devEnv) && dev.indexOf('const shell = { ...process.env }') !== -1 && dev.indexOf('const shell = { ...process.env }') < dev.indexOf('loadEnvConfig(process.cwd()') && /const env = devServerEnv\(shell, process\.env\)/.test(dev) && /custom links are read from/.test(devEnv))
 
   // --- no discount code on a link's checkout: no box, no call, and a discount on its session is never payable ---
   {

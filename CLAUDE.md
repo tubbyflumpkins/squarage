@@ -67,7 +67,7 @@
 
 ```bash
 npm run dev          # Dev server on http://localhost:3000
-npm run dev:storefront  # 127.0.0.1:3000 reading products from admin, tracking blanked (needs ADMIN_STORE_SECRET)
+npm run dev:storefront  # 127.0.0.1:3000 on the local stack only: products and the popup's sign-ups go to the local admin, links to the local labs, tracking blanked (needs ADMIN_STORE_SECRET)
 npm run build        # Production build
 npm run lint         # Run ESLint
 npm run wasm:build   # Rebuild WASM (release, requires Rust + wasm-pack)

@@ -1,0 +1,123 @@
+// Checks for `npm run dev:storefront` (scripts/devStorefront.mjs, its pure part scripts/devStorefrontEnv.mjs):
+// the local test site never reads from or writes to production. Whatever .env.local holds (it points at
+// the LIVE admin and the LIVE labs, with the live key), the dev server gets local addresses and a local,
+// made-up key; only the shell may move them.
+//
+// Usage: npx tsx scripts/verifyDevStorefront.ts
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+let checks = 0
+let failures = 0
+function check(name: string, ok: boolean, detail?: string) {
+  checks++
+  if (!ok) {
+    failures++
+    console.log(`  FAIL ${name}${detail ? `: ${detail}` : ''}`)
+  }
+}
+const root = join(__dirname, '..')
+const read = (f: string) => readFileSync(join(root, f), 'utf8')
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+type Env = Record<string, string | undefined>
+type Pure = {
+  storefrontEnv: (shell: Env) => Record<string, string>
+  devServerEnv: (shell: Env, afterFiles: Env) => Env
+  startLines: (env: Env) => string[]
+  LOCAL_ADMIN: string
+  LOCAL_LABS: string
+  LOCAL_CAPTURE_KEY: string
+}
+
+// What the site's .env.local holds today, by kind (the real values are never read here)
+const LIVE_ADMIN = 'https://admin.squarage.com'
+const LIVE_LABS = 'https://labs.squarage.com'
+const LIVE_KEY: string = 'the-live-key-from-env-local'
+const files: Env = {
+  NEXT_PUBLIC_ADMIN_API_URL: LIVE_ADMIN,
+  NEXT_PUBLIC_EMAIL_API_KEY: LIVE_KEY,
+  LABS_API_URL: LIVE_LABS,
+  ADMIN_STORE_URL: LIVE_ADMIN,
+  ADMIN_STORE_SECRET: 'a-secret',
+  NEXT_PUBLIC_META_PIXEL_ID: '123',
+  META_CONVERSIONS_API_ACCESS_TOKEN: 'token',
+  NEXT_PUBLIC_GA_MEASUREMENT_ID: 'G-1',
+  SMTP_USER: 'someone',
+}
+
+;(async () => {
+  let pure: Pure | null = null
+  try {
+    pure = (await import(pathToFileURL(join(root, 'scripts/devStorefrontEnv.mjs')).href)) as Pure
+  } catch {
+    pure = null
+  }
+  check('the pure part exists: scripts/devStorefrontEnv.mjs', pure !== null)
+  // `next dev` loads .env.local into the process WITHOUT replacing what is already set: so "after the files" is the files under the shell
+  const run = (shell: Env): Env => (pure ? pure.devServerEnv(shell, { ...files, ...shell }) : {})
+
+  // --- the popup's sign-up (lib/emailCapture.ts posts it to NEXT_PUBLIC_ADMIN_API_URL with NEXT_PUBLIC_EMAIL_API_KEY) ---
+  {
+    const env = run({})
+    check('sign-ups: with .env.local pointing at the live admin, the dev server is given the LOCAL admin', env.NEXT_PUBLIC_ADMIN_API_URL === 'http://127.0.0.1:3100', String(env.NEXT_PUBLIC_ADMIN_API_URL))
+    check('sign-ups: the key is the local made-up one, never the one in .env.local', env.NEXT_PUBLIC_EMAIL_API_KEY === 'local-dev-capture-key' && env.NEXT_PUBLIC_EMAIL_API_KEY !== LIVE_KEY)
+    check('sign-ups: they go where the products come from: the same origin as ADMIN_STORE_URL', env.NEXT_PUBLIC_ADMIN_API_URL === env.ADMIN_STORE_URL && run({ ADMIN_STORE_URL: 'http://127.0.0.1:3199' }).NEXT_PUBLIC_ADMIN_API_URL === 'http://127.0.0.1:3199')
+    check('sign-ups: only the shell may move them, by ADMIN_STORE_URL or by their own name', run({ NEXT_PUBLIC_ADMIN_API_URL: 'http://127.0.0.1:3111' }).NEXT_PUBLIC_ADMIN_API_URL === 'http://127.0.0.1:3111' && run({ NEXT_PUBLIC_ADMIN_API_URL: 'http://127.0.0.1:3111' }).ADMIN_STORE_URL === 'http://127.0.0.1:3100' && run({ NEXT_PUBLIC_ADMIN_API_URL: 'http://127.0.0.1:3111', ADMIN_STORE_URL: 'http://127.0.0.1:3199' }).NEXT_PUBLIC_ADMIN_API_URL === 'http://127.0.0.1:3111')
+    check('sign-ups: the key is the shell\'s LOCAL_EMAIL_CAPTURE_KEY when given, and never taken from NEXT_PUBLIC_EMAIL_API_KEY, the shell\'s either', run({ LOCAL_EMAIL_CAPTURE_KEY: 'mine' }).NEXT_PUBLIC_EMAIL_API_KEY === 'mine' && run({ NEXT_PUBLIC_EMAIL_API_KEY: 'from-the-shell' }).NEXT_PUBLIC_EMAIL_API_KEY === 'local-dev-capture-key' && run({ LOCAL_EMAIL_CAPTURE_KEY: '' }).NEXT_PUBLIC_EMAIL_API_KEY === 'local-dev-capture-key')
+    const everyShell: Env[] = [{}, { ADMIN_STORE_URL: 'http://127.0.0.1:3199' }, { LABS_API_URL: 'http://127.0.0.1:3299' }, { LOCAL_EMAIL_CAPTURE_KEY: 'mine' }, { PORT: '3361' }, { NEXT_PUBLIC_EMAIL_API_KEY: 'x' }]
+    check('nothing of production survives, whatever else the shell sets: no live origin and no live key in what the dev server is given', everyShell.every((shell) => { const out = JSON.stringify(run(shell)); return !out.includes('admin.squarage.com') && !out.includes('labs.squarage.com') && !out.includes(LIVE_KEY) && !out.includes('squarage.com') }))
+  }
+
+  // --- what was pinned before stays pinned ---
+  {
+    const env = run({})
+    check('products: read from the local admin unless the shell says otherwise; .env.local cannot move them', env.ADMIN_STORE_URL === 'http://127.0.0.1:3100' && env.NEXT_PUBLIC_CATALOG_SOURCE === 'admin' && run({ ADMIN_STORE_URL: 'http://127.0.0.1:3199' }).ADMIN_STORE_URL === 'http://127.0.0.1:3199')
+    check('custom links: read from the local labs unless the shell says otherwise; .env.local cannot move them', env.LABS_API_URL === 'http://127.0.0.1:3200' && run({ LABS_API_URL: 'http://127.0.0.1:3299' }).LABS_API_URL === 'http://127.0.0.1:3299')
+    check('tracking: every id is blanked, whatever the files or the shell hold', ['NEXT_PUBLIC_META_PIXEL_ID', 'META_CONVERSIONS_API_ACCESS_TOKEN', 'NEXT_PUBLIC_GA_MEASUREMENT_ID'].every((name) => env[name] === '' && run({ [name]: 'from-the-shell' })[name] === ''))
+    check('the rest of the environment passes through untouched (the feed\'s secret, the mail settings, the port)', env.ADMIN_STORE_SECRET === 'a-secret' && env.SMTP_USER === 'someone' && run({ PORT: '3361' }).PORT === '3361')
+    check('the pins are these and no others', pure !== null && same(Object.keys(pure.storefrontEnv({})).sort(), ['ADMIN_STORE_URL', 'LABS_API_URL', 'META_CONVERSIONS_API_ACCESS_TOKEN', 'NEXT_PUBLIC_ADMIN_API_URL', 'NEXT_PUBLIC_CATALOG_SOURCE', 'NEXT_PUBLIC_EMAIL_API_KEY', 'NEXT_PUBLIC_GA_MEASUREMENT_ID', 'NEXT_PUBLIC_META_PIXEL_ID']) && pure.LOCAL_ADMIN === 'http://127.0.0.1:3100' && pure.LOCAL_LABS === 'http://127.0.0.1:3200' && pure.LOCAL_CAPTURE_KEY === 'local-dev-capture-key')
+  }
+
+  // --- the lines said at start: where links come from and where sign-ups go; never the key ---
+  {
+    const lines = pure ? pure.startLines(run({ LOCAL_EMAIL_CAPTURE_KEY: 'mine-do-not-print' })) : []
+    check('start: one line says where custom links are read from, one where the popup\'s sign-ups are sent', same(lines, ['dev:storefront: custom links are read from http://127.0.0.1:3200', 'dev:storefront: the popup\'s sign-ups are sent to http://127.0.0.1:3100']), JSON.stringify(lines))
+    check('start: no key and no secret is ever in a line', lines.every((line) => !line.includes('mine-do-not-print') && !line.includes('a-secret') && !line.includes('local-dev-capture-key')))
+  }
+
+  // --- the script itself: it uses the pure part, with the shell as it was BEFORE .env.local was loaded ---
+  {
+    let script = ''
+    try { script = read('scripts/devStorefront.mjs') } catch { script = '' }
+    const snapshot = script.indexOf('const shell = { ...process.env }')
+    const load = script.indexOf('loadEnvConfig(process.cwd()')
+    check('script: the shell\'s environment is copied before .env.local is loaded, and the pins are made from that copy', snapshot !== -1 && load !== -1 && snapshot < load && /const env = devServerEnv\(shell, process\.env\)/.test(script) && script.indexOf('const env = devServerEnv(shell, process.env)') > load)
+    check('script: the dev server is started with that environment, and nothing is set in it afterwards', /spawn\('npx', \['next', 'dev', '-H', '127\.0\.0\.1', '-p', port\], \{ env, stdio: 'inherit' \}\)/.test(script) && !/env\.[A-Z_]+ = |env\[[^\]]+\] = |Object\.assign\(env/.test(script))
+    check('script: it says the start lines, and prints no value of its own (no key, no secret)', /for \(const line of startLines\(env\)\) console\.log\(line\)/.test(script) && (script.match(/console\.(log|error)\(/g) ?? []).length === 2 && !/console\.(log|error)\([^)]*(KEY|SECRET\b[^ ]|process\.env)/.test(script.replace("'dev:storefront: ADMIN_STORE_SECRET is not set (put it in .env.local or the shell).'", "''")))
+    check('script: no address and no key is written in it: they all come from the pure part', !/https?:\/\//.test(script.replace(/^\s*\/\/.*$/gm, '')) && !/local-dev-capture-key/.test(script.replace(/^\s*\/\/.*$/gm, '')))
+    const pkg = JSON.parse(read('package.json')) as { scripts: Record<string, string> }
+    check('commands: dev:storefront runs the script; `npm run dev` (Shopify mode) is plain `next dev`, untouched', pkg.scripts['dev:storefront'] === 'node scripts/devStorefront.mjs' && pkg.scripts.dev === 'next dev')
+  }
+
+  // --- who reads the two names: the popup's sender alone ---
+  {
+    const walk = (dir: string): string[] => readdirSync(join(root, dir)).flatMap((name) => { const p = `${dir}/${name}`; return statSync(join(root, p)).isDirectory() ? walk(p) : /\.(ts|tsx|js|mjs)$/.test(name) ? [p] : [] })
+    const sources = [...walk('app'), ...walk('components'), ...walk('context'), ...walk('lib'), ...walk('hooks'), ...walk('stores'), 'next.config.js', 'instrumentation.ts']
+    const readers = sources.filter((f) => /NEXT_PUBLIC_ADMIN_API_URL|NEXT_PUBLIC_EMAIL_API_KEY/.test(read(f)))
+    check('readers: lib/emailCapture.ts is the only file of the site that reads the two names (so the pins can break nothing else)', same(readers, ['lib/emailCapture.ts']), readers.join())
+    const sender = read('lib/emailCapture.ts')
+    check('readers: in development it posts to NEXT_PUBLIC_ADMIN_API_URL with NEXT_PUBLIC_EMAIL_API_KEY (the two names pinned)', /: \(process\.env\.NEXT_PUBLIC_ADMIN_API_URL \|\| 'http:\/\/localhost:3000'\)/.test(sender) && /const apiKey = process\.env\.NEXT_PUBLIC_EMAIL_API_KEY/.test(sender) && /'X-API-Key': apiKey/.test(sender) && /fetch\(`\$\{apiUrl\}\/api\/email-capture\/public\/subscribe`/.test(sender))
+  }
+
+  // --- the rules file says it ---
+  {
+    const rules = read('CLAUDE.md')
+    const line = rules.split('\n').find((l) => l.startsWith('npm run dev:storefront')) ?? ''
+    check('rules: CLAUDE.md\'s line for dev:storefront says the popup\'s sign-ups go to the local admin', /sign-ups/.test(line) && /local admin/.test(line), line)
+  }
+
+  console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
+  process.exit(failures === 0 ? 0 : 1)
+})()
