@@ -26,11 +26,13 @@ export type StartRequest =
 
 /**
  * How long the browser waits for one of this site's routes before it gives the call up as not reached.
- * Above the server's own limits (the start route gives admin 15 s, the others 8 s), below the SDK's
- * limit on our function (20 s, so ours always ends first) and the turn chain's (TURN_LIMIT_MS, 25 s):
- * a stalled connection ends as `retry`, never as a call that does not come back.
+ * Above the server's own limits (the start route gives admin 15 s, the shipping route 12 s, the
+ * status read 8 s), below the SDK's limit on our function (20 s, so ours always ends first) and the
+ * turn chain's (TURN_LIMIT_MS, 25 s): a stalled connection ends as `retry`, never as a call that
+ * does not come back.
  */
 export const START_SEND_LIMIT_MS = 18_000
+export const SHIPPING_SEND_LIMIT_MS = 15_000
 export const SEND_LIMIT_MS = 12_000
 
 /** One call to this site, given up (null) when it fails or has not answered in `limitMs`. Exported for its check only. */
@@ -83,7 +85,7 @@ export async function postShipping(checkoutId: string, body: ShippingRequest): P
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  }, SEND_LIMIT_MS)
+  }, SHIPPING_SEND_LIMIT_MS)
   return answered ? parseShippingAnswer(answered.status, answered.json) : { kind: 'retry' }
 }
 

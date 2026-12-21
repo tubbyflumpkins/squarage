@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseStartAnswer, parseShippingAnswer, type StartData } from '../lib/checkout'
+import * as checkoutClient from '../lib/checkoutClient'
 import { send, START_SEND_LIMIT_MS, SEND_LIMIT_MS } from '../lib/checkoutClient'
 import {
   POLL_GIVE_UP_MS,
@@ -421,7 +422,7 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('P5: a drawn option and an ok page still show the session\'s figures; no shipping on the session shows its own total', same(totalRows(sess, 'ship', true, 'ok', true).map((r) => r.value), ['$450.00', '$310.17', '$0.00', '$760.17']) && totalRows({ ...sess, total: { ...sess.total, shippingRate: m('$0.00', 0), total: m('$450.00', 45000) } }, 'ship', false, 'ok', false)[3].value === '$450.00')
   const read = (f: string) => readFileSync(join(__dirname, '..', f), 'utf8')
   const server = read('lib/checkoutServer.ts')
-  check('timeouts: the start call has 15 seconds, the other calls keep 8, and the route may run 30 (source)', /START_TIMEOUT_MS = 15_000/.test(server) && /const TIMEOUT_MS = 8_000/.test(server) && /timeoutMs: START_TIMEOUT_MS/.test(server) && /init\.timeoutMs \?\? TIMEOUT_MS/.test(server) && /export const maxDuration = 30/.test(read('app/api/checkout/route.ts')) && !/timeoutMs/.test(server.slice(server.indexOf('export async function adminShipping'))))
+  check('timeouts: the start call has 15 seconds, the shipping call 12, the status read keeps 8, and the two routes that wait on admin\'s Stripe work may run 30 (source)', /START_TIMEOUT_MS = 15_000/.test(server) && /const TIMEOUT_MS = 8_000/.test(server) && /timeoutMs: START_TIMEOUT_MS/.test(server) && /init\.timeoutMs \?\? TIMEOUT_MS/.test(server) && /export const maxDuration = 30/.test(read('app/api/checkout/route.ts')) && /export const SHIPPING_TIMEOUT_MS = 12_000/.test(server) && /call\(`\/api\/store\/checkout\/\$\{checkoutId\}\/shipping`, \{ method: 'POST', body, clientIp, timeoutMs: SHIPPING_TIMEOUT_MS \}, 'shipping'\)/.test(server) && /export const maxDuration = 30/.test(read('app/api/checkout/[id]/shipping/route.ts')) && !/timeoutMs/.test(server.slice(server.indexOf('export async function adminStatus'))))
   check('pageshow: a page restored from the back/forward cache reloads and leaves the lock as it is (source)', /if \(!event\.persisted\) return\s*window\.location\.reload\(\)/.test(read('components/checkout/CheckoutPage.tsx')))
   const startFn = server.slice(server.indexOf('export async function adminStart('), server.indexOf('export async function adminShipping'))
   const num = (re: RegExp) => Number((server.match(re)?.[1] ?? 'NaN').replace(/_/g, ''))
@@ -431,6 +432,16 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('timeouts: the browser gives its own calls up after the server would have answered and before the turn chain gives the link up (N1)', startMs < START_SEND_LIMIT_MS && otherMs < SEND_LIMIT_MS && START_SEND_LIMIT_MS < TURN_LIMIT_MS && SEND_LIMIT_MS < TURN_LIMIT_MS && TURN_LIMIT_MS === 25_000)
   check('timeouts: the browser\'s own start call ends before the SDK gives up on our function, so ours is always the first to end (N10)', START_SEND_LIMIT_MS < SDK_UPDATE_LIMIT_MS && SEND_LIMIT_MS < SDK_UPDATE_LIMIT_MS && START_SEND_LIMIT_MS - startMs >= 3000)
   check('timeouts: every call the page makes inside Stripe\'s wrapper answers well before the SDK gives up on it (start 15 s, the rest 8 s, the SDK 20 s)', SDK_UPDATE_LIMIT_MS === 20_000 && startMs + 3000 <= SDK_UPDATE_LIMIT_MS && otherMs + 3000 <= SDK_UPDATE_LIMIT_MS)
+  // The shipping call (contracts:M2): admin's own carrier budget is 8 s, then a Stripe read and a Stripe update, so the site
+  // waits 12 s for it and the browser 15 s. Only this call changed: the start call keeps 15 s / 18 s, the status read 8 s / 12 s.
+  {
+    const shipMs = num(/SHIPPING_TIMEOUT_MS = ([0-9_]+)/)
+    const shipSend = (checkoutClient as unknown as { SHIPPING_SEND_LIMIT_MS?: number }).SHIPPING_SEND_LIMIT_MS ?? NaN
+    const client = read('lib/checkoutClient.ts')
+    check('timeouts, shipping: the site waits 12 s for admin (above admin\'s 8 s carrier budget) and the browser 15 s for the site', shipMs === 12_000 && shipSend === 15_000 && shipMs > 8_000 && shipSend - shipMs >= 3000)
+    check('timeouts, shipping: the browser\'s 15 s ends before the SDK gives up on our function (20 s) and before the turn chain gives the link up (25 s)', shipSend < SDK_UPDATE_LIMIT_MS && shipSend + 3000 <= SDK_UPDATE_LIMIT_MS && shipSend < TURN_LIMIT_MS && shipSend <= START_SEND_LIMIT_MS)
+    check('timeouts, shipping: only the shipping call uses the new limits; the start call keeps 15 s below the SDK\'s 20 s and its 18 s in the browser, the status read its 8 s and 12 s', startMs === 15_000 && START_SEND_LIMIT_MS === 18_000 && startMs < SDK_UPDATE_LIMIT_MS && otherMs === 8_000 && SEND_LIMIT_MS === 12_000 && /\}, SHIPPING_SEND_LIMIT_MS\)\s*return answered \? parseShippingAnswer/.test(client) && /\{ method: 'GET' \}, SEND_LIMIT_MS\)/.test(client) && /\}, START_SEND_LIMIT_MS\)/.test(client))
+  }
   const pageSrc = read('components/checkout/CheckoutPage.tsx')
   check('still working: the line stays while Processing... shows (kept when the page leaves), and the loading line says it after about 4 s (source)', /if \(!leaving\) setStillWorking\(false\)/.test(pageSrc) && /\{paying && stillWorking \? STILL_WORKING : ''\}/.test(pageSrc) && /\{loadSlow && <p[^>]*>\{STILL_WORKING\}<\/p>\}/.test(pageSrc) && /setTimeout\(\(\) => setLoadSlow\(true\), STILL_WORKING_MS\)/.test(pageSrc))
 }

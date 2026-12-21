@@ -5,6 +5,8 @@ import { answer, notFound, openAndLimited, postedJson } from '@/lib/checkoutGuar
 
 // The browser's address: admin prices it and writes it, with its offers, to the Stripe session.
 export const dynamic = 'force-dynamic'
+// Admin is given 12 seconds for this call (lib/checkoutServer.ts SHIPPING_TIMEOUT_MS): the route may run longer than that
+export const maxDuration = 30
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const gate = openAndLimited(request, 'shipping', 30)

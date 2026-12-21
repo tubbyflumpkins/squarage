@@ -30,6 +30,14 @@ const TIMEOUT_MS = 8_000
  * open checkout for the same checkout id).
  */
 export const START_TIMEOUT_MS = 15_000
+/**
+ * The shipping call: admin asks the carriers (its own budget for that is 8 seconds), then reads and
+ * updates Stripe's session, so an honest answer can take 8 to 10 seconds. At 8 the site gave up at the
+ * moment admin finished and told the customer it could not reach the shop. 12 seconds, still below the
+ * SDK's 20 (the page makes this call inside the SDK's wrapper too) and below the browser's own limit
+ * for it (lib/checkoutClient.ts SHIPPING_SEND_LIMIT_MS, 15 s).
+ */
+export const SHIPPING_TIMEOUT_MS = 12_000
 
 type Called = { status: number; json: unknown; isJson: boolean } | null
 
@@ -88,7 +96,7 @@ export async function adminStart(body: Record<string, unknown>, clientIp: string
 
 export async function adminShipping(checkoutId: string, body: Record<string, unknown>, clientIp: string | null): Promise<ShippingResult> {
   if (!CHECKOUT_ID.test(checkoutId)) return { kind: 'retry' }
-  const called = await call(`/api/store/checkout/${checkoutId}/shipping`, { method: 'POST', body, clientIp }, 'shipping')
+  const called = await call(`/api/store/checkout/${checkoutId}/shipping`, { method: 'POST', body, clientIp, timeoutMs: SHIPPING_TIMEOUT_MS }, 'shipping')
   if (!called) return { kind: 'retry' }
   const result = parseShippingAnswer(called.status, called.json)
   unparsed('shipping', called, result.kind)
