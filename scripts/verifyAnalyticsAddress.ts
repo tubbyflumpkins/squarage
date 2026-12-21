@@ -180,28 +180,69 @@ check('Permissions-Policy: payment() everywhere, payment for Stripe only on /che
     const replaced: unknown[][] = []
     const stored: Record<string, string> = {}
     const order: string[] = []
-    const listeners: [string, () => void][] = []
+    const listeners: [string, () => void, boolean][] = []
     const location = { pathname, search, hash }
-    const window: Record<string, unknown> = {
-      location,
-      history: { state: o.state ?? null, replaceState: (...args: unknown[]) => { order.push('replace'); replaced.push(args) } },
+    // the browser's own replaceState: it is what moves the address
+    const history: { state: unknown; replaceState: (...args: unknown[]) => void } = {
+      state: o.state ?? null,
+      replaceState: (...args: unknown[]) => {
+        order.push('replace')
+        replaced.push(args)
+        const url = String(args[2])
+        const hashAt = url.indexOf('#')
+        const rest = hashAt < 0 ? url : url.slice(0, hashAt)
+        const queryAt = rest.indexOf('?')
+        location.pathname = queryAt < 0 ? rest : rest.slice(0, queryAt)
+        location.search = queryAt < 0 ? '' : rest.slice(queryAt)
+        location.hash = hashAt < 0 ? '' : url.slice(hashAt)
+      },
     }
-    if (!o.noListeners) window.addEventListener = (type: string, listener: () => void) => { listeners.push([type, listener]) }
+    const window: Record<string, unknown> = { location, history }
+    if (!o.noListeners) window.addEventListener = (type: string, listener: () => void, capture?: boolean) => { listeners.push([type, listener, capture === true]) }
+    // an event of the window, as the DOM delivers it at its target: capture listeners first, each kind in the order it was registered
+    const fire = (type: string) => { for (const capture of [true, false]) for (const [t, listener, c] of [...listeners]) if (t === type && c === capture) listener() }
     if (!o.noStorage) window.sessionStorage = { setItem: (key: string, value: string) => { order.push('store'); if (o.storageThrows) throw new Error('blocked'); stored[key] = value } }
     let threw = false
     try { runInNewContext(DISCOUNT_ARRIVAL_SCRIPT, { window }) } catch { threw = true }
-    return { replaced, stored, order, threw, listeners, location }
+    return { replaced, stored, order, threw, listeners, location, history, window, fire }
   }
   check('script: it takes the code off the address with history.replaceState, keeping the path, the other parameters, the fragment and the history state', (() => { const state = { some: 'state' }; const r = arrive('/collections', `?utm_source=mail&discount=${C}&x=a%20b`, '#top', { state }); return !r.threw && r.replaced.length === 1 && r.replaced[0][0] === state && r.replaced[0][1] === '' && r.replaced[0][2] === '/collections?utm_source=mail&x=a%20b#top' })())
   check('script (M4): a code in the fragment is taken off the same way and at the same moment: one replaceState, the query and the other parts of the fragment kept, then the code kept', (() => { const state = { some: 'state' }; const only = arrive('/collections', '?utm_source=mail&x=a%20b', `#discount=${C}`, { state }); const among = arrive('/collections', '', `#top&discount=${C}&section=2`); const both = arrive('/', `?discount=${C}&x=1`, '#discount=OTHER&top'); return !only.threw && only.replaced.length === 1 && only.replaced[0][0] === state && only.replaced[0][2] === '/collections?utm_source=mail&x=a%20b' && same2(only.order, ['replace', 'store']) && same2(only.stored, { [ARRIVED_CODE_KEY]: C }) && among.replaced.length === 1 && among.replaced[0][2] === '/collections#top&section=2' && same2(among.stored, { [ARRIVED_CODE_KEY]: C }) && both.replaced.length === 1 && both.replaced[0][2] === '/?x=1#top' && same2(both.stored, { [ARRIVED_CODE_KEY]: C }) })())
-  check('script (M4): a fragment can change with no page load (the link opened in a tab that already shows that page): the script listens for it, first of all listeners, and cleans the address the same way', (() => { const r = arrive('/collections', '?x=1', ''); const none = arrive('/collections', '', `#discount=${C}`, { noListeners: true }); const count = () => r.replaced.length; if (r.threw || count() !== 0 || r.listeners.length !== 1 || r.listeners[0][0] !== 'hashchange') return false; r.location.hash = `#top&discount=${C}`; r.listeners[0][1](); const once = count() === 1 && r.replaced[0][2] === '/collections?x=1#top' && same2(r.stored, { [ARRIVED_CODE_KEY]: C }); r.location.hash = '#top'; r.listeners[0][1](); return once && count() === 1 && !none.threw && none.replaced.length === 1 && none.replaced[0][2] === '/collections' })())
+  check('script (M4): a fragment can change with no page load (the link opened in a tab that already shows that page): the script listens for it and cleans the address the same way, once', (() => { const r = arrive('/collections', '?x=1', ''); const none = arrive('/collections', '', `#discount=${C}`, { noListeners: true }); const count = () => r.replaced.length; if (r.threw || count() !== 0) return false; r.location.hash = `#top&discount=${C}`; r.fire('hashchange'); const once = count() === 1 && r.replaced[0][2] === '/collections?x=1#top' && same2(r.stored, { [ARRIVED_CODE_KEY]: C }); r.location.hash = '#top'; r.fire('hashchange'); r.fire('popstate'); return once && count() === 1 && !none.threw && none.replaced.length === 1 && none.replaced[0][2] === '/collections' })())
+  // N1: on such a change the browser fires popstate BEFORE hashchange, and the tools listen to popstate and wrap the history calls
+  check('script (N1): it listens for popstate as well as hashchange, with the same function, both as capture listeners (at the window, capture listeners run before the others, each kind in the order registered: this script is first of all)', (() => { const r = arrive('/collections', '?x=1', ''); return same2(r.listeners.map(([type, , capture]) => [type, capture]), [['popstate', true], ['hashchange', true]]) && r.listeners[0][1] === r.listeners[1][1] })())
+  {
+    // a page with its tools loaded: a wrapper round history.replaceState (as GA's, Meta's and Next's are) and listeners registered after the script's
+    const loaded = (o: { wrapperThrows?: boolean } = {}) => {
+      const r = arrive('/collections', '?x=1', '')
+      const seen: string[] = []
+      const address = () => `${r.location.pathname}${r.location.search}${r.location.hash}`
+      const native = r.history.replaceState
+      r.history.replaceState = (...args: unknown[]) => { seen.push(`wrapper ${address()}`); if (o.wrapperThrows) throw new Error('a tool failed'); native(...args); seen.push(`wrapped ${address()}`) }
+      const add = r.window.addEventListener as (type: string, listener: () => void, capture?: boolean) => void
+      add('popstate', () => seen.push(`popstate, capture ${address()}`), true)
+      add('popstate', () => seen.push(`popstate ${address()}`))
+      add('hashchange', () => seen.push(`hashchange ${address()}`))
+      r.location.hash = `#top&discount=${C}` // the fragment changes, no page is loaded
+      r.fire('popstate')
+      r.fire('hashchange')
+      return { r, seen }
+    }
+    const { r, seen } = loaded()
+    check('script (N1): with the tools loaded, none of them reads the code: the address is clean before their popstate listeners run (capture ones too), before their hashchange listeners, and before a wrapper round replaceState is entered', seen.length === 5 && seen.every((line) => !line.includes(C) && line.endsWith(' /collections?x=1#top')) && same2(seen.map((line) => line.split(' /')[0]), ['wrapper', 'wrapped', 'popstate, capture', 'popstate', 'hashchange']), JSON.stringify(seen).split(C).join('<code>'))
+    check('script (N1): the browser\'s own replaceState, kept from the head, cleans the address first; only then is the page\'s present one called with the same clean address, so the router follows (and it is called once, not again on hashchange)', r.replaced.length === 2 && r.replaced.every((args) => args[2] === '/collections?x=1#top') && same2(r.stored, { [ARRIVED_CODE_KEY]: C }) && same2(r.order, ['replace', 'replace', 'store']))
+    const broken = loaded({ wrapperThrows: true })
+    check('script (N1): a tool\'s wrapper that throws changes nothing: the address is clean and the code is kept', !broken.r.threw && broken.r.replaced.length === 1 && broken.r.replaced[0][2] === '/collections?x=1#top' && same2(broken.r.stored, { [ARRIVED_CODE_KEY]: C }) && broken.seen.every((line) => !line.includes(C)))
+    const atLoad = arrive('/collections', '?x=1', `#discount=${C}`)
+    check('script (N1): at the page\'s load nothing has wrapped the call yet: one replaceState, as before', atLoad.replaced.length === 1 && same2(atLoad.order, ['replace', 'store']))
+  }
   check('fragment (M4): a code in the fragment is in nothing a server is sent: not the request\'s path and query (what Next puts in its page data), not a Referer', (() => { const u = new URL(`${H}/collections?utm_source=mail#discount=${C}`); return !(u.pathname + u.search).includes(C) && !u.href.split('#')[0].includes(C) && u.hash === `#discount=${C}` && takeDiscount(u.href).address === `${H}/collections?utm_source=mail` })())
   check('script: it does to the page\'s address exactly what the pure function does, for every case above', taken.filter(([input]) => input.startsWith('/')).every(([input, address, code]) => { const hashAt = input.indexOf('#'); const hash = hashAt < 0 ? '' : input.slice(hashAt); const rest = hashAt < 0 ? input : input.slice(0, hashAt); const queryAt = rest.indexOf('?'); const r = arrive(queryAt < 0 ? rest : rest.slice(0, queryAt), queryAt < 0 ? '' : rest.slice(queryAt), hash); const kept = prefillCode(code); return !r.threw && r.replaced.length === 1 && r.replaced[0][2] === address && same2(r.stored, kept === null ? {} : { [ARRIVED_CODE_KEY]: kept }) }))
   check('script: an address with no code is not touched at all: no replaceState, nothing stored', [['/collections', '', ''], ['/collections', '?', '#top'], ['/collections', '?x=1&y=2', '#top'], ['/products', '?discounts=1&my_discount=2', '#discounts=1&my_discount=2'], ['/', '?x=discount', '#x=discount'], ['/', '', '#'], ['/', '?x=1', '#f?discount=no']].every(([path, search, hash]) => { const r = arrive(path, search, hash); return !r.threw && r.replaced.length === 0 && Object.keys(r.stored).length === 0 }))
   check('script: the address is cleaned FIRST, then the code is kept: storage that is blocked or missing leaves the address clean all the same', (() => { const ok = arrive('/collections', `?discount=${C}`); const blocked = arrive('/collections', `?discount=${C}`, '', { storageThrows: true }); const none = arrive('/collections', `?discount=${C}`, '', { noStorage: true }); return same2(ok.order, ['replace', 'store']) && !blocked.threw && blocked.replaced.length === 1 && blocked.replaced[0][2] === '/collections' && !none.threw && none.replaced.length === 1 })())
   check('script: it keeps the code under the key the checkout\'s field reads, and only a code of the plain shape the field accepts', (() => { const raws = [C, 'spring_5', ` ${C} `, 'PENDING', 'pending', '', 'a b', '<script>alert(1)</script>', 'a&b', 'x'.repeat(64), 'x'.repeat(65), 'caf\u00e9', '"quoted"']; return raws.every((raw) => { const r = arrive('/', `?discount=${encodeURIComponent(raw)}`); const want = prefillCode(raw); return r.replaced.length === 1 && r.replaced[0][2] === '/' && same2(r.stored, want === null ? {} : { [ARRIVED_CODE_KEY]: want }) }) && same2(arrive('/', `?discount=${C}`).stored, { squarage_discount_arrival: C }) })())
-  check('script: plain old JavaScript that can sit in a page as it is: no arrow, let, const or template; no "<"; one statement', !/=>|\blet\b|\bconst\b|`|</.test(DISCOUNT_ARRIVAL_SCRIPT) && /^\(function\(\)\{var r=function\(\)\{try\{[\s\S]*\}catch\(x\)\{\}\};r\(\);try\{window\.addEventListener\("hashchange",r\)\}catch\(x\)\{\}\}\)\(\)$/.test(DISCOUNT_ARRIVAL_SCRIPT) && DISCOUNT_ARRIVAL_SCRIPT.length < 1200 && (DISCOUNT_ARRIVAL_SCRIPT.match(/l\.(search|hash)/g) ?? []).sort().join() === 'l.hash,l.search')
-  check('script: it reads the address, replaces it and writes one storage key: it calls nothing else (no network, no log, no cookie, no document)', !/fetch|XMLHttpRequest|sendBeacon|console|document|cookie|localStorage|eval|import|src=|\.href|\.assign|pushState/.test(DISCOUNT_ARRIVAL_SCRIPT) && (DISCOUNT_ARRIVAL_SCRIPT.match(/window\.[a-zA-Z]+/g) ?? []).every((name) => ['window.location', 'window.history', 'window.sessionStorage', 'window.addEventListener'].includes(name)) && (DISCOUNT_ARRIVAL_SCRIPT.match(/addEventListener\(/g) ?? []).length === 1 && (DISCOUNT_ARRIVAL_SCRIPT.match(/setItem\(/g) ?? []).length === 1 && (DISCOUNT_ARRIVAL_SCRIPT.match(/replaceState\(/g) ?? []).length === 1)
+  check('script: plain old JavaScript that can sit in a page as it is: no arrow, let, const or template; no "<"; one statement', !/=>|\blet\b|\bconst\b|`|</.test(DISCOUNT_ARRIVAL_SCRIPT) && /^\(function\(\)\{var H,R,r;try\{H=window\.history;R=H\.replaceState\}catch\(x\)\{\}r=function\(\)\{try\{[\s\S]*\}catch\(x\)\{\}\};r\(\);try\{window\.addEventListener\("popstate",r,true\);window\.addEventListener\("hashchange",r,true\)\}catch\(x\)\{\}\}\)\(\)$/.test(DISCOUNT_ARRIVAL_SCRIPT) && DISCOUNT_ARRIVAL_SCRIPT.length < 1200 && (DISCOUNT_ARRIVAL_SCRIPT.match(/l\.(search|hash)/g) ?? []).sort().join() === 'l.hash,l.search')
+  check('script: it reads the address, replaces it and writes one storage key: it calls nothing else (no network, no log, no cookie, no document)', !/fetch|XMLHttpRequest|sendBeacon|console|document|cookie|localStorage|eval|import|src=|\.href|\.assign|pushState/.test(DISCOUNT_ARRIVAL_SCRIPT) && (DISCOUNT_ARRIVAL_SCRIPT.match(/window\.[a-zA-Z]+/g) ?? []).every((name) => ['window.location', 'window.history', 'window.sessionStorage', 'window.addEventListener'].includes(name)) && (DISCOUNT_ARRIVAL_SCRIPT.match(/addEventListener\(/g) ?? []).length === 2 && (DISCOUNT_ARRIVAL_SCRIPT.match(/setItem\(/g) ?? []).length === 1 && (DISCOUNT_ARRIVAL_SCRIPT.match(/replaceState\(/g) ?? []).length === 1 && (DISCOUNT_ARRIVAL_SCRIPT.match(/R\.call\(/g) ?? []).length === 1 && DISCOUNT_ARRIVAL_SCRIPT.indexOf('R.call(H,H.state,"",u)') !== -1 && DISCOUNT_ARRIVAL_SCRIPT.indexOf('R.call(H,H.state,"",u)') === DISCOUNT_ARRIVAL_SCRIPT.indexOf('if(!d)return;u=l.pathname+q+h;') + 'if(!d)return;u=l.pathname+q+h;'.length)
 
   // where it runs: first in the document's head, in admin mode only, and before any tool can exist
   const layout = read('app/layout.tsx')

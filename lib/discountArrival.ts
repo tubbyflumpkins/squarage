@@ -70,14 +70,27 @@ export function takeDiscount(address: string): { address: string; code: string |
  * lib/checkoutPage.ts) in sessionStorage. A failure of the storage leaves the address clean all the same.
  * It writes nothing else and calls nothing.
  * A fragment can also change with NO page load (the link opened in a tab that already shows that very
- * page): the script listens for `hashchange` and does the same then. It is the first listener the page
- * registers, so it runs before any other's.
+ * page), and then the tools are already there. The browser fires `popstate` and then `hashchange`, and the
+ * tools listen to `popstate` and wrap `history.pushState` / `replaceState`. So the script:
+ *  - listens for both events as CAPTURE listeners. At the event's only target (the page's global object),
+ *    capture listeners run before the others, and each kind runs in the order it was registered; this script registers when
+ *    the head is read, before any tool is in the page, so it runs before every other listener of the two
+ *    events, however that one was registered;
+ *  - cleans the address with the browser's OWN `replaceState`, kept when the head was read, so no wrapper
+ *    is entered while the address still holds the code; only then does it call the page's present
+ *    `history.replaceState` with the same clean address (Next's router follows it; a tool's wrapper sees a
+ *    clean address before and after). At the page's load the two are the same function: one call.
+ * What this cannot reach: a reader that does not wait for those events. The Navigation API's `navigate`
+ * and `currententrychange` events come before `popstate` (the first one before the address has changed,
+ * with the new address in it), and a timer that reads `location` could run in between if a browser fires
+ * `popstate` late. Neither Google's tag nor Meta's pixel is known to read the address that way.
  * The text holds no "<" (every comparison is written with ">"), so it can never end the script element or
  * open a comment in the page it is written into.
  */
 export const DISCOUNT_ARRIVAL_SCRIPT = [
-  '(function(){var r=function(){try{',
-  'var l=window.location,c=null,d=0,q,h;',
+  // H, R: the history and the browser's own replaceState, kept now, before anything can have wrapped it
+  '(function(){var H,R,r;try{H=window.history;R=H.replaceState}catch(x){}r=function(){try{',
+  'var l=window.location,c=null,d=0,q,h,u;',
   // t: one part of the address (with its mark) without its discount parts; the first value found is kept in c
   'var t=function(s,m){',
   'if(!s||2>s.length)return s;',
@@ -92,12 +105,14 @@ export const DISCOUNT_ARRIVAL_SCRIPT = [
   '}',
   'return f?(k.length?m+k.join("&"):""):s};',
   'q=t(l.search,"?");h=t(l.hash,"#");',
-  'if(!d)return;',
-  'window.history.replaceState(window.history.state,"",l.pathname+q+h);',
+  // the address is cleaned by the browser's own call; then the page's present one (Next's, round it the tools') is told the clean address
+  'if(!d)return;u=l.pathname+q+h;',
+  'R.call(H,H.state,"",u);',
+  'try{if(H.replaceState!==R)H.replaceState(H.state,"",u)}catch(x){}',
   'c=c.replace(/^\\s+|\\s+$/g,"");',
   `if(/^[A-Za-z0-9_-]{1,64}$/.test(c)&&c.toUpperCase()!=="PENDING"){try{window.sessionStorage.setItem("${ARRIVED_CODE_KEY}",c)}catch(x){}}`,
   '}catch(x){}};',
   // now, and again when only the fragment changes (no page is loaded then, so no head is read again)
-  'r();try{window.addEventListener("hashchange",r)}catch(x){}',
+  'r();try{window.addEventListener("popstate",r,true);window.addEventListener("hashchange",r,true)}catch(x){}',
   '})()',
 ].join('')
