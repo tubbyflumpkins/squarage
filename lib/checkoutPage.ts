@@ -1301,6 +1301,14 @@ export function applyHint(i: { field: string; applied: boolean; working: boolean
 }
 
 /**
+ * What the code field is described by, for assistive tech: its note (always in the page, empty when there
+ * is nothing to say), and its hint only while the hint is drawn (an id that names no element is left out).
+ */
+export function codeFieldDescribedBy(id: string, hint: string | null): string {
+  return hint ? `${id}-note ${id}-hint` : `${id}-note`
+}
+
+/**
  * Whether the popup's stored code is the one this order was paid with. A welcome code works once: admin
  * switches it off when its order is paid, so a copy left in the browser would fill the box of every later
  * checkout with a dead code. Compared as a customer types codes: case and the spaces around ignored.

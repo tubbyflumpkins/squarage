@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 import type { FrozenLine, Offer } from '@/lib/checkout'
-import { DISCOUNT_APPLIED, DISCOUNT_APPLY, DISCOUNT_LABEL, DISCOUNT_REMOVE, MAX_CODE_LENGTH, MAX_LINE_QUANTITY, ORDER_UPDATING, lineMoney, linePicture, offerDays, offerPrice, type TotalRow } from '@/lib/checkoutPage'
+import { DISCOUNT_APPLIED, DISCOUNT_APPLY, DISCOUNT_LABEL, DISCOUNT_REMOVE, MAX_CODE_LENGTH, MAX_LINE_QUANTITY, ORDER_UPDATING, codeFieldDescribedBy, lineMoney, linePicture, offerDays, offerPrice, type TotalRow } from '@/lib/checkoutPage'
 import { minusAt } from '@/lib/cart'
 import FastProductImage from '@/components/FastProductImage'
 import { focusRing, inputBase } from './fields'
@@ -169,7 +169,7 @@ export function DiscountBox({ value, onChange, onApply, onRemove, applied, code,
               onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (!waiting) press(onApply)() } }}
               readOnly={locked || working}
               aria-invalid={note ? true : undefined}
-              aria-describedby={`${id}-note ${id}-hint`}
+              aria-describedby={codeFieldDescribedBy(id, hint)}
               className={`${inputBase} min-w-0 flex-1 ${note ? 'border-squarage-red' : 'border-gray-300'}`}
             />
             <button type="button" onClick={press(onApply)} disabled={locked || waiting || working || value.trim() === ''} className={`h-12 shrink-0 rounded-full border border-gray-300 bg-white px-5 text-base font-medium text-squarage-black transition-colors duration-200 hover:border-gray-400 disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:border-gray-300 ${focusRing}`}>{DISCOUNT_APPLY}</button>

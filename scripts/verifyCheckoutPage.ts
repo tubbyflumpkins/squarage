@@ -843,7 +843,7 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
     check('hint (M2): nothing while a call is out: the box\'s own Apply or Remove, or the page\'s own re-apply of the code', hint({ working: true }) === null && hint({ owed: true }) === null)
     check('hint (M2): nothing beside another line of the box (a note already says what to do; a code the page could not check has its own words)', hint({ note: DISCOUNT_NOT_CHECKED }) === null && hint({ note: DISCOUNT_REFUSED }) === null && hint({ unchecked: true }) === null)
     check('hint (M2): a refused code ends with no hint: the customer\'s own Apply leaves the code under "That code doesn\'t work." (the note speaks), the page\'s re-apply clears the field', (() => { const own = afterCodeCall({ code: 'A1', again: false, outcome: 'refused', secret: 's1', memory: null }); const again = afterCodeCall({ code: 'A1', again: true, outcome: 'refused', secret: 's2', memory: { code: 'A1', secret: 's1' } }); return own.note === DISCOUNT_REFUSED && hint({ field: own.field ?? 'A1', note: own.note }) === null && again.field === '' && hint({ field: again.field ?? 'A1', note: null }) === null })())
-    check('hint (M2): the page asks the one rule and the box draws its answer as a plain line (not an alert, not red), named for the field', /hint=\{applyHint\(\{ field: codeInput, applied: discount\.applied, working: codeWorking, owed: codeNow\.owed, unchecked: codeNow\.unchecked, note: codeNote \}\)\}/.test(src) && /\{!applied && hint && <p id=\{`\$\{id\}-hint`\} className="mt-1\.5 text-sm text-squarage-black\/70">\{hint\}<\/p>\}/.test(parts) && /aria-describedby=\{`\$\{id\}-note \$\{id\}-hint`\}/.test(parts) && !/Press Apply/.test(parts) && !/Press Apply/.test(src))
+    check('hint (M2): the page asks the one rule and the box draws its answer as a plain line (not an alert, not red), named for the field', /hint=\{applyHint\(\{ field: codeInput, applied: discount\.applied, working: codeWorking, owed: codeNow\.owed, unchecked: codeNow\.unchecked, note: codeNote \}\)\}/.test(src) && /\{!applied && hint && <p id=\{`\$\{id\}-hint`\} className="mt-1\.5 text-sm text-squarage-black\/70">\{hint\}<\/p>\}/.test(parts) && /aria-describedby=\{codeFieldDescribedBy\(id, hint\)\}/.test(parts) && !/Press Apply/.test(parts) && !/Press Apply/.test(src))
   }
   // site:M3: the popup's stored code is spent once an order was paid with it (admin switches a welcome code off). Left in the
   // browser it prefilled every later checkout with a dead code. It is removed when the paid order leaves for the done page:
@@ -1748,6 +1748,17 @@ void (async () => {
     const src = readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')
     check('kept word (R3, page): the word is read with the stored record\'s id, removed when it has none and on an empty cart, and the start asks with what is left', /const dropKeptWord = \(\) => \{ try \{ window\.sessionStorage\.removeItem\(DELIVERY_CHOICE_KEY\) \} catch \{[^}]*\} \}/.test(src) && /const choice = keptChoice\(\{ stored: keptDelivery, checkoutId: stored\.checkoutId \}\)\s*if \(choice\.forget\) dropKeptWord\(\)\s*const startWith = choice\.delivery\s*dispatch\(\{ type: 'kept', delivery: startWith \}\)/.test(src) && /if \(lines\.length === 0\) \{ dropKeptWord\(\); dispatch\(\{ type: 'start', result: \{ kind: 'empty' \}, titleOf: \(\) => null \}\); return \}/.test(src))
     check('kept word (R3, page): the first answer of the page load removes it unless it is ok, before the answer is applied', /const first = await buildStart\(startWith\)\s*const result = await postStart\(first\.request\)\s*if \(alive\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(firstStartDropsWord\(result\)\) dropKeptWord\(\)\s*applyStart\(result, first\.sent\)\s*\}/.test(src) && (src.match(/firstStartDropsWord\(/g) ?? []).length === 1)
+  }
+
+  // --- R4: the code field names its hint for assistive tech only while the hint is drawn ---
+  {
+    const describedBy = (pagePure as unknown as { codeFieldDescribedBy?: (id: string, hint: string | null) => string }).codeFieldDescribedBy
+    check('hint (R4): there is one pure step for what the field is described by', typeof describedBy === 'function')
+    if (describedBy) {
+      check('hint (R4): with no hint the field names its note only; with a hint, the note and the hint', describedBy('x', null) === 'x-note' && describedBy('x', '') === 'x-note' && describedBy('x', pagePure.DISCOUNT_PRESS_APPLY) === 'x-note x-hint')
+    }
+    const parts = readFileSync(join(__dirname, '../components/checkout/parts.tsx'), 'utf8')
+    check('hint (R4): the field asks that step, and the hint\'s line is drawn under the same condition (the field is only there while no code is applied)', /aria-describedby=\{codeFieldDescribedBy\(id, hint\)\}/.test(parts) && !/aria-describedby=\{`\$\{id\}-note \$\{id\}-hint`\}/.test(parts) && /\{!applied && hint && <p id=\{`\$\{id\}-hint`\}/.test(parts) && /<p id=\{`\$\{id\}-note`\} role="alert"/.test(parts))
   }
 
   console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
