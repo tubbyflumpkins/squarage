@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import type { PayAction as PayTarget } from '@/lib/sharedDesign'
 import { trackMetaEvent } from '@/lib/metaPixel'
+import { scrubbingEnabled } from '@/lib/analyticsAddress'
 
 // The pieces the two kinds of customer link page share: a shelf link (SharedDesignView) and an
 // invoice link (SharedInvoiceView) use the Shelf Builder's grid, the same section headings and
@@ -42,14 +43,17 @@ export function ViewerCaption() {
  * The button's work: one InitiateCheckout, then the customer goes where `target` says: Shopify's
  * checkout or this site's /checkout, each a full page load in the same tab (a full load, so the
  * analytics tools start /checkout?link=<token> fresh and are handed the scrubbed address; see
- * lib/analyticsAddress.ts). `leaving` keeps a second click from firing a second event, and is
- * reset when the page is shown again after Back (the back/forward cache keeps its state). The
- * event never carries the link's token.
+ * lib/analyticsAddress.ts). `leaving` keeps a second click from firing a second event. In admin
+ * mode only it is reset when the page is shown again after Back (the back/forward cache keeps its
+ * state); with the switch unset the page is as at ee08c5a, with no such listener. The event never
+ * carries the link's token.
  */
 export function usePayNow(target: PayTarget, price: { amountCents: number; currency: string }, numItems = 1) {
   const [leaving, setLeaving] = useState(false)
-  // Back from the checkout: a page restored from the back/forward cache still says "Opening checkout..."
+  // Back from the checkout: a page restored from the back/forward cache still says "Opening checkout...".
+  // Admin mode only: with the switch unset nothing listens, as live.
   useEffect(() => {
+    if (!scrubbingEnabled()) return
     const onShow = (event: PageTransitionEvent) => { if (event.persisted) setLeaving(false) }
     window.addEventListener('pageshow', onShow)
     return () => window.removeEventListener('pageshow', onShow)
