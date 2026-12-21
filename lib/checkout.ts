@@ -70,6 +70,15 @@ const shipToSchema = z.object({
 })
 export type ShipTo = z.infer<typeof shipToSchema>
 
+// The contact admin holds for the checkout: the name and phone the customer typed. A delivery's come back in
+// `shipTo`; a pickup has none, so its name comes back here after a reload. Optional: an answer without it, or
+// with one that is not of this shape, reads as none (never an invalid answer). An email in it is not read.
+const startContactSchema = z.object({
+  name: z.string().max(300).nullish().transform((v) => v ?? undefined),
+  phone: z.string().max(60).nullish().transform((v) => v ?? undefined),
+})
+export type StartContact = z.infer<typeof startContactSchema>
+
 const lineSchema = z.object({
   // null for a custom link's line (not a catalog row); the key may be absent
   variantId: z.string().max(255).nullish().transform((v) => v ?? null),
@@ -105,6 +114,7 @@ const startSchema = z.object({
   changes: z.array(changeSchema).max(MAX_CART_LINES).default([]),
   shipping: z.object({ mode: z.enum(['calculated', 'fixed', 'free', 'pickup']), amountCents: cents.optional() }),
   shipTo: shipToSchema.nullish().transform((v) => v ?? null),
+  contact: startContactSchema.optional().catch(undefined),
   options: z.array(offerSchema).max(5).default([]),
   selectedId: z.string().nullish().transform((v) => v ?? null),
 })

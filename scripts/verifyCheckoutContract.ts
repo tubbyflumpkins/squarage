@@ -71,6 +71,17 @@ const offer = { id: 'shr_1', kind: 'carrier', label: 'Standard shipping (test)',
   check('start: changes (gone, price, quantity)', withChanges.kind === 'ok' && withChanges.data.changes.length === 3)
   const pickup = parseStartAnswer(200, { ...start, delivery: 'pickup', shipping: { mode: 'pickup' } })
   check('start: pickup', pickup.kind === 'ok' && pickup.data.delivery === 'pickup' && pickup.data.shipping.mode === 'pickup')
+  // P2: the contact admin holds for the checkout (a pickup has no shipTo to carry the name back after a reload)
+  {
+    const withContact = parseStartAnswer(200, { ...start, delivery: 'pickup', shipping: { mode: 'pickup' }, contact: { name: 'Proof Person', phone: '555 0100', email: 'never@example.com', other: 1 } })
+    check('start (P2): a pickup\'s answer may name the contact admin holds: the name and the phone, and nothing else of it', withContact.kind === 'ok' && withContact.data.shipTo === null && same((withContact.data as { contact?: unknown }).contact, { name: 'Proof Person', phone: '555 0100' }))
+    check('start (P2): the contact goes to the browser by the wire and reads the same there', withContact.kind === 'ok' && same((startWire(withContact).body as { contact?: unknown }).contact, { name: 'Proof Person', phone: '555 0100' }) && same(parseStartAnswer(200, startWire(withContact).body), withContact))
+    const without = parseStartAnswer(200, { ...start, delivery: 'pickup', shipping: { mode: 'pickup' } })
+    check('start (P2): an answer without it reads as before (admin\'s answer today)', without.kind === 'ok' && (without.data as { contact?: unknown }).contact === undefined)
+    check('start (P2): a contact that is not of the shape is none, never an invalid answer', [null, 'x', 7, [], { name: 7 }, { name: 'n'.repeat(301) }, { phone: {} }].every((contact) => { const r = parseStartAnswer(200, { ...start, contact }); return r.kind === 'ok' && (r.data as { contact?: unknown }).contact === undefined }))
+    const nameOnly = parseStartAnswer(200, { ...start, contact: { name: 'N', phone: null } })
+    check('start (P2): a name with no phone', nameOnly.kind === 'ok' && same((nameOnly.data as { contact?: unknown }).contact, { name: 'N' }))
+  }
   check('start: all four shipping modes', ['calculated', 'fixed', 'free', 'pickup'].every((mode) => parseStartAnswer(200, { ...start, shipping: { mode } }).kind === 'ok'))
   check('start: epoch seconds expiry', (() => { const r = parseStartAnswer(200, { ...start, expiresAt: 1_800_000_000 }); return r.kind === 'ok' && r.data.expiresAt === 1_800_000_000_000 })())
 }

@@ -79,6 +79,7 @@ import {
   emailValid as isEmail,
   cartAfterStart,
   emptyAddress,
+  formFromContact,
   formFromShipTo,
   initialState,
   inactiveMessage,
@@ -413,6 +414,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const applyStart = useCallback((result: StartResult, sent: CartRef[] | null): boolean => {
     const before = psRef.current.clientSecret
     const asLink = linkRef.current !== null
+    // The first answer of this page load (a reload, or the first visit): read before the answer is in the state
+    const firstAnswer = psRef.current.start === null
     dispatch({ type: 'start', result, link: asLink, titleOf: (id) => (id ? titlesBefore.current.get(id) ?? null : null) })
     // Nothing to buy, no such link, or "closed" with no token to follow: the stored checkout is forgotten
     if (startForgets(result)) forgetCheckout()
@@ -466,6 +469,12 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       const filled = formFromShipTo(d.shipTo, f)
       formRef.current = filled
       setForm(filled)
+    }
+    // A reload on Pick up: no address comes back, so the name and phone admin holds come back by themselves,
+    // into empty fields only, and only with the first answer (a field cleared later is not filled again)
+    if (firstAnswer) {
+      const withContact = formFromContact(d.contact, formRef.current)
+      if (withContact !== formRef.current) { formRef.current = withContact; setForm(withContact) }
     }
     // Offers that came with the answer were priced for the address admin stored: they belong to it
     if (d.shipTo && d.options.length > 0) {

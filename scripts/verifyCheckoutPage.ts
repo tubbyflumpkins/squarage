@@ -1662,6 +1662,26 @@ void (async () => {
     }
   }
 
+  // --- P2: a reload on Pick up keeps the name as a reload on Deliver does. Deliver's comes back from admin's start
+  // answer (`shipTo.name`); a pickup's answer has no shipTo, so the name comes back from the same answer's `contact`.
+  // Nothing new is stored by the site ---
+  {
+    const { formFromContact } = pagePure as unknown as { formFromContact?: (contact: { name?: string; phone?: string } | null | undefined, previous: ReturnType<typeof emptyAddress>) => ReturnType<typeof emptyAddress> }
+    check('pickup name (P2): there is one pure step for it', typeof formFromContact === 'function')
+    if (formFromContact) {
+      const empty = emptyAddress()
+      check('pickup name (P2): an empty form takes the name and the phone admin holds', same(formFromContact({ name: 'Proof Person', phone: '555 0100' }, empty), { ...empty, name: 'Proof Person', phone: '555 0100' }))
+      check('pickup name (P2): a typed name is never written over, a typed phone neither', same(formFromContact({ name: 'Old Name', phone: '555 0100' }, { ...empty, name: 'New Name' }), { ...empty, name: 'New Name', phone: '555 0100' }) && same(formFromContact({ name: 'Old', phone: '1' }, { ...empty, name: 'A', phone: '2' }), { ...empty, name: 'A', phone: '2' }))
+      check('pickup name (P2): no contact, or an empty one, changes nothing (the very same form)', formFromContact(null, empty) === empty && formFromContact(undefined, empty) === empty && formFromContact({}, empty) === empty)
+      check('pickup name (P2): no address field is touched', (() => { const f = { ...empty, line1: 'L', city: 'C', state: 'CA', postal_code: '90012' }; const g = formFromContact({ name: 'N' }, f); return g.line1 === 'L' && g.city === 'C' && g.state === 'CA' && g.postal_code === '90012' && g.name === 'N' && g.phone === '' })())
+    }
+    const src = readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')
+    const apply = src.slice(src.indexOf('const applyStart = useCallback('), src.indexOf('const titlesBefore') > src.indexOf('const applyStart = useCallback(') ? src.indexOf('const titlesBefore') : src.indexOf('const applyStart = useCallback(') + 6000)
+    check('pickup name (P2): the page fills it from the first start answer of a page load only (a field cleared later is not filled again), after the address of a delivery', /const firstAnswer = psRef\.current\.start === null/.test(apply) && apply.indexOf('const firstAnswer = psRef.current.start === null') < apply.indexOf("dispatch({ type: 'start'") && /if \(firstAnswer\) \{\s*const withContact = formFromContact\(d\.contact, formRef\.current\)\s*if \(withContact !== formRef\.current\) \{ formRef\.current = withContact; setForm\(withContact\) \}\s*\}/.test(apply) && apply.indexOf('formFromShipTo(d.shipTo, f)') < apply.indexOf('formFromContact(d.contact'))
+    const store = [src, readFileSync(join(__dirname, '../lib/checkoutPage.ts'), 'utf8'), readFileSync(join(__dirname, '../lib/checkoutClient.ts'), 'utf8')].join('\n')
+    check('pickup name (P2): the site stores no name: no storage call names one', !/(localStorage|sessionStorage)\.setItem\([^)]*name/i.test(store.replace(/setItem\([A-Z_]*KEY/g, 'setItem(KEY')))
+  }
+
   console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
   process.exit(failures === 0 ? 0 : 1)
 })()

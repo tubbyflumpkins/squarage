@@ -14,6 +14,7 @@ import {
   type ShipTo,
   type ShippingRequest,
   type ShippingResult,
+  type StartContact,
   type StartData,
   type StartResult,
 } from '@/lib/checkout'
@@ -361,6 +362,18 @@ export function formFromShipTo(shipTo: ShipTo, previous: AddressForm = emptyAddr
     state: shipTo.address.state.toUpperCase(),
     postal_code: shipTo.address.postal_code,
   }
+}
+
+/**
+ * A reload on Pick up: the name and phone admin holds for the checkout come back into the fields, as a
+ * delivery's come back with its address (`formFromShipTo`). Only into a field that is empty, never over
+ * what is typed. No contact, or one that adds nothing, gives the very same form back.
+ */
+export function formFromContact(contact: StartContact | null | undefined, previous: AddressForm): AddressForm {
+  if (!contact) return previous
+  const name = previous.name.trim() ? previous.name : contact.name?.trim() || previous.name
+  const phone = previous.phone.trim() ? previous.phone : contact.phone?.trim() || previous.phone
+  return name === previous.name && phone === previous.phone ? previous : { ...previous, name, phone }
 }
 
 const ADMIN_FIELD: Record<string, FieldKey> = {
