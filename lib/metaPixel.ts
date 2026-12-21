@@ -8,7 +8,7 @@
 
 import { useEffect, useRef } from 'react'
 import { CONSENT_STORAGE_KEY, CONSENT_VERSION } from './cookieCategories'
-import { addressHoldsToken, safeAnalyticsAddress } from './analyticsAddress'
+import { recordingBlocked, safeAnalyticsAddress } from './analyticsAddress'
 
 export const META_PIXEL_ID = process.env.NEXT_PUBLIC_META_PIXEL_ID || ''
 
@@ -79,10 +79,13 @@ let pixelInitialized = false
 // is (now) initialized, false when config or consent is missing.
 export function initMetaPixel(): boolean {
   if (typeof window === 'undefined' || !META_PIXEL_ID || !hasMarketingConsent()) return false
-  // A page whose address holds a token (an order, a done page, a custom link): the pixel reads the
-  // address itself and cannot be handed another, so it stays off. The relay still sends the event
-  // with a scrubbed address (trackMetaEvent).
-  if (addressHoldsToken(window.location.href)) return false
+  // Admin mode only (false everywhere with the switch unset). A page whose address holds a token
+  // (an order, a done page, a custom link): the pixel reads the address itself and cannot be handed
+  // another. A checkout or order page without one: the pixel would share the page with the
+  // customer's name, email, phone and address fields, which Meta's automatic advanced matching
+  // reads. So it stays off both. The relay still sends the event with a scrubbed address
+  // (trackMetaEvent).
+  if (recordingBlocked(window.location.href)) return false
   if (pixelInitialized) return true
   ensureFbqStub()
   window.fbq?.('init', META_PIXEL_ID)
@@ -113,8 +116,8 @@ export function trackMetaBrowserEvent(
 // route) the Conversions API. The shared eventId lets Meta deduplicate.
 export function trackMetaEvent(eventName: MetaEventName, customData: MetaCustomData = {}): void {
   if (typeof window === 'undefined' || !META_PIXEL_ID || !hasMarketingConsent()) return
-  // On a token page the browser half is skipped (initMetaPixel says false there); the relay half
-  // goes on, with the address scrubbed.
+  // On a token page and on every checkout or order page (admin mode) the browser half is skipped
+  // (initMetaPixel says false there); the relay half goes on, with the address scrubbed.
   const browserHalf = initMetaPixel()
   const eventId = generateMetaEventId()
   if (browserHalf) window.fbq?.('track', eventName, customData, { eventID: eventId })

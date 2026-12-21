@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
 import { useHasConsent } from '@/context/CookieConsentContext'
 import { META_PIXEL_ID, initMetaPixel, trackMetaEvent } from '@/lib/metaPixel'
-import { addressHoldsToken } from '@/lib/analyticsAddress'
+import { recordingBlocked } from '@/lib/analyticsAddress'
 
 // Loads the Meta Pixel (marketing consent is opt-out — granted unless the
 // visitor rejected) and fires a PageView (browser + Conversions API,
@@ -28,9 +28,10 @@ export default function MetaPixel() {
       return
     }
 
-    // A page with a token in its address (an order, a done page, a custom link): the pixel stays off
-    // (it reads the address itself), but the PageView still goes through the relay, scrubbed.
-    if (!addressHoldsToken(window.location.href)) {
+    // Admin mode only: a page with a token in its address (an order, a done page, a custom link) and
+    // every checkout or order page: the pixel stays off (it reads the address and the page's form
+    // fields itself), but the PageView still goes through the relay, scrubbed.
+    if (!recordingBlocked(window.location.href)) {
       if (!initMetaPixel()) return
       window.fbq?.('consent', 'grant')
     }

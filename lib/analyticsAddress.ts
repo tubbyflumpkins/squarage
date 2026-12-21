@@ -61,7 +61,7 @@ export function safeAnalyticsAddress(address: string, enabled: boolean = scrubbi
   }
 }
 
-/** True when the address holds a token or a discount code (so it was changed). The browser pixel stays off such a page. */
+/** True when the address holds a token or a discount code (so it was changed). Such a page is one of those `recordingBlocked` names. */
 export function addressHoldsToken(address: string, enabled: boolean = scrubbingEnabled()): boolean {
   return safeAnalyticsAddress(address, enabled) !== address
 }
@@ -75,8 +75,10 @@ export function safeReferrer(referrer: string, enabled: boolean = scrubbingEnabl
 }
 
 /**
- * Pages where Clarity is never loaded: a token page, and every checkout and order page whether or
- * not it holds a token (no session recording of a payment form or an order).
+ * Pages where Clarity is never loaded and the Meta browser pixel never loads: a token page, and
+ * every checkout and order page whether or not it holds a token (no session recording of a payment
+ * form or an order, and no pixel beside the customer's name, email, phone and address fields).
+ * Admin mode only: false everywhere with the switch unset.
  */
 export function recordingBlocked(address: string, enabled: boolean = scrubbingEnabled()): boolean {
   if (!enabled) return false

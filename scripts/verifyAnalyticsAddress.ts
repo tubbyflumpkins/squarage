@@ -63,7 +63,12 @@ check('an unreadable address gives nothing that could hold a token', safe('http:
 const read = (f: string) => readFileSync(join(__dirname, '..', f), 'utf8')
 check('Meta relay: the browser sends the scrubbed address', /eventSourceUrl:\s*safeAnalyticsAddress\(window\.location\.href\)/.test(read('lib/metaPixel.ts')))
 check('Meta server: event_source_url is scrubbed in one place', /event_source_url:\s*safeAnalyticsAddress\(eventSourceUrl\)/.test(read('lib/metaCapi.ts')))
-check('the pixel stays off a token page', /addressHoldsToken/.test(read('lib/metaPixel.ts')) && /addressHoldsToken/.test(read('components/MetaPixel.tsx')))
+// The Meta browser pixel never loads on a checkout or order page in admin mode, token or not: it shares the page with the
+// customer's name, email, phone and address fields, and Meta's automatic advanced matching reads form fields. The rule is
+// Clarity's (recordingBlocked). The relay still sends the events. With the switch unset recordingBlocked is false everywhere.
+check('the pixel stays off every page where recording is blocked (a token page, and /checkout and /order without one)', /if \(recordingBlocked\(window\.location\.href\)\) return false/.test(read('lib/metaPixel.ts')) && /if \(!recordingBlocked\(window\.location\.href\)\) \{\s*if \(!initMetaPixel\(\)\) return\s*window\.fbq\?\.\('consent', 'grant'\)/.test(read('components/MetaPixel.tsx')) && !/addressHoldsToken/.test(read('lib/metaPixel.ts')) && !/addressHoldsToken/.test(read('components/MetaPixel.tsx')))
+check('the pixel: blocked on the cart\'s /checkout and on the done page in admin mode; with the switch unset on no page at all (Shopify mode as live)', recordingBlocked('https://www.squarage.com/checkout', true) && recordingBlocked('https://www.squarage.com/checkout/done', true) && !recordingBlocked('https://www.squarage.com/products', true) && ['/checkout', '/checkout/done', `/order/${T}`, `/custom/${T}`, `/checkout?link=${T}`, '/products', '/'].every((a) => !recordingBlocked(`https://www.squarage.com${a}`, false)))
+check('the pixel: the relay half of an event is sent whether or not the browser half is (trackMetaEvent)', /const browserHalf = initMetaPixel\(\)\s*const eventId = generateMetaEventId\(\)\s*if \(browserHalf\) window\.fbq\?\.\('track', eventName, customData, \{ eventID: eventId \}\)\s*try \{\s*fetch\('\/api\/meta-events'/.test(read('lib/metaPixel.ts')))
 check('the pure files use no window or React', !/\bwindow\b|from 'react'/.test(read('lib/analyticsAddress.ts').replace(/\/\/.*$/gm, '')) && !/\bwindow\b|from 'react'/.test(read('lib/fullLoadExit.ts').replace(/\/\/.*$/gm, '')))
 
 // Shopify mode (the switch unset): every function returns its input unchanged, for every address
