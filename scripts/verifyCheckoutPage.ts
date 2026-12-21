@@ -193,8 +193,8 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
     const donePlan = pagePure.donePlan
     check('delivery kept: a cart\'s keys name it and a link\'s do not; the done page clears it for a cart\'s paid order only', keys(false).delivery === KEY && keys(true).delivery === null && donePlan('cart').session.includes(KEY) && !donePlan('link').session.includes(KEY) && !donePlan(null).session.includes(KEY))
     const page = readFileSync(join(__dirname, '..', 'components/checkout/CheckoutPage.tsx'), 'utf8')
-    check('delivery kept (page): the first start of a cart\'s checkout reads it, tells the page, and asks with it; a link\'s still asks to ship', /const startWith = startingDelivery\(keptDelivery, false\)\s*dispatch\(\{ type: 'kept', delivery: startWith \}\)/.test(page) && /const first = await buildStart\(startWith\)/.test(page) && (page.match(/await buildStart\('ship'\)/g) ?? []).length === 1 && page.indexOf("await buildStart('ship')") < page.indexOf('const first = await buildStart(startWith)'))
-    check('delivery kept (page): every ok answer of a cart\'s start writes the word admin answered with; forgetting the checkout removes it (and so does a card payment, which forgets it)', /const keep = deliveryToKeep\(\{ link: asLink, delivery: d\.delivery \}\)\s*if \(keep !== null\) try \{ window\.sessionStorage\.setItem\(DELIVERY_CHOICE_KEY, keep\) \}/.test(page) && /if \(keys\.delivery\) window\.sessionStorage\.removeItem\(keys\.delivery\)/.test(page) && /void replaceLines\(cartAfterPaid\(storedLines\(\), paid\)\)\s*forgetCheckout\(\)/.test(page) && (page.match(/DELIVERY_CHOICE_KEY/g) ?? []).length === 3)
+    check('delivery kept (page): the first start of a cart\'s checkout reads it, tells the page, and asks with it; a link\'s still asks to ship', /const choice = keptChoice\(\{ stored: keptDelivery, checkoutId: stored\.checkoutId \}\)\s*if \(choice\.forget\) dropKeptWord\(\)\s*const startWith = choice\.delivery\s*dispatch\(\{ type: 'kept', delivery: startWith \}\)/.test(page) && /const first = await buildStart\(startWith\)/.test(page) && (page.match(/await buildStart\('ship'\)/g) ?? []).length === 1 && page.indexOf("await buildStart('ship')") < page.indexOf('const first = await buildStart(startWith)'))
+    check('delivery kept (page): every ok answer of a cart\'s start writes the word admin answered with; forgetting the checkout removes it (and so does a card payment, which forgets it)', /const keep = deliveryToKeep\(\{ link: asLink, delivery: d\.delivery \}\)\s*if \(keep !== null\) try \{ window\.sessionStorage\.setItem\(DELIVERY_CHOICE_KEY, keep\) \}/.test(page) && /if \(keys\.delivery\) window\.sessionStorage\.removeItem\(keys\.delivery\)/.test(page) && /void replaceLines\(cartAfterPaid\(storedLines\(\), paid\)\)\s*forgetCheckout\(\)/.test(page) && (page.match(/DELIVERY_CHOICE_KEY/g) ?? []).length === 4)
   }
 
   // shipping answers, with several offers
@@ -1705,6 +1705,49 @@ void (async () => {
     check('paid code (R2): the page reads it once, before the confirm, and hands that to both exits', read !== -1 && confirm !== -1 && read < confirm && (pay.match(/paidCodeOf\(/g) ?? []).length === 1 && (pay.match(/leaveAsPaid\(captured\.order\?\.lines \?\? \[\], token, paidWith\)/g) ?? []).length === 2 && !/paidCode\(\)/.test(src))
     // nothing between a payment and the exit reads the card form: each exit follows its "paid" at once
     check('paid code (R2): between "paid" and the exit nothing is read from the card form', /if \(confirmed\.then === 'done'\) \{\s*leaving = true\s*leaveAsPaid\(captured\.order\?\.lines \?\? \[\], token, paidWith\)\s*return\s*\}/.test(pay) && /\/\/ Paid, or being confirmed[^\n]*\n\s*leaving = true\s*leaveAsPaid\(captured\.order\?\.lines \?\? \[\], token, paidWith\)/.test(pay))
+  }
+
+  // --- R3: the kept Deliver / Pick up word belongs to a checkout, not to the tab. It is used only when a stored
+  // checkout id came with it (else it is removed), and the first start answer of a page load that is not `ok`
+  // removes it, so "Try again" (a reload) after a pickup that cannot start asks to deliver, as before the word ---
+  {
+    const pure = pagePure as unknown as {
+      keptChoice?: (i: { stored: string | null | undefined; checkoutId: string | null }) => { delivery: 'ship' | 'pickup'; forget: boolean }
+      firstStartDropsWord?: (result: { kind: string }) => boolean
+    }
+    check('kept word (R3): the two steps exist', typeof pure.keptChoice === 'function' && typeof pure.firstStartDropsWord === 'function')
+    if (pure.keptChoice && pure.firstStartDropsWord) {
+      const keptChoice = pure.keptChoice
+      const drops = pure.firstStartDropsWord
+      const WORD = pagePure.DELIVERY_CHOICE_KEY
+      const NOW = 1_800_000_000_000
+      // a page load of a cart's checkout, as the mount effect does it: the stored record, the word, the cart, the first start
+      const load = (i: { record: string | null; word: string | null; cart: number; answer: 'ok ship' | 'ok pickup' | 'retry' | 'invalid' | 'closed' | 'closed token' | 'empty' | 'not_found' }) => {
+        const session = new Map<string, string>()
+        if (i.word !== null) session.set(WORD, i.word)
+        const stored = parseStoredCheckout(i.record, NOW)
+        const choice = keptChoice({ stored: session.get(WORD) ?? null, checkoutId: stored.checkoutId })
+        if (choice.forget) session.delete(WORD)
+        if (i.cart === 0) { session.delete(WORD); return { asked: null as string | null, word: session.get(WORD) ?? null } }
+        const asked = choice.delivery
+        const result = i.answer === 'ok ship' || i.answer === 'ok pickup' ? { kind: 'ok', delivery: i.answer === 'ok pickup' ? 'pickup' as const : 'ship' as const } : i.answer === 'closed token' ? { kind: 'closed', statusToken: 'st_' + 'k'.repeat(40) } : { kind: i.answer }
+        if (drops(result)) session.delete(WORD)
+        // as applyStart: an ok answer of a cart's start writes the word admin answered with
+        if (result.kind === 'ok') { const keep = pagePure.deliveryToKeep({ link: false, delivery: (result as { delivery: 'ship' | 'pickup' }).delivery }); if (keep !== null) session.set(WORD, keep) }
+        return { asked, word: session.get(WORD) ?? null }
+      }
+      const live = JSON.stringify({ checkoutId: 'co_1', email: 'a@b.co', expiresAt: NOW + 60_000 })
+      const expired = JSON.stringify({ checkoutId: 'co_1', email: 'a@b.co', expiresAt: NOW - 1 })
+      check('kept word (R3): a reload of a Pick up checkout asks for a pickup and keeps the word (the stored id came with it)', same(load({ record: live, word: 'pickup', cart: 1, answer: 'ok pickup' }), { asked: 'pickup', word: 'pickup' }) && same(load({ record: live, word: 'ship', cart: 1, answer: 'ok ship' }), { asked: 'ship', word: 'ship' }))
+      check('kept word (R3): a word with no stored checkout (the order was paid or the cart emptied in another tab, or this is the next order) is not used: the page asks to deliver, and the word is removed before the call', same(load({ record: null, word: 'pickup', cart: 1, answer: 'retry' }), { asked: 'ship', word: null }) && same(load({ record: null, word: 'pickup', cart: 1, answer: 'ok ship' }), { asked: 'ship', word: 'ship' }) && same(keptChoice({ stored: 'pickup', checkoutId: null }), { delivery: 'ship', forget: true }))
+      check('kept word (R3): a stored record that expired is no checkout: the same', same(load({ record: expired, word: 'pickup', cart: 1, answer: 'ok ship' }), { asked: 'ship', word: 'ship' }) && same(load({ record: '{', word: 'pickup', cart: 1, answer: 'retry' }), { asked: 'ship', word: null }))
+      check('kept word (R3): an empty cart removes the word (no start is made)', same(load({ record: live, word: 'pickup', cart: 0, answer: 'empty' }), { asked: null, word: null }) && same(load({ record: null, word: 'pickup', cart: 0, answer: 'empty' }), { asked: null, word: null }))
+      check('kept word (R3): a first start that is not ok removes the word: "Try again" reloads and then asks to deliver', (['retry', 'invalid', 'closed', 'closed token', 'empty', 'not_found'] as const).every((answer) => { const first = load({ record: live, word: 'pickup', cart: 1, answer }); const again = load({ record: live, word: first.word, cart: 1, answer: 'ok ship' }); return first.asked === 'pickup' && first.word === null && again.asked === 'ship' && again.word === 'ship' }))
+      check('kept word (R3): nothing is removed where nothing is kept, and no word is ever made up', same(keptChoice({ stored: null, checkoutId: null }), { delivery: 'ship', forget: false }) && same(keptChoice({ stored: null, checkoutId: 'co_1' }), { delivery: 'ship', forget: false }) && same(keptChoice({ stored: 'anything', checkoutId: 'co_1' }), { delivery: 'ship', forget: false }) && same(keptChoice({ stored: undefined, checkoutId: 'co_1' }), { delivery: 'ship', forget: false }) && drops({ kind: 'ok' }) === false)
+    }
+    const src = readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')
+    check('kept word (R3, page): the word is read with the stored record\'s id, removed when it has none and on an empty cart, and the start asks with what is left', /const dropKeptWord = \(\) => \{ try \{ window\.sessionStorage\.removeItem\(DELIVERY_CHOICE_KEY\) \} catch \{[^}]*\} \}/.test(src) && /const choice = keptChoice\(\{ stored: keptDelivery, checkoutId: stored\.checkoutId \}\)\s*if \(choice\.forget\) dropKeptWord\(\)\s*const startWith = choice\.delivery\s*dispatch\(\{ type: 'kept', delivery: startWith \}\)/.test(src) && /if \(lines\.length === 0\) \{ dropKeptWord\(\); dispatch\(\{ type: 'start', result: \{ kind: 'empty' \}, titleOf: \(\) => null \}\); return \}/.test(src))
+    check('kept word (R3, page): the first answer of the page load removes it unless it is ok, before the answer is applied', /const first = await buildStart\(startWith\)\s*const result = await postStart\(first\.request\)\s*if \(alive\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(firstStartDropsWord\(result\)\) dropKeptWord\(\)\s*applyStart\(result, first\.sent\)\s*\}/.test(src) && (src.match(/firstStartDropsWord\(/g) ?? []).length === 1)
   }
 
   console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)

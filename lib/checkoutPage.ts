@@ -185,7 +185,9 @@ export function startForgets(result: { kind: string; statusToken?: string | null
 
 /**
  * sessionStorage: the Deliver / Pick up choice of a cart's checkout in this tab. The word only ('ship' or
- * 'pickup'), nothing else. Cleared when the order is paid and when the checkout is forgotten. A link has none.
+ * 'pickup'), nothing else. Cleared when the order is paid, when the checkout is forgotten, when a page load
+ * finds it with no stored checkout or an empty cart (`keptChoice`), and when the first start of a page load
+ * is not ok (`firstStartDropsWord`). A link has none.
  */
 export const DELIVERY_CHOICE_KEY = 'squarage_checkout_delivery'
 
@@ -207,6 +209,27 @@ export const storageKeysFor = (asLink: boolean): { record: string; initiated: st
  */
 export function startingDelivery(stored: string | null | undefined, link: boolean): Delivery {
   return !link && stored === 'pickup' ? 'pickup' : 'ship'
+}
+
+/**
+ * The kept word belongs to a checkout, not to the tab: a cart's page load uses it only when a stored
+ * checkout id came with it. With no stored id (the order was paid or the cart emptied in another tab, the
+ * record expired, or this is the next order) the word was chosen for another order: the page starts on
+ * Deliver and removes it (`forget`).
+ */
+export function keptChoice(i: { stored: string | null | undefined; checkoutId: string | null }): { delivery: Delivery; forget: boolean } {
+  if (!i.checkoutId) return { delivery: 'ship', forget: i.stored != null }
+  return { delivery: startingDelivery(i.stored, false), forget: false }
+}
+
+/**
+ * Whether the first start answer of a page load removes the kept word: every answer but `ok` (an ok answer
+ * writes the word admin answered with). A pickup that cannot start (admin answers "retry" every time) is
+ * then not asked for again by "Try again", which reloads: the reload asks to deliver, as before the word.
+ * A `closed` answer ends the checkout the word was made for.
+ */
+export function firstStartDropsWord(result: { kind: string }): boolean {
+  return result.kind !== 'ok'
 }
 
 /** What an ok start answer leaves kept for the tab: the delivery admin answered with, for a cart's checkout. Null (write nothing) for a link. */

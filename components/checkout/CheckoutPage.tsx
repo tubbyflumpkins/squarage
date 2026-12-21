@@ -79,10 +79,12 @@ import {
   emailValid as isEmail,
   cartAfterStart,
   emptyAddress,
+  firstStartDropsWord,
   formFromContact,
   formFromShipTo,
   initialState,
   inactiveMessage,
+  keptChoice,
   SHOP_UNREACHABLE,
   pageReducer,
   parseStoredCheckout,
@@ -111,7 +113,6 @@ import {
   leaveForDone,
   DELIVERY_CHOICE_KEY,
   startForgets,
-  startingDelivery,
   deliveryToKeep,
   sessionComparable,
   fieldToFix,
@@ -555,12 +556,17 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       // The Deliver / Pick up choice this tab made for its checkout: the page starts with it, so a reload of a
       // Pick up checkout asks admin the same way and keeps its session. (Read here, not in the reducer's first
       // state: the server's first paint cannot read the tab's storage. Never for a link: it returned above.)
+      // The word belongs to the stored checkout it was made for: with no stored id, or an empty cart, it is another
+      // order's and is removed; so is it when the first start below is not ok ("Try again" then asks to deliver).
+      const dropKeptWord = () => { try { window.sessionStorage.removeItem(DELIVERY_CHOICE_KEY) } catch { /* storage blocked: nothing kept */ } }
       let keptDelivery: string | null = null
       try { keptDelivery = window.sessionStorage.getItem(DELIVERY_CHOICE_KEY) } catch { /* storage blocked: Deliver */ }
-      const startWith = startingDelivery(keptDelivery, false)
+      const choice = keptChoice({ stored: keptDelivery, checkoutId: stored.checkoutId })
+      if (choice.forget) dropKeptWord()
+      const startWith = choice.delivery
       dispatch({ type: 'kept', delivery: startWith })
       const lines = storedLines()
-      if (lines.length === 0) { dispatch({ type: 'start', result: { kind: 'empty' }, titleOf: () => null }); return }
+      if (lines.length === 0) { dropKeptWord(); dispatch({ type: 'start', result: { kind: 'empty' }, titleOf: () => null }); return }
       setGhostLines(Math.min(lines.length, 4))
       // The discount field starts with the code that came in the address (`?discount=`, kept for this tab until a
       // code is applied here) or the popup's stored one. It only fills the field: nothing is applied until Apply
@@ -584,7 +590,11 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       }
       const first = await buildStart(startWith)
       const result = await postStart(first.request)
-      if (alive) applyStart(result, first.sent)
+      if (alive) {
+        // The first answer of this page load: any but ok removes the kept word (an ok answer writes admin's own)
+        if (firstStartDropsWord(result)) dropKeptWord()
+        applyStart(result, first.sent)
+      }
     })()
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
