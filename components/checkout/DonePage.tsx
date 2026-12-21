@@ -17,7 +17,7 @@ import { useCart } from '@/context/CartContext'
 import { STATUS_TOKEN, type Order } from '@/lib/checkout'
 import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, PAID_HERE_KEY, readPaidHere, checkoutKindOf, donePlan, doneEmptiesNow, doneView, forgetCheckoutKind, nextPollDelayMs, type CheckoutKind, type DoneView } from '@/lib/checkoutPage'
 import { getStatus } from '@/lib/checkoutClient'
-import { doneHeading } from '@/lib/orderReceipt'
+import { doneHeading, doneTitle } from '@/lib/orderReceipt'
 import { reportPurchase } from '@/lib/purchaseClient'
 import OrderView from './OrderView'
 import { OrderSkeleton } from './skeleton'
@@ -112,7 +112,7 @@ export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonl
   return (
     <main className="min-h-[100dvh] bg-cream pt-[60px] md:pt-[90px] lg:pt-[98px]">
       <div className="mx-auto max-w-xl px-4 py-8 md:px-8 md:py-12">
-        <h1 className="mb-8 font-neue-haas text-3xl font-bold text-squarage-black md:text-4xl">Thank you</h1>
+        <h1 className="mb-8 font-neue-haas text-3xl font-bold text-squarage-black md:text-4xl">{doneTitle(seen?.order)}</h1>
         <Body token={token} view={view} order={seen?.order} fromLink={fromLink} photoOrigins={photoOrigins} ghostLines={fromLink ? [true] : Array.from({ length: ghostCount.current ?? 2 }, () => false)} />
       </div>
     </main>

@@ -10,7 +10,7 @@ import { parseStatusAnswer, type Order } from '../lib/checkout'
 import { doneView, orderStateWords } from '../lib/checkoutPage'
 import {
   NOT_PAID, NOT_PAID_YET, ORDER_CANCELLED, ORDER_REFUNDED, REFUNDED_IN_FULL, TRACKER_SAID, UNPAID_QUESTIONS,
-  doneHeading, orderNumberText, paymentLines, receiptDay, receiptOf, startLine, trackerOf, underHeading, whereWords,
+  doneHeading, doneTitle, orderNumberText, paymentLines, receiptDay, receiptOf, startLine, trackerOf, underHeading, whereWords,
 } from '../lib/orderReceipt'
 import { buildPurchase, purchaseMarkKey } from '../lib/purchaseEvent'
 import * as admin from './fixtures/adminAnswers'
@@ -144,17 +144,22 @@ check('done: an order that is not paid has no such line, and its state in words 
   // The done page against the page at 6872618, read from this repository's history. Where there is no history
   // (a copy without .git, a shallow clone) the comparison cannot be made, and says so: SKIPPED, never a pass.
   {
-    const name = 'done: its asking, emptying, notes and purchase call are the lines of before (only the heading\'s line and one import changed)'
+    const name = 'done: its asking, emptying, notes and purchase call are the lines of before (only the title\'s line, the heading\'s line and one import changed)'
     let base: string | null = null
     try { base = execFileSync('git', ['show', '6872618:components/checkout/DonePage.tsx'], { cwd: join(__dirname, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { base = null }
     if (base === null) {
       skipped.push(name)
       console.log(`  SKIPPED (commit 6872618 cannot be read here: no git history) ${name}`)
     } else {
-      const strip = (src: string) => src.split('\n').filter((l) => !/doneHeading|Your order #\$\{order\.number\}/.test(l)).join('\n')
-      check(name, base.length > 1000 && strip(base) === strip(done))
+      // The three lines that may differ: the import, the title (the h1) and the heading handed to the order view
+      const strip = (src: string) => src.split('\n').filter((l) => !/doneHeading|Your order #\$\{order\.number\}|<h1 className="mb-8 /.test(l)).join('\n')
+      const dropped = (src: string) => src.split('\n').length - strip(src).split('\n').length
+      check(name, base.length > 1000 && strip(base) === strip(done) && dropped(base) === 2 && dropped(done) === 3)
     }
   }
+  check('done: the title is "Thank you" while the page waits and for an order that stands, "Your order" for any other order', doneTitle(undefined) === 'Thank you' && doneTitle(null) === 'Thank you' && (['paid', 'shipped', 'delivered'] as const).every((state) => doneTitle({ state }) === 'Thank you') && (['cancelled', 'refunded', 'unpaid'] as const).every((state) => doneTitle({ state }) === 'Your order'))
+  check('done: the title and the heading agree: "is confirmed." is never under "Your order", and a bare number never under "Thank you"', (['paid', 'shipped', 'delivered', 'cancelled', 'refunded', 'unpaid'] as const).every((state) => (doneTitle({ state }) === 'Thank you') === /is confirmed\.$/.test(doneHeading({ state, number: 102 }))))
+  check('done: the page draws its one title through doneTitle, from the order it holds (source)', (done.match(/<h1 /g) ?? []).length === 1 && /<h1 className="mb-8 font-neue-haas text-3xl font-bold text-squarage-black md:text-4xl">\{doneTitle\(seen\?\.order\)\}<\/h1>/.test(done))
 }
 
 // --- the page around the receipt ---

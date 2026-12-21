@@ -131,6 +131,16 @@ export function doneHeading(order: Pick<Order, 'state' | 'number'>): string {
   return order.state === 'paid' || order.state === 'shipped' || order.state === 'delivered' ? `Thank you. Your order ${number} is confirmed.` : `Order ${number}`
 }
 
+/**
+ * The done page's title, above the heading. "Thank you" while it waits and for an order that stands;
+ * "Your order" (the order page's own title) once it holds an order that is not paid, shipped or
+ * delivered: nobody is thanked for an order that was cancelled or refunded.
+ */
+export function doneTitle(order: Pick<Order, 'state'> | null | undefined): string {
+  if (!order) return 'Thank you'
+  return order.state === 'paid' || order.state === 'shipped' || order.state === 'delivered' ? 'Thank you' : 'Your order'
+}
+
 export type Receipt = {
   /** "Placed Dec 5, 2026", or null when the day was not sent. */
   placed: string | null
