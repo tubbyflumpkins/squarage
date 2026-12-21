@@ -1540,6 +1540,8 @@ export function orderStateWords(state: string): string {
     case 'delivered': return 'Delivered'
     case 'refunded': return 'Refunded'
     case 'cancelled': return 'Cancelled'
+    // Never "Paid", never "Confirmed": an order that is not paid says so wherever its state is put in words
+    case 'unpaid': return 'Not paid yet.'
     default: return 'Confirmed'
   }
 }

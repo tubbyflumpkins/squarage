@@ -16,6 +16,10 @@ import {
   statusWire,
   STATUS_TOKEN,
   LINK_TOKEN,
+  ORDER_VERSION,
+  ORDER_VERSION_HEADER,
+  orderMoneyAgrees,
+  readOrderSteps,
 } from '../lib/checkout'
 import { isSameOrigin, readJsonBody } from '../lib/requestGuards'
 import { catalogSource } from '../lib/catalog'
@@ -130,6 +134,73 @@ check('start: never throws', (() => { try { parseStartAnswer(200, { lines: 7 });
   check('status local delivery', parseStatusAnswer(200, { ...order, delivery: 'local_delivery' }).kind === 'order')
   check('status: an unknown state is retry', parseStatusAnswer(200, { ...order, state: 'mystery' }).kind === 'retry')
   check('status 500 and 503 are retry', parseStatusAnswer(500, null).kind === 'retry' && parseStatusAnswer(503, { problem: 'retry' }).kind === 'retry')
+}
+
+// the receipt's keys and the sixth state (admin's orders redesign; the contract's section "The order answer since the orders redesign")
+{
+  const read = (f: string) => readFileSync(join(__dirname, '..', f), 'utf8')
+  type Parsed = Extract<ReturnType<typeof parseStatusAnswer>, { kind: 'order' }>['order']
+  const asked = (body: unknown): Parsed | null => { const r = parseStatusAnswer(200, body, true); return r.kind === 'order' ? r.order : null }
+  const plain = (body: unknown): Parsed | null => { const r = parseStatusAnswer(200, body); return r.kind === 'order' ? r.order : null }
+
+  // every shape, as admin sends it
+  const online = asked(admin.ADMIN_RECEIPT_ONLINE)
+  check('receipt: paid online, shipped: the day placed, the payment and the five steps as sent', !!online && online.placedDay === '2026-12-10' && same(online.payment, { status: 'paid', day: '2026-12-10', how: 'online', refundedCents: 0 }) && same(online.steps, admin.ADMIN_STEPS_SHIPPED) && online.shipments.length === 1)
+  check('receipt: paid in cash', asked(admin.ADMIN_RECEIPT_CASH)?.payment?.how === 'cash')
+  check('receipt: paid by transfer', asked(admin.ADMIN_RECEIPT_TRANSFER)?.payment?.how === 'transfer')
+  check('receipt: paid, how not said (null)', (() => { const o = asked(admin.ADMIN_RECEIPT_HOW_NULL); return !!o && o.payment?.status === 'paid' && o.payment.how === null && o.payment.day === '2026-12-10' })())
+  check('receipt: a part refund stays paid, with its amount', (() => { const o = asked(admin.ADMIN_RECEIPT_PART_REFUND); return !!o && o.state === 'paid' && o.payment?.status === 'paid' && o.payment.refundedCents === 500 })())
+  check('receipt: refunded in full: the state, the payment, and steps [] (kept as [], not as "not sent")', (() => { const o = asked(admin.ADMIN_RECEIPT_REFUNDED); return !!o && o.state === 'refunded' && o.payment?.status === 'refunded' && o.payment.refundedCents === 71_500 && Array.isArray(o.steps) && o.steps.length === 0 })())
+  check('receipt: cancelled after it was paid: steps []', (() => { const o = asked(admin.ADMIN_RECEIPT_CANCELLED); return !!o && o.state === 'cancelled' && o.payment?.status === 'paid' && same(o.steps, []) })())
+  check('receipt: cancelled, never paid: answered to every caller, the payment says unpaid', (() => { const o = plain(admin.ADMIN_RECEIPT_CANCELLED_UNPAID); return !!o && o.state === 'cancelled' && o.payment?.status === 'unpaid' && o.payment.day === null })())
+  const unpaid = asked(admin.ADMIN_RECEIPT_UNPAID)
+  check('receipt: not paid: the sixth state, no day, no how, the steps as sent, the total due', !!unpaid && unpaid.state === 'unpaid' && same(unpaid.payment, { status: 'unpaid', day: null, how: null, refundedCents: 0 }) && unpaid.steps?.length === 5 && unpaid.totalCents === 71_500)
+  check('receipt: a step set by hand: shipped with no shipment', (() => { const o = asked(admin.ADMIN_RECEIPT_HAND_SHIPPED); return !!o && o.state === 'shipped' && o.shipments.length === 0 && o.steps?.[3].key === 'shipped' && o.steps[3].reached })())
+  check('receipt: a pickup ready for pickup is paid, with its own row', (() => { const o = asked(admin.ADMIN_RECEIPT_PICKUP_READY); return !!o && o.state === 'paid' && o.delivery === 'pickup' && o.shipTo === null && o.steps?.map((x) => x.key).join() === 'placed,in_production,built,ready_for_pickup,picked_up' })())
+  check('receipt: a local delivery has four steps', asked(admin.ADMIN_RECEIPT_LOCAL)?.steps?.map((x) => x.label).join('|') === 'Order placed|In production|Built|Delivered')
+  check("receipt: an office order's lines: no variant, no photo, no variant id", (() => { const o = asked(admin.ADMIN_RECEIPT_OFFICE); return !!o && o.lines.length === 2 && o.lines.every((l) => l.variantTitle === '' && l.imageSrc === null && l.variantId === null && l.lineCents > 0) })())
+
+  // an answer from before the redesign: none of the new keys
+  const old = plain(admin.ADMIN_ORDER_PAID)
+  check('receipt: an old answer parses with the three keys "not sent" (null), by either read', !!old && old.placedDay === null && old.payment === null && old.steps === null && same(asked(admin.ADMIN_ORDER_PAID), old))
+  check('receipt: an old answer goes on to the browser with exactly the keys it had', (() => { const r = parseStatusAnswer(200, admin.ADMIN_ORDER_PAID); const body = statusWire(r).body as Record<string, unknown>; return Object.keys(body).sort().join() === Object.keys(admin.ADMIN_ORDER_PAID).sort().join() })())
+  check('receipt: a new answer goes on with its three keys, and reads the same again in the browser', (() => { const r = parseStatusAnswer(200, admin.ADMIN_RECEIPT_ONLINE); const wire = statusWire(r); return same(parseStatusAnswer(wire.status, wire.body), r) && ['placedDay', 'payment', 'steps'].every((k) => k in (wire.body as object)) })())
+  check('receipt: nulls for the three keys read as not sent', (() => { const o = plain({ ...admin.ADMIN_ORDER_PAID, placedDay: null, payment: null, steps: null }); return !!o && o.placedDay === null && o.payment === null && o.steps === null })())
+  check('receipt: only the keys the contract names travel on (a name beside them does not)', (() => { const r = parseStatusAnswer(200, { ...admin.ADMIN_RECEIPT_ONLINE, email: 'must-not-travel@example.test', payment: { ...admin.ADMIN_RECEIPT_ONLINE.payment, paymentIntent: 'pi_must_not_travel' }, steps: admin.ADMIN_STEPS_SHIPPED.map((x) => ({ ...x, by: 'must-not-travel' })) }); return r.kind === 'order' && !/must.not.travel/.test(JSON.stringify(statusWire(r))) })())
+
+  // not paid: only for the caller that asked
+  check('unpaid: a caller that did not ask reads it as not found (the answer admin gives such a caller)', same(parseStatusAnswer(200, admin.ADMIN_RECEIPT_UNPAID), { kind: 'not_found' }))
+  check('unpaid: so the status route can never send one to the done page', same(statusWire(parseStatusAnswer(200, admin.ADMIN_RECEIPT_UNPAID)), { status: 404, body: { problem: 'not_found' } }))
+  check('unpaid: the browser reads its own route without asking, and the server routes read with adminStatus', /parseStatusAnswer\(answered\.status, answered\.json\)/.test(read('lib/checkoutClient.ts')) && /adminStatus\(token, gate\.ip\)/.test(read('app/api/checkout/status/[token]/route.ts')) && /adminStatus\(parsed\.data\.token, gate\.ip\)/.test(read('app/api/checkout/purchase/route.ts')) && !/adminReceipt/.test(read('app/api/checkout/status/[token]/route.ts') + read('app/api/checkout/purchase/route.ts') + read('components/checkout/DonePage.tsx')))
+  check('unpaid: the order page alone asks the new way', /adminReceipt\(token, /.test(read('app/order/[token]/page.tsx')) && !/adminStatus\(/.test(read('app/order/[token]/page.tsx')))
+  check('the header is X-Store-Order-Version: 2, sent by the asking read only', ORDER_VERSION_HEADER === 'X-Store-Order-Version' && ORDER_VERSION === '2' && /\.\.\.\(asksUnpaid \? \{ headers: \{ \[ORDER_VERSION_HEADER\]: ORDER_VERSION \} \} : \{\}\)/.test(read('lib/checkoutServer.ts')) && /parseStatusAnswer\(called\.status, called\.json, asksUnpaid\)/.test(read('lib/checkoutServer.ts')))
+
+  // an order that is not paid never reads as paid: the state and the payment must agree
+  check('unpaid: state unpaid with no payment key is refused', parseStatusAnswer(200, { ...admin.ADMIN_ORDER_PAID, state: 'unpaid' }, true).kind === 'retry')
+  check('unpaid: state unpaid with a payment that says paid is refused', parseStatusAnswer(200, { ...admin.ADMIN_RECEIPT_UNPAID, payment: admin.ADMIN_RECEIPT_ONLINE.payment }, true).kind === 'retry')
+  for (const state of ['paid', 'shipped', 'delivered', 'refunded']) check(`unpaid: state ${state} with a payment that says unpaid is refused`, parseStatusAnswer(200, { ...admin.ADMIN_RECEIPT_UNPAID, state }, true).kind === 'retry' && parseStatusAnswer(200, { ...admin.ADMIN_RECEIPT_UNPAID, state }).kind === 'retry')
+  check('orderMoneyAgrees: the table', orderMoneyAgrees('unpaid', { status: 'unpaid', day: null, how: null, refundedCents: 0 }) && !orderMoneyAgrees('unpaid', null) && !orderMoneyAgrees('unpaid', { status: 'refunded', day: null, how: null, refundedCents: 0 }) && orderMoneyAgrees('cancelled', { status: 'unpaid', day: null, how: null, refundedCents: 0 }) && !orderMoneyAgrees('paid', { status: 'unpaid', day: null, how: null, refundedCents: 0 }) && orderMoneyAgrees('paid', null) && orderMoneyAgrees('refunded', { status: 'paid', day: null, how: null, refundedCents: 0 }))
+
+  // strict where a wrong value could show a wrong thing
+  const withPayment = (payment: unknown) => parseStatusAnswer(200, { ...admin.ADMIN_RECEIPT_ONLINE, payment }, true)
+  check('payment: an unknown status refuses the answer', withPayment({ ...admin.ADMIN_RECEIPT_ONLINE.payment, status: 'pending' }).kind === 'retry' && withPayment({ day: '2026-12-10', how: 'online', refundedCents: 0 }).kind === 'retry' && withPayment('paid').kind === 'retry')
+  check('payment: a refund that is no amount refuses the answer', withPayment({ ...admin.ADMIN_RECEIPT_ONLINE.payment, refundedCents: -5 }).kind === 'retry' && withPayment({ ...admin.ADMIN_RECEIPT_ONLINE.payment, refundedCents: '500' }).kind === 'retry')
+  check('payment: a how the page does not know is left out, never shown (and never a company)', (() => { const r = withPayment({ ...admin.ADMIN_RECEIPT_ONLINE.payment, how: 'stripe' }); return r.kind === 'order' && r.order.payment?.how === null && r.order.payment.status === 'paid' })())
+  check('payment: a day that is no day is no day', (() => { const r = withPayment({ ...admin.ADMIN_RECEIPT_ONLINE.payment, day: '12/10/2026' }); return r.kind === 'order' && r.order.payment?.day === null })())
+  check('placedDay: only a real YYYY-MM-DD is kept', ['2026-13-01', '2026-12-32', '2026-12-5', 'Dec 5', 20261205, '2026-12-05T10:00:00Z'].every((bad) => plain({ ...admin.ADMIN_RECEIPT_ONLINE, placedDay: bad })?.placedDay === null) && plain({ ...admin.ADMIN_RECEIPT_ONLINE, placedDay: '2026-02-28' })?.placedDay === '2026-02-28')
+
+  const steps = admin.ADMIN_STEPS_SHIPPED
+  check('steps: the row as sent', same(readOrderSteps(steps), steps) && same(readOrderSteps([]), []))
+  check('steps: not sent is null, and null is not []', readOrderSteps(undefined) === null && readOrderSteps(null) === null && readOrderSteps('placed') === null)
+  check('steps: an unknown key drops the whole row (a row with a hole would point at the wrong step)', readOrderSteps([...steps.slice(0, 2), { key: 'quality_check', label: 'Checked', reached: true, day: null }, ...steps.slice(2)]) === null)
+  check('steps: a key twice drops the row', readOrderSteps([steps[0], steps[0], steps[1]]) === null)
+  check('steps: a step reached after one that is not drops the row', readOrderSteps([steps[0], { ...steps[1], reached: false, day: null }, steps[2]]) === null)
+  check('steps: a label that is nothing, too long or two lines drops the row', [' ', 'x'.repeat(41), 'Built\nShipped', 7].every((label) => readOrderSteps([{ ...steps[0], label }]) === null))
+  check('steps: reached must be true or false', readOrderSteps([{ ...steps[0], reached: 'yes' }]) === null && readOrderSteps([{ key: 'placed', label: 'Order placed' }]) === null)
+  check('steps: too long a row is no row', readOrderSteps([...steps, ...steps, ...steps]) === null)
+  check('steps: a reached step whose day was not recorded keeps null; a day on a step not reached is not kept; a bad day is no day', same(readOrderSteps([{ ...steps[0], day: null }, { ...steps[1], day: 'soon' }, { ...steps[4], day: '2026-12-25' }]), [{ ...steps[0], day: null }, { ...steps[1], day: null }, { ...steps[4], day: null }]))
+  check('steps: a row the page cannot trust leaves the order readable, with no row', (() => { const o = asked({ ...admin.ADMIN_RECEIPT_ONLINE, steps: [{ key: 'mystery', label: 'Mystery', reached: true, day: null }] }); return !!o && o.steps === null && o.state === 'shipped' && o.payment?.status === 'paid' })())
+  check('steps: extra keys on a step are dropped', same(readOrderSteps([{ ...steps[0], eta: '2026-12-30' }]), [steps[0]]))
 }
 
 // what travels on to the browser
@@ -249,16 +320,17 @@ async function bodies() {
   for (const bad of ['..', 't=..', '', 'short', `${'a'.repeat(31)}.`, `${'a'.repeat(33)}`, `${'a'.repeat(31)}/`, `${'a'.repeat(31)}\n`, ` ${'a'.repeat(31)}`]) {
     check(`"${bad}" is not a status token`, !STATUS_TOKEN.test(bad))
   }
-  check('adminStatus refuses a malformed token before it calls', /if \(!STATUS_TOKEN\.test\(token\)\) return \{ kind: 'not_found' \}[\s\S]*call\(`\/api\/store\/order/.test(read('lib/checkoutServer.ts')))
+  check('the order read refuses a malformed token before it calls', /if \(!STATUS_TOKEN\.test\(token\)\) return \{ kind: 'not_found' \}[\s\S]*call\(`\/api\/store\/order/.test(read('lib/checkoutServer.ts')))
+  check('both order reads are that one read, and it alone calls the order address', /export async function adminStatus\(token: string, clientIp: string \| null\): Promise<StatusResult> \{\n  return readOrder\(token, clientIp, false\)\n\}/.test(read('lib/checkoutServer.ts')) && /export async function adminReceipt\(token: string, clientIp: string \| null\): Promise<StatusResult> \{\n  return readOrder\(token, clientIp, true\)\n\}/.test(read('lib/checkoutServer.ts')) && (read('lib/checkoutServer.ts').match(/call\(`\/api\/store\/order\//g) ?? []).length === 1)
   check('the status route tests the token before asking', /STATUS_TOKEN\.test\(token\)\) return notFound\(\)[\s\S]*adminStatus\(/.test(read('app/api/checkout/status/[token]/route.ts')))
   check('the purchase route tests the token before asking', /STATUS_TOKEN\.test\([^)]*\)\) return notFound\(\)[\s\S]*adminStatus\(/.test(read('app/api/checkout/purchase/route.ts')))
   check('the done page reads a token only when it matches, else asks nothing', /t && STATUS_TOKEN\.test\(t\) \? t : null/.test(read('components/checkout/DonePage.tsx')) && /if \(!token\) return/.test(read('components/checkout/DonePage.tsx')))
-  check('the order page gets its token checked inside adminStatus (not_found is a 404)', /adminStatus\(token, /.test(read('app/order/[token]/page.tsx')) && /notFound\(\)/.test(read('app/order/[token]/page.tsx')))
+  check('the order page gets its token checked inside its read (not_found is a 404)', /adminReceipt\(token, /.test(read('app/order/[token]/page.tsx')) && /notFound\(\)/.test(read('app/order/[token]/page.tsx')))
   // The visitor's address goes to admin on the status call too (admin limits that route per visitor), by the same trust rule
-  check('status: adminStatus takes the visitor address and sends it as the start and shipping calls do', /export async function adminStatus\(token: string, clientIp: string \| null\)/.test(read('lib/checkoutServer.ts')) && /call\(`\/api\/store\/order\/\$\{token\}`, \{ method: 'GET', clientIp \}/.test(read('lib/checkoutServer.ts')) && /\.\.\.\(init\.clientIp \? \{ 'x-store-client-ip': init\.clientIp \} : \{\}\)/.test(read('lib/checkoutServer.ts')))
+  check('status: adminStatus takes the visitor address and sends it as the start and shipping calls do', /export async function adminStatus\(token: string, clientIp: string \| null\)/.test(read('lib/checkoutServer.ts')) && /call\(`\/api\/store\/order\/\$\{token\}`, \{ method: 'GET', clientIp, /.test(read('lib/checkoutServer.ts')) && /\.\.\.\(init\.clientIp \? \{ 'x-store-client-ip': init\.clientIp \} : \{\}\)/.test(read('lib/checkoutServer.ts')))
   check('status: the done page\'s route and the purchase route pass the guard\'s trusted address', /adminStatus\(token, gate\.ip\)/.test(read('app/api/checkout/status/[token]/route.ts')) && /adminStatus\(parsed\.data\.token, gate\.ip\)/.test(read('app/api/checkout/purchase/route.ts')))
-  check('status: the order page passes the address by the same rule (the platform header only, nothing a visitor can set)', /adminStatus\(token, trustedClientIp\(await headers\(\)\)\)/.test(read('app/order/[token]/page.tsx')) && /if \(!process\.env\.VERCEL\) return null/.test(read('lib/checkoutGuard.ts')))
-  check('status: no caller leaves the address out', [...read('app/order/[token]/page.tsx').matchAll(/adminStatus\(([^)]*)/g), ...read('app/api/checkout/status/[token]/route.ts').matchAll(/adminStatus\(([^)]*)/g), ...read('app/api/checkout/purchase/route.ts').matchAll(/adminStatus\(([^)]*)/g)].every((m) => m[1].includes(',')))
+  check('status: the order page passes the address by the same rule (the platform header only, nothing a visitor can set)', /adminReceipt\(token, trustedClientIp\(await headers\(\)\)\)/.test(read('app/order/[token]/page.tsx')) && /if \(!process\.env\.VERCEL\) return null/.test(read('lib/checkoutGuard.ts')))
+  check('status: no caller leaves the address out', [...read('app/order/[token]/page.tsx').matchAll(/adminReceipt\(([^)]*)/g), ...read('app/api/checkout/status/[token]/route.ts').matchAll(/adminStatus\(([^)]*)/g), ...read('app/api/checkout/purchase/route.ts').matchAll(/adminStatus\(([^)]*)/g)].every((m) => m[1].includes(',')))
   check('the purchase route checks the origin before the rate limit (sameSiteOnly)', /openAndLimited\(request, 'purchase', \d+, true\)/.test(read('app/api/checkout/purchase/route.ts')))
   for (const page of ['app/checkout/page.tsx', 'app/checkout/done/page.tsx', 'app/order/[token]/page.tsx']) {
     check(`${page} redirects to /products unless admin`, /catalogSource\(\) !== 'admin'\) redirect\('\/products'\)/.test(read(page)))

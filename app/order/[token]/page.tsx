@@ -5,7 +5,7 @@ import { notFound, redirect } from 'next/navigation'
 import { tokenPageReferrer } from '@/lib/analyticsAddress'
 import { catalogSource } from '@/lib/catalog'
 import { trustedClientIp } from '@/lib/checkoutGuard'
-import { adminStatus, photoOrigins } from '@/lib/checkoutServer'
+import { adminReceipt, photoOrigins } from '@/lib/checkoutServer'
 import OrderView from '@/components/checkout/OrderView'
 
 // An order, for later visits (the emails link here). Rendered per request from admin's status
@@ -38,7 +38,8 @@ export default async function OrderPage({ params }: { params: Promise<{ token: s
   if (catalogSource() !== 'admin') redirect('/products')
   const { token } = await params
   // The visitor's own address goes with the call (the trust rule of the checkout routes), for admin's per-visitor limit
-  const result = await adminStatus(token, trustedClientIp(await headers()))
+  // Asked the new way (X-Store-Order-Version: 2), so an order that is not paid is answered too
+  const result = await adminReceipt(token, trustedClientIp(await headers()))
   // Outside any try/catch: notFound() works by throwing
   if (result.kind === 'not_found') notFound()
   if (result.kind === 'order') {

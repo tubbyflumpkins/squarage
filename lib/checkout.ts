@@ -188,8 +188,71 @@ export function parseShippingAnswer(status: number, json: unknown): ShippingResu
   return { kind: 'retry' }
 }
 
-const orderLineStates = ['paid', 'shipped', 'delivered', 'refunded', 'cancelled'] as const
+// `unpaid` is the sixth word (the orders redesign): admin sends it only to a caller that asked with
+// `X-Store-Order-Version: 2`, and `parseStatusAnswer` keeps it only for a caller that says it asked.
+const orderLineStates = ['paid', 'shipped', 'delivered', 'refunded', 'cancelled', 'unpaid'] as const
 export type OrderState = (typeof orderLineStates)[number]
+
+/** The request header that asks admin to answer about an order that is not paid, and its one value. */
+export const ORDER_VERSION_HEADER = 'X-Store-Order-Version'
+export const ORDER_VERSION = '2'
+
+// --- the receipt's keys (admin's orders redesign, 2026-12-17) ------------------------------------
+// Three keys an older admin does not send: `placedDay`, `payment`, `steps`. Absent (or null) reads as
+// null, "not sent", and the page draws as it did before them. A value that is there and wrong is never
+// guessed at: a day that is no day is no day, a row of steps with one bad step is no row at all, and a
+// payment the page cannot read refuses the whole answer (it would decide between "paid" and "not paid").
+
+/** A calendar day as admin writes it, 'YYYY-MM-DD'. */
+export const ORDER_DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/
+const dayOrNull = (v: unknown): string | null => (typeof v === 'string' && ORDER_DAY.test(v) ? v : null)
+
+export const ORDER_STEP_KEYS = ['placed', 'in_production', 'built', 'shipped', 'ready_for_pickup', 'delivered', 'picked_up'] as const
+export type OrderStepKey = (typeof ORDER_STEP_KEYS)[number]
+export type OrderStep = { key: OrderStepKey; label: string; reached: boolean; day: string | null }
+/** The longest row the page will draw (admin's longest has five). */
+export const MAX_ORDER_STEPS = 8
+
+const stepSchema = z.object({
+  key: z.enum(ORDER_STEP_KEYS),
+  // Drawn as sent, so it must be something to draw: one short line of text
+  label: z.string().trim().min(1).max(40).regex(/^[^\n\r]*$/),
+  reached: z.boolean(),
+  day: z.unknown().transform(dayOrNull),
+})
+
+/**
+ * The row of steps, whole or not at all. null: not sent, or not a row the page can trust (an unknown
+ * key, a key twice, a step reached after one that is not, too many): the page then draws no tracker
+ * and says the order's state in words, as it did before the row existed. `[]` is admin's own "no
+ * tracker" (cancelled, refunded in full) and is kept.
+ */
+export function readOrderSteps(value: unknown): OrderStep[] | null {
+  if (!Array.isArray(value) || value.length > MAX_ORDER_STEPS) return null
+  const steps: OrderStep[] = []
+  for (const one of value) {
+    const parsed = stepSchema.safeParse(one)
+    if (!parsed.success) return null
+    const step = parsed.data
+    if (steps.some((s) => s.key === step.key)) return null
+    const before = steps[steps.length - 1]
+    // Every step up to the one the order is at is reached: a reached step after one that is not is no row
+    if (step.reached && before && !before.reached) return null
+    // A day belongs to a step that was reached
+    steps.push({ key: step.key, label: step.label, reached: step.reached, day: step.reached ? step.day : null })
+  }
+  return steps
+}
+
+const paymentSchema = z.object({
+  // Whether it was paid: never guessed. An unknown word refuses the answer
+  status: z.enum(['paid', 'unpaid', 'refunded']),
+  day: z.unknown().transform(dayOrNull),
+  // How it was paid is a courtesy: a word the page does not know is left out ("Paid Dec 5, 2026")
+  how: z.unknown().transform((v): 'cash' | 'transfer' | 'online' | null => (v === 'cash' || v === 'transfer' || v === 'online' ? v : null)),
+  refundedCents: cents.nullish().transform((v) => v ?? 0),
+})
+export type OrderPayment = z.infer<typeof paymentSchema>
 
 const shipmentSchema = z.object({
   carrier: z.string().max(100).nullish().transform((v) => v ?? ''),
@@ -212,8 +275,24 @@ const orderSchema = z.object({
   delivery: z.enum(['shipping', 'local_delivery', 'pickup']),
   shipTo: z.object({ city: z.string().max(200), state: z.string().max(10) }).nullish().transform((v) => v ?? null),
   shipments: z.array(shipmentSchema).max(20).default([]),
+  placedDay: z.unknown().transform(dayOrNull),
+  payment: paymentSchema.nullish().transform((v) => v ?? null),
+  steps: z.unknown().transform(readOrderSteps),
 })
 export type Order = Omit<z.infer<typeof orderSchema>, 'lines'> & { lines: FrozenLine[] }
+
+/**
+ * Whether the state and the payment say the same thing about the money. They are two keys of one answer,
+ * and the page must never draw an order that is not paid as paid: an answer where one says "not paid"
+ * and the other does not is refused. An answer with no `payment` (an older admin) can only be one of
+ * the five words of before, all of them orders that were paid for.
+ */
+export function orderMoneyAgrees(state: OrderState, payment: OrderPayment | null): boolean {
+  if (state === 'unpaid') return payment?.status === 'unpaid'
+  // A cancelled order may never have been paid; any other word is an order that was
+  if (payment?.status === 'unpaid') return state === 'cancelled'
+  return true
+}
 
 export type StatusResult =
   | { kind: 'open' }
@@ -223,14 +302,21 @@ export type StatusResult =
   | { kind: 'not_found' }
   | { kind: 'retry' }
 
-/** Admin's order-status answer to what the done page and the order page show. Never throws. */
-export function parseStatusAnswer(status: number, json: unknown): StatusResult {
+/**
+ * Admin's order-status answer to what the done page and the order page show. Never throws.
+ * `asksUnpaid`: the caller asked admin with `X-Store-Order-Version: 2` (the order page's read alone).
+ * For any other caller an order that is not paid is "not found", the answer admin itself gives a
+ * caller that did not ask: the done page and the purchase event can never hold one.
+ */
+export function parseStatusAnswer(status: number, json: unknown, asksUnpaid = false): StatusResult {
   if (status === 404) return { kind: 'not_found' }
   if (status !== 200) return { kind: 'retry' }
   const state = (json as { state?: unknown } | null)?.state
   if (state === 'open' || state === 'confirming' || state === 'expired') return { kind: state }
   const parsed = orderSchema.safeParse(json)
   if (!parsed.success) return { kind: 'retry' }
+  if (!orderMoneyAgrees(parsed.data.state, parsed.data.payment)) return { kind: 'retry' }
+  if (parsed.data.state === 'unpaid' && !asksUnpaid) return { kind: 'not_found' }
   return { kind: 'order', order: { ...parsed.data, lines: parsed.data.lines.map(withLineTotal) } }
 }
 
@@ -259,7 +345,11 @@ export function shippingWire(result: ShippingResult): { status: number; body: un
 export function statusWire(result: StatusResult): { status: number; body: unknown } {
   switch (result.kind) {
     case 'open': case 'confirming': case 'expired': return { status: 200, body: { state: result.kind } }
-    case 'order': return { status: 200, body: { ...result.order } }
+    case 'order': {
+      // An answer from before the receipt's keys goes out as it always did: a key admin did not send is not sent on
+      const { placedDay, payment, steps, ...rest } = result.order
+      return { status: 200, body: { ...rest, ...(placedDay === null ? {} : { placedDay }), ...(payment === null ? {} : { payment }), ...(steps === null ? {} : { steps }) } }
+    }
     case 'not_found': return { status: 404, body: { problem: 'not_found' } }
     default: return { status: 503, body: { problem: 'retry' } }
   }

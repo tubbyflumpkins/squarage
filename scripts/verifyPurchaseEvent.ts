@@ -33,6 +33,9 @@ const order = (over: Partial<Order> = {}): Order => ({
   delivery: 'shipping',
   shipTo: null,
   shipments: [],
+  placedDay: null,
+  payment: null,
+  steps: null,
   ...over,
 })
 
@@ -52,7 +55,7 @@ check('a negative is refused', Number.isNaN(centsToDollars(-1)))
 
 // the event is built from paid, shipped, delivered only
 for (const state of ['paid', 'shipped', 'delivered'] as const) check(`${state} builds`, buildPurchase(order({ state })) !== null)
-for (const state of ['refunded', 'cancelled'] as const) check(`${state} builds nothing`, buildPurchase(order({ state })) === null)
+for (const state of ['refunded', 'cancelled', 'unpaid'] as const) check(`${state} builds nothing`, buildPurchase(order({ state })) === null)
 check('a confirming answer builds nothing', buildPurchase({ kind: 'confirming' } as never) === null)
 check('an open answer builds nothing', buildPurchase({ kind: 'open' } as never) === null)
 check('null builds nothing', buildPurchase(null as never) === null)

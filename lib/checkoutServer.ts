@@ -9,6 +9,8 @@
 import 'server-only'
 import {
   CHECKOUT_ID,
+  ORDER_VERSION,
+  ORDER_VERSION_HEADER,
   STATUS_TOKEN,
   parseShippingAnswer,
   parseStartAnswer,
@@ -31,7 +33,7 @@ export const START_TIMEOUT_MS = 15_000
 
 type Called = { status: number; json: unknown; isJson: boolean } | null
 
-async function call(path: string, init: { method: 'GET' | 'POST'; body?: unknown; clientIp?: string | null; timeoutMs?: number }, label: string): Promise<Called> {
+async function call(path: string, init: { method: 'GET' | 'POST'; body?: unknown; clientIp?: string | null; timeoutMs?: number; headers?: Record<string, string> }, label: string): Promise<Called> {
   const origin = process.env.ADMIN_STORE_URL
   const secret = process.env.ADMIN_STORE_SECRET
   if (!origin || !secret) {
@@ -46,6 +48,7 @@ async function call(path: string, init: { method: 'GET' | 'POST'; body?: unknown
         Accept: 'application/json',
         ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }),
         ...(init.clientIp ? { 'x-store-client-ip': init.clientIp } : {}),
+        ...(init.headers ?? {}),
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       cache: 'no-store',
@@ -97,12 +100,26 @@ export async function adminShipping(checkoutId: string, body: Record<string, unk
  * (`trustedClientIp`). Admin limits this route per visitor; without it every customer would count as one.
  */
 export async function adminStatus(token: string, clientIp: string | null): Promise<StatusResult> {
+  return readOrder(token, clientIp, false)
+}
+
+/**
+ * The order page's read, and only its: the same call, asked the new way (`X-Store-Order-Version: 2`), so
+ * admin also answers about an order that is not paid yet (one made in the office, whose receipt link the
+ * office sent), with `state: 'unpaid'`. The done page's status call and the purchase event keep
+ * `adminStatus`: they are about a payment that was made, and for them such an order stays "not found".
+ */
+export async function adminReceipt(token: string, clientIp: string | null): Promise<StatusResult> {
+  return readOrder(token, clientIp, true)
+}
+
+async function readOrder(token: string, clientIp: string | null, asksUnpaid: boolean): Promise<StatusResult> {
   if (!STATUS_TOKEN.test(token)) return { kind: 'not_found' }
-  const called = await call(`/api/store/order/${token}`, { method: 'GET', clientIp }, 'status')
+  const called = await call(`/api/store/order/${token}`, { method: 'GET', clientIp, ...(asksUnpaid ? { headers: { [ORDER_VERSION_HEADER]: ORDER_VERSION } } : {}) }, 'status')
   if (!called) return { kind: 'retry' }
   // A 404 is "no such order" only when admin itself says so, in JSON. A page-not-found from the
   // server (HTML: the route is not there, or the server is mid-restart) is no answer at all.
-  const result = called.status === 404 && !called.isJson ? ({ kind: 'retry' } as const) : parseStatusAnswer(called.status, called.json)
+  const result = called.status === 404 && !called.isJson ? ({ kind: 'retry' } as const) : parseStatusAnswer(called.status, called.json, asksUnpaid)
   unparsed('status', called, result.kind)
   return result
 }
