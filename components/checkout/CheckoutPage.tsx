@@ -985,7 +985,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       // The call, in the page's one queue, and what it leads to: all of it is `runCodeCall` (lib/checkoutPage.ts)
       const done = await runCodeCall({ code, again, inTurn, current: () => ({ actions: actionsRef.current, secret: psRef.current.clientSecret }), memory: () => rememberedCode.current })
       takeCodeStep(done.step)
-      // The session with the change in it, at once (the form's change event says the same), while its object is still the page's
+      // The card form's live session as it is now the call has ended (never the call's own answer: that one says
+      // `canConfirm: false` after the change events have said otherwise), while its object is still the page's
       if (done.session !== null && done.used !== null && actionsRef.current === done.used) setSession(done.session)
       if (done.step.recover) await recover()
     } finally {

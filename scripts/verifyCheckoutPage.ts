@@ -1148,6 +1148,7 @@ void (async () => {
       let changed: () => void = () => undefined
       const formFor = (sess: Sess): CodeActions<Sess> & { sess: Sess } => ({
         sess,
+        getSession: () => sess,
         applyPromotionCode: async (code) => {
           await tick()
           log.push(`apply ${code} on ${sess.secret}`)
@@ -1577,6 +1578,87 @@ void (async () => {
       const handler = src.slice(src.indexOf('const changeCode = async'), src.indexOf('const applyCode ='))
       check('order: the page\'s handler is the rule, the one call and the step, in that order, and decides nothing itself', handler.indexOf('if (!mayChangeCode(') !== -1 && handler.indexOf('if (!mayChangeCode(') < handler.indexOf('codeBusy.current = true') && handler.indexOf('codeBusy.current = true') < handler.indexOf('await runCodeCall(') && handler.indexOf('await runCodeCall(') < handler.indexOf('takeCodeStep(done.step)') && /\} finally \{\s*codeBusy\.current = false\s*setCodeWorking\(false\)\s*\}/.test(handler) && !/outcome|=== 'done'|=== 'refused'|again\)/.test(handler.replace(/if \(!again\) \{ setPayError\(null\); setPressMessage\(null\) \}[^\n]*/, '')))
       check('order: a step is taken in one place: the memory, the field, the note, the stored arrival', /const takeCodeStep = \(step: CodeStep\) => \{\s*rememberedCode\.current = step\.memory\s*if \(step\.field !== null\) setCodeInput\(step\.field\)\s*setCodeNote\(step\.note\)\s*if \(step\.forgetArrival\)/.test(src) && (src.match(/takeCodeStep\(/g) ?? []).length === 3 && same(codeLostStep(), { memory: null, field: '', note: DISCOUNT_REFUSED, forgetArrival: false, recover: false }))
+    }
+  }
+
+  // --- P1: the session the page holds after a call of the box, with the card already complete. Seen on Stripe's
+  // sandbox (2026-12-21), for Apply and for Remove alike: the form's change events come BEFORE the call answers
+  // (cannot confirm; cannot confirm with the new total; can confirm with the new total), and the call's own answer
+  // is a session from while the update was out: `canConfirm: false`. No event follows it. The live session
+  // (`getSession()`) says `canConfirm: true` throughout. So the session the page puts in place after a call is the
+  // live one, never the answer's: `runCodeCall` reads it, and the page only installs what it is given ---
+  {
+    type Live = { canConfirm: boolean; total: number; code: string | null }
+    type Order = 'events first' | 'no event' | 'event after'
+    const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+    const stand = (order: Order, refuse = false) => {
+      const turns = createTurns({ limitMs: 2000 })
+      const inTurn = <T,>(link: () => Promise<T>, onStall: () => T): Promise<T> => turns.run(link, onStall)
+      // the card is complete: Stripe's live session can be confirmed
+      let live: Live = { canConfirm: true, total: 50000, code: null }
+      let heard: (s: Live) => void = () => undefined
+      const emit = (next: Live) => { live = next; heard(next) }
+      const call = async (code: string | null) => {
+        await tick()
+        if (refuse) {
+          // as seen for a refused code: cannot confirm, then can again, and an error for an answer
+          emit({ ...live, canConfirm: false }); emit({ ...live, canConfirm: true })
+          return { type: 'error' as const, error: { message: 'This promotion code is invalid.', code: 'invalidCode' } }
+        }
+        const total = code !== null ? 45000 : 50000
+        if (order === 'events first') { emit({ ...live, canConfirm: false }); emit({ canConfirm: false, total, code }); emit({ canConfirm: true, total, code }) }
+        else if (order === 'no event') live = { canConfirm: true, total, code }
+        else { live = { canConfirm: false, total, code }; setTimeout(() => emit({ canConfirm: true, total, code }), 0) }
+        // the call's own answer: the session as it was while the update was out
+        return { type: 'success' as const, session: { canConfirm: false, total, code } as Live }
+      }
+      const form = { applyPromotionCode: (code: string) => call(code.toUpperCase()), removePromotionCode: () => call(null), getSession: () => live } as unknown as CodeActions<Live>
+      const page = { form: form as CodeActions<Live> | null, session: live as Live | null, memory: null as CodeMemory }
+      heard = (s) => { page.session = s } // as the page's onChange: setSession(s)
+      // as the page's changeCode, with its one line that installs the session after the call
+      const changeCode = async (code: string | null) => {
+        const done = await runCodeCall<Live>({ code, again: false, inTurn, current: () => ({ actions: page.form, secret: 's1' }), memory: () => page.memory })
+        page.memory = done.step.memory
+        if (done.session !== null && done.used !== null && page.form === done.used) page.session = done.session
+        return done
+      }
+      // Pay as the page draws it for a pickup with everything else in order: only the session's canConfirm varies
+      const pay = () => payView({ delivery: 'pickup', ready: page.session !== null, canConfirm: page.session?.canConfirm === true, shippingChosen: false, contactOk: true, addressOk: true, shipping: 'idle', offersStale: false, busy: turns.out() > 0, total: page.session ? String(page.session.total) : null, settled: 'ok' })
+      return { page, changeCode, pay, live: () => live }
+    }
+    for (const order of ['events first', 'no event', 'event after'] as Order[]) {
+      const t = stand(order)
+      const before = t.pay()
+      await t.changeCode('proof10')
+      await tick(); await tick()
+      const applied = { pay: t.pay(), session: t.page.session }
+      check(`card first (P1), ${order}: the card is complete and Pay is on; Apply; Pay is on again, with the discounted total and the code on the session drawn`, before.enabled && applied.pay.enabled && applied.pay.reason === null && applied.session?.total === 45000 && applied.session?.code === 'PROOF10' && applied.session?.canConfirm === t.live().canConfirm)
+      await t.changeCode(null)
+      await tick(); await tick()
+      check(`card first (P1), ${order}: Remove; Pay is on again, with the full total and no code`, t.pay().enabled && t.pay().reason === null && t.page.session?.total === 50000 && t.page.session?.code === null && t.page.session?.canConfirm === t.live().canConfirm)
+    }
+    {
+      const t = stand('events first')
+      const done = await t.changeCode('proof10')
+      check('card first (P1): the session put in place is the live one, the very object, not the answer\'s', done.session === t.live() && t.page.session === t.live())
+      const u = stand('no event', true)
+      const refused = await u.changeCode('nope')
+      check('card first (P1): a refused code leaves Pay on: the page holds the live session after that call too', refused.step.note === DISCOUNT_REFUSED && u.pay().enabled && u.page.session === u.live() && u.page.session?.code === null)
+      // a card form whose live session cannot be read: the answer's session is used, as before (never a throw)
+      const turns = createTurns({ limitMs: 2000 })
+      const answer = { canConfirm: false, total: 45000, code: 'X' }
+      const broken = { applyPromotionCode: async () => ({ type: 'success' as const, session: answer }), removePromotionCode: async () => ({ type: 'success' as const, session: answer }), getSession: () => { throw new Error('gone') } } as unknown as CodeActions<Live>
+      const safe = await runCodeCall<Live>({ code: 'x', again: false, inTurn: (link, onStall) => turns.run(link, onStall), current: () => ({ actions: broken, secret: 's1' }), memory: () => null }).then((d) => d.session, () => 'threw' as const)
+      check('card first (P1): a live session that cannot be read never throws: the answer\'s session stands in', safe === answer)
+      const none = await runCodeCall<Live>({ code: 'x', again: false, inTurn: (link, onStall) => turns.run(link, onStall), current: () => ({ actions: null, secret: null }), memory: () => null })
+      check('card first (P1): no card form, no session', none.session === null && none.used === null)
+    }
+    {
+      const src = readFileSync(join(__dirname, '../components/checkout/CheckoutPage.tsx'), 'utf8')
+      check('card first (P1): the page installs the session `runCodeCall` gives it, while its object is still the page\'s, in one line', (src.match(/if \(done\.session !== null && done\.used !== null && actionsRef\.current === done\.used\) setSession\(done\.session\)/g) ?? []).length === 1 && !/P1-TEMP|__p1/.test(src))
+      const lib = readFileSync(join(__dirname, '../lib/checkoutPage.ts'), 'utf8')
+      const run = lib.slice(lib.indexOf('export async function runCodeCall'), lib.indexOf('export function learnCode'))
+      check('card first (P1): the answer\'s session is never returned where the live one can be read', /liveSession\(used\)/.test(run) && !/session: answer !== null && answer\.type === 'success' \? answer\.session : null/.test(run))
     }
   }
 

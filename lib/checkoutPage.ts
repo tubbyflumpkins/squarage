@@ -1432,7 +1432,12 @@ export const codeLostStep = (): CodeStep => ({ memory: null, field: '', note: DI
 /** The answer of Stripe.js's two calls, as far as the page reads it. */
 export type CodeAnswer<S> = { type: 'success'; session: S } | { type: 'error'; error: { message?: string | null; code?: string | null } }
 /** The two calls of the card form's object the box makes. */
-export type CodeActions<S> = { applyPromotionCode: (code: string) => Promise<CodeAnswer<S>>; removePromotionCode: () => Promise<CodeAnswer<S>> }
+export type CodeActions<S> = { applyPromotionCode: (code: string) => Promise<CodeAnswer<S>>; removePromotionCode: () => Promise<CodeAnswer<S>>; getSession: () => S }
+
+/** The card form's live session, or null when it cannot be read (never a throw). */
+function liveSession<S>(actions: CodeActions<S>): S | null {
+  try { return actions.getSession() ?? null } catch { return null }
+}
 
 /**
  * One call of the box, from the queue to what the page then does. It waits its turn in the page's one queue
@@ -1441,8 +1446,12 @@ export type CodeActions<S> = { applyPromotionCode: (code: string) => Promise<Cod
  * took is remembered with the session the call was made on: should the page hold another one by the time
  * the call has ended (a start call before this one replaced it, and the page installed the new session
  * only after this turn began), that session is a new one for `settleCode`, which applies the code there.
- * `used` is the object the call was made on and `session` the session Stripe answered with: the page draws
- * it only while that object is still the one it holds.
+ * `used` is the object the call was made on and `session` the session the page then draws, while that object
+ * is still the one it holds: the card form's LIVE session (`getSession()`), read when the call has ended,
+ * whatever its answer. Never the answer's own session where the live one can be read: Stripe.js answers
+ * Apply and Remove with the session as it was while the update was out (`canConfirm: false`) AFTER its
+ * change events have said the update is over (seen on the sandbox, 2026-12-21), and no event follows, so
+ * the answer's session put in place last kept Pay off for a card that was complete.
  */
 export async function runCodeCall<S>(i: {
   /** The code to apply, or null to remove the one applied. */
@@ -1463,7 +1472,9 @@ export async function runCodeCall<S>(i: {
     return actions ? (i.code !== null ? actions.applyPromotionCode(i.code) : actions.removePromotionCode()) : null
   }, () => null).catch(thrownDiscountAnswer)
   const step = afterCodeCall({ code: i.code, again: i.again, outcome: afterDiscountCall(answer), secret: usedSecret, memory: i.memory() })
-  return { step, used, session: answer !== null && answer.type === 'success' ? answer.session : null }
+  const answered = answer !== null && answer.type === 'success' ? answer.session : null
+  // (a call given up by the queue, or never made, has not ended: nothing is drawn from it)
+  return { step, used, session: used !== null && answer !== null ? liveSession(used) ?? answered : null }
 }
 
 /**
