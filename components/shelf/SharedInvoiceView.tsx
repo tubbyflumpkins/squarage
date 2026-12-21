@@ -3,6 +3,7 @@
 import dynamic from 'next/dynamic'
 import { useBoomerangRotation } from '@/hooks/useBoomerangRotation'
 import { formatMoney, invoiceSubtotalCents, payAction, lineTotalCents, type SharedDesign, type SharedInvoiceOption, type SharedSheet } from '@/lib/sharedDesign'
+import { catalogSource } from '@/lib/catalog'
 import { Divider, MobilePayBar, PayAction, SectionLabel, SpecRow, usePayNow, ViewerCaption } from './sharedViewParts'
 
 const RenderedSheetView = dynamic(
@@ -52,7 +53,7 @@ export default function SharedInvoiceView({ share, option }: { share: SharedDesi
   const { design, price, shipping } = option
   const { items, sheet } = design
   const subtotal = invoiceSubtotalCents(items)
-  const target = payAction(share, option)
+  const target = payAction(share, option, catalogSource() === 'admin')
   const { leaving, payNow } = usePayNow(target, price, items.reduce((n, item) => n + item.quantity, 0))
 
   const title = `${design.title} prepared for ${share.customerName}`

@@ -5,6 +5,7 @@ import { scrubbingEnabled } from '@/lib/analyticsAddress'
 import dynamic from 'next/dynamic'
 import { useBoomerangRotation } from '@/hooks/useBoomerangRotation'
 import { formatMoney, payAction, SHARED_PRODUCT_NAMES, SHARED_VARIANT_LABELS, type SharedShelfLink, type SharedShelfOption } from '@/lib/sharedDesign'
+import { catalogSource } from '@/lib/catalog'
 import { shelfSpacings } from '@/lib/warped/shelfLayout'
 import type { ShelfParams } from '@/components/shelf/ShelfVisualizer/types'
 import type { CornerShelfParams } from '@/components/shelf/CornerShelfVisualizer/types'
@@ -103,7 +104,7 @@ export default function SharedDesignView({ share, initialOption }: { share: Shar
   const { design, price, shipping } = option
   const isCorner = design.variant === 'corner'
   const p = design.params
-  const target = payAction(share, option)
+  const target = payAction(share, option, catalogSource() === 'admin')
   const { leaving, payNow } = usePayNow(target, price)
 
   // Keep the pick in the URL, so a refresh (or the link forwarded to a partner) opens on it.

@@ -120,21 +120,27 @@ const siteOption = (n: number, extra: object = {}) => ({ ...shelfOption(n), chec
   const paidOpt = { optionNumber: 1, status: 'paid' as const, checkoutUrl: null }
   const shopifyLink = { token: TOKEN }
   const siteLink = { token: TOKEN, checkout: 'site' as const }
-  check('no field, a checkout address: the url', same(payAction(shopifyLink, openOpt), { kind: 'url', href: CHECKOUT }))
-  check('no field, no address: none (checkout not ready)', same(payAction(shopifyLink, noUrl), { kind: 'none' }))
-  check('no field, a paid option: none, as today', same(payAction(shopifyLink, paidOpt), { kind: 'none' }))
-  check('no field, an address on a paid option is still followed, as today', same(payAction(shopifyLink, { ...paidOpt, checkoutUrl: CHECKOUT }), { kind: 'url', href: CHECKOUT }))
+  check('no field, a checkout address: the url', same(payAction(shopifyLink, openOpt, false), { kind: 'url', href: CHECKOUT }))
+  check('no field, no address: none (checkout not ready)', same(payAction(shopifyLink, noUrl, false), { kind: 'none' }))
+  check('no field, a paid option: none, as today', same(payAction(shopifyLink, paidOpt, false), { kind: 'none' }))
+  check('no field, an address on a paid option is still followed, as today', same(payAction(shopifyLink, { ...paidOpt, checkoutUrl: CHECKOUT }, false), { kind: 'url', href: CHECKOUT }))
   check('site, one option: /checkout with the option still sent',
-    same(payAction(siteLink, noUrl), { kind: 'site', href: `/checkout?link=${TOKEN}&option=1` }))
-  check('site, option 2 of several', same(payAction(siteLink, { ...noUrl, optionNumber: 2 }), { kind: 'site', href: `/checkout?link=${TOKEN}&option=2` }))
-  check('site, option 12 (above 9)', same(payAction(siteLink, { ...noUrl, optionNumber: 12 }), { kind: 'site', href: `/checkout?link=${TOKEN}&option=12` }))
-  check('site, a paid option: none', same(payAction(siteLink, paidOpt), { kind: 'none' }))
-  check('site ignores a stray Shopify address', same(payAction(siteLink, openOpt), { kind: 'site', href: `/checkout?link=${TOKEN}&option=1` }))
-  check('site, a stray address on a paid option: none, never the address', same(payAction(siteLink, { ...paidOpt, checkoutUrl: CHECKOUT }), { kind: 'none' }))
-  const odd = payAction({ token: 'a&b=c d/é#?', checkout: 'site' }, { ...noUrl, optionNumber: 10 })
+    same(payAction(siteLink, noUrl, true), { kind: 'site', href: `/checkout?link=${TOKEN}&option=1` }))
+  check('site, option 2 of several', same(payAction(siteLink, { ...noUrl, optionNumber: 2 }, true), { kind: 'site', href: `/checkout?link=${TOKEN}&option=2` }))
+  check('site, option 12 (above 9)', same(payAction(siteLink, { ...noUrl, optionNumber: 12 }, true), { kind: 'site', href: `/checkout?link=${TOKEN}&option=12` }))
+  check('site, a paid option: none', same(payAction(siteLink, paidOpt, true), { kind: 'none' }))
+  check('site ignores a stray Shopify address', same(payAction(siteLink, openOpt, true), { kind: 'site', href: `/checkout?link=${TOKEN}&option=1` }))
+  check('site, a stray address on a paid option: none, never the address', same(payAction(siteLink, { ...paidOpt, checkoutUrl: CHECKOUT }, true), { kind: 'none' }))
+  const odd = payAction({ token: 'a&b=c d/é#?', checkout: 'site' }, { ...noUrl, optionNumber: 10 }, true)
   check('the token and option are url-encoded', odd.kind === 'site' && odd.href === '/checkout?link=a%26b%3Dc%20d%2F%C3%A9%23%3F&option=10', JSON.stringify(odd))
-  const real = payAction(siteLink, noUrl)
+  const real = payAction(siteLink, noUrl, true)
   check('a real-shaped token (with - and _) passes through unchanged', real.kind === 'site' && real.href.includes(`link=${TOKEN}&`))
+  // A link without the field is the same in both modes
+  check('no field, admin mode: the url, none without one, as in Shopify mode', same(payAction(shopifyLink, openOpt, true), { kind: 'url', href: CHECKOUT }) && same(payAction(shopifyLink, noUrl, true), { kind: 'none' }) && same(payAction(shopifyLink, paidOpt, true), { kind: 'none' }))
+  // The site rolled back to Shopify mode while labs still says `checkout: 'site'`: /checkout would redirect to /products, so
+  // the link has no checkout (the page shows "Checkout is not ready yet" and fires nothing), and a stray address is never followed
+  check('site link, the site NOT in admin mode: none (no /checkout address, nothing to fire)', same(payAction(siteLink, noUrl, false), { kind: 'none' }) && same(payAction(siteLink, { ...noUrl, optionNumber: 2 }, false), { kind: 'none' }) && same(payAction(siteLink, paidOpt, false), { kind: 'none' }))
+  check('site link, the site NOT in admin mode: a stray Shopify address is still never followed', same(payAction(siteLink, openOpt, false), { kind: 'none' }) && same(payAction(siteLink, { ...paidOpt, checkoutUrl: CHECKOUT }, false), { kind: 'none' }))
 }
 
 console.log(failures === 0 ? `All ${checks} checks passed` : `${failures} of ${checks} checks failed`)

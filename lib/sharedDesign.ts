@@ -158,13 +158,19 @@ export type PayAction =
  * an open option only, and any checkoutUrl on it is ignored (a Shopify address is never followed
  * on such a link). A link without the field uses the option's checkoutUrl, or shows that
  * checkout is not ready.
+ *
+ * `siteCheckoutOn` is the site's own mode (`catalogSource() === 'admin'`), passed in so this file
+ * stays pure. When it is false, /checkout redirects to /products: a link that says `'site'` (the
+ * site rolled back while labs still makes such links) then has no checkout, so the page shows
+ * "Checkout is not ready yet" and fires nothing.
  */
 export function payAction(
   link: Pick<SharedDesign, 'token' | 'checkout'>,
-  option: Pick<SharedOption, 'optionNumber' | 'status' | 'checkoutUrl'>
+  option: Pick<SharedOption, 'optionNumber' | 'status' | 'checkoutUrl'>,
+  siteCheckoutOn: boolean
 ): PayAction {
   if (link.checkout === 'site') {
-    if (option.status !== 'open') return { kind: 'none' }
+    if (!siteCheckoutOn || option.status !== 'open') return { kind: 'none' }
     return { kind: 'site', href: `/checkout?link=${encodeURIComponent(link.token)}&option=${encodeURIComponent(String(option.optionNumber))}` }
   }
   return option.checkoutUrl ? { kind: 'url', href: option.checkoutUrl } : { kind: 'none' }
