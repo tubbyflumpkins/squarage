@@ -5,6 +5,15 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-22 — Review round: pay on site and admin's host
+
+On `storefront` (not shipped). Admin mode only.
+
+- **A regex lookbehind stopped the checkout on Safari before 16.4** (`lib/orderReceipt.ts`): such a browser refuses the whole script, so `/checkout`, `/pay/<token>` and the done page never started. The clearing words are now a list. `scripts/verifyOldSafari.ts` fails if such a pattern returns.
+- `/pay/<token>` has the checkout's error page. An order the office changed while the page was open says "Your order changed."
+- The done page offers "View your order" only for a bank payment made in that tab.
+- `/media/<id>`: an id the catalog does not name is asked for 20 times a minute per visitor.
+
 ## 2026-12-22 — Admin's host never reaches a browser
 
 On `storefront` (not shipped). Dylan: "i dont want anyone to even see admin.squarage.com even exsits". Admin mode only; details in the architecture skill, "Admin's host".
