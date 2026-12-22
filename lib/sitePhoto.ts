@@ -37,12 +37,28 @@ export function sitePhotoAddress(src: string, adminOrigin: string | null | undef
   if (url.origin !== admin || url.search !== '' || url.hash !== '' || src.includes('#') || src.includes('?')) return src
   if (!url.pathname.startsWith(ADMIN_PHOTO_PATH)) return src
   const id = url.pathname.slice(ADMIN_PHOTO_PATH.length)
-  return PHOTO_ID.test(id) ? `${MEDIA_PATH}${id}` : src
+  // Lower case, always: a photo has one address on this site (`plainMediaAddress`)
+  return PHOTO_ID.test(id) ? `${MEDIA_PATH}${id.toLowerCase()}` : src
 }
 
-/** `/media/<id>`, exactly. */
+/** `/media/<id>`, exactly, the id in lower case. */
 export function isSitePhoto(src: string): boolean {
-  return src.startsWith(MEDIA_PATH) && PHOTO_ID.test(src.slice(MEDIA_PATH.length))
+  const id = src.slice(MEDIA_PATH.length)
+  return src.startsWith(MEDIA_PATH) && PHOTO_ID.test(id) && id === id.toLowerCase()
+}
+
+/**
+ * True when a request's address is the photo's one address: the path `/media/<id>` as written, the id in lower
+ * case, and nothing after it (no query, not even an empty one). The edge keeps an answer per full address, so
+ * the same photo asked for with `?n=1`, `?n=2`, in other letters or with a character written as `%xx` would be
+ * a new call to admin each time. Those are not addresses this site builds: the route answers them 404.
+ * `url` is the request's own (`request.url`), read as text: nothing is decoded.
+ */
+export function plainMediaAddress(url: string, id: string): boolean {
+  const scheme = url.indexOf('://')
+  const from = scheme === -1 ? 0 : url.indexOf('/', scheme + 3)
+  if (from === -1) return false
+  return id === id.toLowerCase() && PHOTO_ID.test(id) && url.slice(from) === `${MEDIA_PATH}${id}`
 }
 
 /** The one address the site's server asks admin for a photo, or null when the id or admin's origin is not right. */
@@ -99,7 +115,7 @@ export function sitePhotoIds(value: unknown): Set<string> {
 
 /**
  * What /media/<id> does with an id, before admin is asked.
- * - An id of another shape is not a photo: `not_found`, nothing asked, no count spent.
+ * - An id of another shape, or not in lower case, is not a photo: `not_found`, nothing asked, no count spent.
  * - An id the catalog names: `ask`, no count spent.
  * - Any other id may still be a photo (an order's line, a catalog a minute old), so admin is asked, but only
  *   `MEDIA_UNKNOWN_PER_MINUTE` times a minute for one visitor (`allowUnknown` takes one of them); then `slow`.
@@ -107,7 +123,7 @@ export function sitePhotoIds(value: unknown): Set<string> {
  * refused because the catalog was.
  */
 export function mediaStep(id: string, known: ReadonlySet<string> | null, allowUnknown: () => boolean): 'ask' | 'not_found' | 'slow' {
-  if (!PHOTO_ID.test(id)) return 'not_found'
-  if (known === null || known.has(id.toLowerCase())) return 'ask'
+  if (!PHOTO_ID.test(id) || id !== id.toLowerCase()) return 'not_found'
+  if (known === null || known.has(id)) return 'ask'
   return allowUnknown() ? 'ask' : 'slow'
 }

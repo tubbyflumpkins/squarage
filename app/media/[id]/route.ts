@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server'
 import { openAndLimited } from '@/lib/checkoutGuard'
 import { rateLimit } from '@/lib/email'
-import { MEDIA_UNKNOWN_PER_MINUTE, mediaStep } from '@/lib/sitePhoto'
+import { MEDIA_UNKNOWN_PER_MINUTE, mediaStep, plainMediaAddress } from '@/lib/sitePhoto'
 import { catalogPhotoIds, sitePhotoResponse } from '@/lib/sitePhotoServer'
 
 // A product photo, in admin mode: the catalog's photos that live on admin are shown from this path, so a
@@ -16,6 +16,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const gate = openAndLimited(request, 'media', 1200)
   if ('response' in gate) return gate.response
   const { id } = await params
+  // One photo, one address: with a query, other letters or a %xx the edge would keep each as a new answer
+  if (!plainMediaAddress(request.url, id)) return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } })
   const step = mediaStep(id, await catalogPhotoIds(), () => rateLimit(`checkout:media-unknown:${gate.ip ?? 'local'}`, MEDIA_UNKNOWN_PER_MINUTE))
   if (step === 'slow') return new Response(null, { status: 429, headers: { 'Cache-Control': 'no-store', 'Retry-After': '60' } })
   if (step === 'not_found') return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } })
