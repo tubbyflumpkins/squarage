@@ -5,6 +5,16 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-22 — Admin's host never reaches a browser
+
+On `storefront` (not shipped). Dylan: "i dont want anyone to even see admin.squarage.com even exsits". Admin mode only; details in the architecture skill, "Admin's host".
+
+- **Product photos** that live on admin are shown from `/media/<id>` on this site. The site's server fetches them. Pages, the catalog the browser reads, share images and structured data hold no address of admin.
+- **The welcome popup** posts to `/api/subscribe` on this site, and the server relays it. The browser holds no key.
+- **The order emails' wordmark** is at `/images/email/wordmark.png`, so admin can point its emails at www.
+- A pickup the office typed a charge for is paid and shown with that charge (the pay page and the receipt).
+- With the switch unset both routes are 404 and the popup posts as it always did. Check: `scripts/verifyAdminHost.ts`.
+
 ## 2026-12-21 — Pay on site: an office order is paid on /pay/<token>
 
 On `storefront` (not shipped). Dylan: "payments should all be made on squarage.com". Admin mode only; details in the architecture skill, "Pay on site".

@@ -32,10 +32,20 @@ Direct preloading functions:
 - `isImageCached(src)` - Cache membership check
 - Global cache: `window.__simpleImageCache`
 
-Only the product source's absolute photo URLs belong in this cache — Shopify CDN
-URLs, or with `NEXT_PUBLIC_CATALOG_SOURCE=admin` the absolute `src` addresses in admin's store
+Only the product source's photo addresses belong in this cache — Shopify CDN
+URLs, or with `NEXT_PUBLIC_CATALOG_SOURCE=admin` the `src` addresses of the adapted store
 feed (see `lib/catalog.ts`). They are rendered verbatim by FastProductImage, so a
 preload is an exact-string cache hit.
+
+In admin mode a feed photo that lives on admin has a same-origin address, `/media/<id>`
+(`lib/sitePhoto.ts`: a browser never meets admin's host); a photo in the photo store keeps
+its absolute address. Both are product photos and both go in this cache. `/media/<id>` is
+not a local `/images/` file: FastProductImage draws it raw, by the same string the preloader
+asked for, so the preload is an exact hit exactly as for an absolute address, and the bytes are
+the same file admin served before (no new decode cost). The cards and grids that draw a
+product photo through `next/image` ask the optimizer for it (`/_next/image?url=%2Fmedia%2F<id>`),
+as they asked for the absolute address before. The rule below is unchanged: never preload a
+`/images/` path.
 
 #### 3. Shopify Preloader
 **Location**: `/lib/shopifyPreloader.ts`
