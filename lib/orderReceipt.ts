@@ -64,7 +64,10 @@ export const NOT_PAID = 'Not paid'
  * confirmed (a card's is here in seconds), so the words are true of both.
  */
 export const BANK_WAIT = 'We are waiting for your bank. This can take a few days. We will email you when it clears.'
-export const PAYMENT_CLEARING = 'We are confirming your payment. A bank payment can take a few days. We will email you when it clears.'
+// Kept as its sentences: the receipt draws one a line, the done page one paragraph. Never cut by a pattern:
+// a lookbehind stops the whole script in a Safari before 16.4 (scripts/verifyOldSafari.ts)
+export const PAYMENT_CLEARING_LINES = ['We are confirming your payment.', 'A bank payment can take a few days.', 'We will email you when it clears.'] as const
+export const PAYMENT_CLEARING = PAYMENT_CLEARING_LINES.join(' ')
 
 export const REFUNDED_IN_FULL = 'Refunded in full'
 export const UNPAID_QUESTIONS = 'Questions? Reply to your order email.'
@@ -215,7 +218,7 @@ export function receiptOf(order: Order): Receipt | null {
     notice,
     totalLabel: unpaid && !clearing ? 'Total due' : 'Total',
     // (a line of the receipt is short: one sentence each)
-    payment: clearing ? PAYMENT_CLEARING.split(/(?<=\.) /) : paymentLines(payment, cancelled),
+    payment: clearing ? [...PAYMENT_CLEARING_LINES] : paymentLines(payment, cancelled),
     where: whereWords(order.delivery, order.shipTo),
     questions: unpaid ? UNPAID_QUESTIONS : null,
   }
