@@ -648,11 +648,89 @@ export function pageReducer(state: PageState, event: PageEvent): PageState {
  * posted straight to admin when the page itself dropped the form: after "no rates" (the session was
  * replaced and no form is shown until an address prices) or after the form failed to load twice.
  * While the object is merely loading it waits: the effect that follows the load posts the address.
+ * `droppedForNoRates` says the form was dropped for "no rates" at the moment it is dropped: the page
+ * asks again in the same breath as the answer, before it has drawn it (the live bug of 2026-12-22: the
+ * address changed while the post was out was turned away here, and never asked).
  */
-export function canPostAddress(i: { hasActions: boolean; hasCheckoutId: boolean; delivery: Delivery; shipping: ShippingStatus; paymentFailed: boolean; phase: Phase }): boolean {
+export function canPostAddress(i: { hasActions: boolean; hasCheckoutId: boolean; delivery: Delivery; shipping: ShippingStatus; paymentFailed: boolean; phase: Phase; droppedForNoRates?: boolean }): boolean {
   if (!i.hasCheckoutId || i.delivery !== 'ship' || i.phase !== 'ready') return false
   if (i.hasActions) return true
-  return i.shipping === 'no_rates' || i.paymentFailed
+  // (`shipping` is what the page last drew: a "no rates" it has just been told is known by `droppedForNoRates` first)
+  return i.shipping === 'no_rates' || i.droppedForNoRates === true || i.paymentFailed
+}
+
+// --- asking for an address's delivery offers: never half an edit, never an edit lost ------------------
+
+/** About how long the customer must have paused in a field of the address before it is asked. */
+export const ADDRESS_PAUSE_MS = 1000
+
+/**
+ * How long the address in the form waits before it may be asked (0: now). It is asked when the customer
+ * has left its fields, or has paused about a second in one. Never while it is being typed: half of a
+ * change (a new city with the old ZIP) is an address admin cannot price, and its answer ends the session.
+ */
+export function addressWait(i: { focused: boolean; sinceEditMs: number }): number {
+  if (!i.focused) return 0
+  return Math.max(0, ADDRESS_PAUSE_MS - Math.max(0, i.sinceEditMs))
+}
+
+/**
+ * After an address post has returned: whether the address in the form must be asked now, with no touch
+ * from the customer. `asked` is the address that post asked (null: a guard turned it away and it asked
+ * nothing, so it owes nothing: what lifts the guard asks). `formKey` is the form's address now (null: not
+ * complete). An address edited while the post was out is asked, whatever the answer was; so is a forced
+ * ask that came meanwhile.
+ */
+export function askAfterAnswer(i: { asked: string | null; formKey: string | null; forceOwed: boolean }): boolean {
+  if (i.forceOwed) return true
+  return i.asked !== null && i.formKey !== null && i.formKey !== i.asked
+}
+
+export type AddressAsks = { ask: (force?: boolean) => Promise<void> }
+
+/**
+ * Every ask for the address's delivery offers goes through here (an edit's timer, a field left, a retry,
+ * a new form, a call that waited). One at a time, the post's tail included: a forced ask made meanwhile
+ * is kept. Never mid-edit (`addressWait`): it waits on the page's one address timer, a forced ask kept.
+ * And when a post has returned, the form is read again (`askAfterAnswer`): an address the customer
+ * changed while it was out is asked then, through the same gate.
+ */
+export function createAddressAsks(o: {
+  /** The page's post: resolves with the address it asked last, or null when it asked nothing. */
+  run: (force: boolean) => Promise<string | null>
+  /** The form's address now: its key when it is complete, else null. */
+  formKey: () => string | null
+  /** A field of the address has the focus. */
+  focused: () => boolean
+  /** Milliseconds since the address was last edited. */
+  sinceEditMs: () => number
+  /** The page's one address timer: calls back after `ms`; a newer call replaces a waiting one. */
+  later: (ms: number, call: () => void) => void
+}): AddressAsks {
+  let running = false
+  let forceOwed = false
+  const ask = async (force = false): Promise<void> => {
+    if (running) { forceOwed = forceOwed || force; return }
+    const wait = addressWait({ focused: o.focused(), sinceEditMs: o.sinceEditMs() })
+    if (wait > 0) { forceOwed = forceOwed || force; o.later(wait, () => void ask()); return }
+    const forced = force || forceOwed
+    forceOwed = false
+    running = true
+    let asked: string | null = null
+    try { asked = await o.run(forced) } finally { running = false }
+    if (askAfterAnswer({ asked, formKey: o.formKey(), forceOwed })) await ask()
+  }
+  return { ask }
+}
+
+/**
+ * What the page says while the last answer is "no rates". The sentence ("We couldn't price shipping to
+ * this address.") only for the address in the form: for one the customer has since changed the page is
+ * looking again (the newer address's answer wins), and for half an address it says nothing.
+ */
+export function noRatesFace(i: { shipping: ShippingStatus; formKey: string | null; postedKey: string | null }): 'said' | 'finding' | 'none' {
+  if (i.shipping !== 'no_rates' || i.formKey === null) return 'none'
+  return i.formKey === i.postedKey ? 'said' : 'finding'
 }
 
 export type AfterShipping =

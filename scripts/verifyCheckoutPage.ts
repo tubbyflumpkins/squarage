@@ -21,6 +21,8 @@ import {
   discountBoxShown, thrownDiscountAnswer, typedCode, prefillCode, PROMOTION_CODES_PARAM, mayChangeCode, afterCodeCall, runCodeCall, learnCode, settleCode, codeLostStep, type CodeStep, type CodeMemory, type CodeActions, type SessionDiscount, startingCode, sessionDiscount, discountAmountText, afterDiscountCall, discountLine, reapplyStep,
 } from '../lib/checkoutPage'
 import { ARRIVED_CODE_KEY } from '../lib/discountArrival'
+import { ADDRESS_PAUSE_MS, addressWait, askAfterAnswer, createAddressAsks, noRatesFace } from '../lib/checkoutPage'
+import type { ShippingResult } from '../lib/checkout'
 
 let checks = 0
 let failures = 0
@@ -1760,6 +1762,194 @@ void (async () => {
     }
     const parts = readFileSync(join(__dirname, '../components/checkout/parts.tsx'), 'utf8')
     check('hint (R4): the field asks that step, and the hint\'s line is drawn under the same condition (the field is only there while no code is applied)', /aria-describedby=\{codeFieldDescribedBy\(id, hint\)\}/.test(parts) && !/aria-describedby=\{`\$\{id\}-note \$\{id\}-hint`\}/.test(parts) && /\{!applied && hint && <p id=\{`\$\{id\}-hint`\}/.test(parts) && /<p id=\{`\$\{id\}-note`\} role="alert"/.test(parts))
+  }
+
+  // --- the address asks, in their real order (the live bug: an address changed while a post was out was never asked) ---
+  {
+    const A = addressKey(texas)
+    const la: AddressForm = { ...texas, city: 'Los Angeles', state: 'CA', postal_code: '90012' }
+    const B = addressKey(la)
+    const half: AddressForm = { ...texas, city: 'Los Angeles' } // a new city with the old state and ZIP
+    const priced: ShippingResult = { kind: 'offers', options: [{ id: 'r1', kind: 'carrier', label: 'x', amountCents: 100 }], selectedId: 'r1', totals: { subtotalCents: 1, shippingCents: 1, taxCents: 0, totalCents: 2 } }
+    const noRates: ShippingResult = { kind: 'no_rates', clientSecret: 'cs_test_NEW_secret_NEW' }
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+    // The page as its address post sees it. `drawn` is what the last render drew (the page's psRef): an answer
+    // changes the reducer's state at once, and `drawn` only at the next render. `run` is the page's post
+    // (postAddressRun): the same guards, in the same order, and what each answer does.
+    const page = () => {
+      let state = pageReducer(initialState('ship'), { type: 'start', result: parseStartAnswer(200, startJson()), titleOf })
+      const m = {
+        form: texas, drawn: state, posted: null as string | null, asked: [] as string[], runs: 0,
+        actions: true, dropped: false, focused: false, now: 500_000, editedAt: 0,
+        timer: null as { at: number; call: () => void } | null,
+        retry: null as (() => void) | null,
+        answer: (_: ShippingResult) => {},
+        render: () => { m.drawn = state },
+        formKey: () => (addressComplete(m.form) ? addressKey(m.form) : null),
+        // the customer types: the page's addressChanged (the form, the time, the one timer)
+        edit: (next: AddressForm, focused: boolean) => {
+          m.form = next; m.focused = focused; m.editedAt = m.now; m.retry = null
+          m.timer = addressComplete(next) ? { at: m.now + ADDRESS_PAUSE_MS, call: () => void asks.ask() } : null
+        },
+        // the customer leaves a field: the page's flushAddress
+        leave: (focusStays: boolean) => { m.focused = focusStays; m.timer = { at: m.now, call: () => void asks.ask() } },
+        wait: async (ms: number) => {
+          m.now += ms
+          while (m.timer && m.timer.at <= m.now) { const t = m.timer; m.timer = null; t.call(); await settle() }
+          await settle()
+        },
+        // the new form has loaded (the page's effect on a new object): the session has no address yet
+        load: () => {
+          m.actions = true; m.dropped = false; m.render()
+          const key = m.formKey()
+          const todo = afterLoadPost({ lacksAddress: true, hasStoredOrCompleteAddress: key !== null, complete: key !== null, formKey: key, postedKey: m.posted })
+          if (todo === 'force') void asks.ask(true)
+          else if (todo === 'post') void asks.ask()
+        },
+      }
+      const run = async (force: boolean): Promise<string | null> => {
+        m.runs += 1
+        if (!canPostAddress({ hasActions: m.actions, hasCheckoutId: true, delivery: 'ship', shipping: m.drawn.shipping, paymentFailed: false, phase: m.drawn.phase, droppedForNoRates: m.dropped })) return null
+        m.retry = null // a newer post replaces a waiting retry
+        const key = m.formKey()
+        if (key === null || (!force && key === m.posted)) return null
+        m.asked.push(key)
+        state = pageReducer(state, { type: 'working' })
+        const result = await new Promise<ShippingResult>((resolve) => { m.answer = resolve })
+        const before = state.clientSecret
+        if (pagePure.afterShipping(result).do === 'retry') { m.retry = () => void asks.ask(true); return key }
+        state = pageReducer(state, { type: 'shipping', result })
+        if (result.kind === 'offers' || result.kind === 'no_rates' || result.kind === 'address') m.posted = key
+        if (result.kind === 'offers') m.dropped = false
+        // no rates and a new session: the page drops the form itself, and draws it at the next render
+        if (result.kind === 'no_rates' && secretChanged(before, result.clientSecret)) { m.actions = false; m.dropped = true; return key }
+        if (pagePure.afterShipping(result).do === 'restart') {
+          // the session was replaced: a new form is loading, and the effect after its load posts the address
+          state = pageReducer(state, { type: 'start', result: parseStartAnswer(200, startJson({ clientSecret: 'cs_test_AGAIN_secret_AGAIN' })), titleOf })
+          m.actions = false; m.dropped = false; m.posted = null
+        }
+        return key
+      }
+      const asks = createAddressAsks({ run, formKey: () => m.formKey(), focused: () => m.focused, sinceEditMs: () => m.now - m.editedAt, later: (ms, call) => { m.timer = { at: m.now + ms, call } } })
+      return { m, asks }
+    }
+
+    // ask A, change the address to B while A is out and leave its fields, then A answers
+    const walk = async (answer: ShippingResult, how: 'left' | 'typed') => {
+      const { m, asks } = page()
+      void asks.ask()
+      await settle()
+      m.edit(la, how === 'typed')
+      if (how === 'left') { m.leave(false); await m.wait(0) } // the field is left while the post is out
+      const whileOut = [...m.asked]
+      m.answer(answer) // no render follows: the page asks again in the same breath
+      await settle()
+      return { m, asks, whileOut }
+    }
+
+    {
+      // the live bug: "no rates" for half an address, the session replaced, the finished address never asked
+      const { m, whileOut } = await walk(noRates, 'left')
+      check('asks: while A is out, B waits (one post at a time)', same(whileOut, [A]))
+      check('asks, no rates: A answered "no rates" with a new session and B, left while A was out, is asked with no touch, before the page has drawn the answer', same(m.asked, [A, B]) && m.drawn.shipping !== 'no_rates', JSON.stringify(m.asked.map((k) => (k === A ? 'A' : k === B ? 'B' : '?'))))
+      m.answer(priced)
+      await settle()
+      m.render()
+      await m.wait(5 * ADDRESS_PAUSE_MS)
+      check('asks, no rates: B is asked once, and its answer is the one the page holds', same(m.asked, [A, B]) && m.posted === B && m.drawn.shipping === 'offers')
+    }
+    {
+      const { m } = await walk(priced, 'left')
+      check('asks, priced: A priced and B, left while A was out, is asked', same(m.asked, [A, B]))
+      m.answer(priced)
+      await settle()
+      await m.wait(5 * ADDRESS_PAUSE_MS)
+      check('asks, priced: B is asked once', same(m.asked, [A, B]) && m.posted === B)
+    }
+    {
+      const { m } = await walk({ kind: 'retry' }, 'left')
+      check('asks, retry: A failed and B is asked at once (A\'s waiting retry is dropped, it was for another address)', same(m.asked, [A, B]) && m.retry === null)
+      m.answer(priced)
+      await settle()
+      await m.wait(5 * ADDRESS_PAUSE_MS)
+      check('asks, retry: B is asked once', same(m.asked, [A, B]) && m.posted === B)
+    }
+    {
+      const { m } = await walk({ kind: 'expired' }, 'left')
+      check('asks, a replaced session: nothing is posted while the new form loads (its load posts the address)', same(m.asked, [A]) && m.actions === false)
+      m.load()
+      await settle()
+      check('asks, a replaced session: the new form posts B, the address on screen', same(m.asked, [A, B]))
+      m.answer(priced)
+      await settle()
+      await m.wait(5 * ADDRESS_PAUSE_MS)
+      check('asks, a replaced session: B is asked once', same(m.asked, [A, B]) && m.posted === B)
+    }
+    {
+      // typed while A was out, the customer still in the field: asked after the pause, not before, and once
+      const { m } = await walk(noRates, 'typed')
+      check('asks, typing: B was typed while A was out and the customer is still in the field: not asked yet', same(m.asked, [A]) && m.timer !== null)
+      await m.wait(ADDRESS_PAUSE_MS - 1)
+      check('asks, typing: still not asked just before the pause is over', same(m.asked, [A]))
+      await m.wait(1)
+      check('asks, typing: asked when the customer has paused about a second, with no touch', same(m.asked, [A, B]))
+      m.answer(priced)
+      await settle()
+      await m.wait(5 * ADDRESS_PAUSE_MS)
+      check('asks, typing: B is asked once', same(m.asked, [A, B]))
+    }
+    {
+      // half of a change is never sent: city, then state, then ZIP, each field left for the next
+      const { m, asks } = page()
+      void asks.ask()
+      await settle()
+      m.answer(priced)
+      await settle()
+      m.render()
+      m.edit(half, true); await m.wait(300)
+      m.leave(true); await m.wait(200) // from City to State
+      m.edit({ ...half, state: 'CA' }, true); await m.wait(400)
+      m.leave(true); await m.wait(300) // from State to ZIP
+      m.edit({ ...half, state: 'CA', postal_code: '9001' }, true); await m.wait(250)
+      m.edit(la, true); await m.wait(400)
+      check('asks, field by field: no half address is sent while the customer moves through the fields', same(m.asked, [A]), JSON.stringify(m.asked.length))
+      m.leave(false); await m.wait(0) // the ZIP is left for something that is not the address
+      check('asks, field by field: the finished address is asked when its fields are left, at once', same(m.asked, [A, B]))
+      m.answer(priced)
+      await settle()
+      check('asks, field by field: once', same(m.asked, [A, B]) && m.posted === B)
+    }
+    {
+      // a forced ask (a new form, a retry) that meets a customer who is typing is kept, not lost
+      const { m, asks } = page()
+      void asks.ask()
+      await settle()
+      m.answer(priced)
+      await settle()
+      m.edit(texas, true) // a character typed and deleted: the same address as the one priced
+      void asks.ask(true)
+      await settle()
+      check('asks, forced: not sent while the customer is typing', same(m.asked, [A]))
+      await m.wait(ADDRESS_PAUSE_MS)
+      check('asks, forced: sent after the pause, although the address is the one already priced', same(m.asked, [A, A]))
+      m.answer(priced)
+      await settle()
+    }
+    {
+      // a post that a guard turned away asks nothing and owes nothing: no loop
+      const { m, asks } = page()
+      m.actions = false // the form is loading
+      m.form = la
+      await asks.ask()
+      await asks.ask()
+      check('asks: a post turned away by a guard is not made again by itself (what lifts the guard asks)', m.runs === 2 && m.asked.length === 0)
+    }
+    check('asks: the wait is nothing once the fields are left, the rest of about a second in them, never negative', addressWait({ focused: false, sinceEditMs: 0 }) === 0 && addressWait({ focused: true, sinceEditMs: 0 }) === ADDRESS_PAUSE_MS && addressWait({ focused: true, sinceEditMs: 400 }) === ADDRESS_PAUSE_MS - 400 && addressWait({ focused: true, sinceEditMs: ADDRESS_PAUSE_MS + 5 }) === 0 && addressWait({ focused: true, sinceEditMs: -50 }) === ADDRESS_PAUSE_MS && ADDRESS_PAUSE_MS === 1000)
+    check('asks: after an answer the form is asked when it is complete and not the address that was asked; a forced ask that waited is made; a post that asked nothing owes nothing', askAfterAnswer({ asked: A, formKey: B, forceOwed: false }) && !askAfterAnswer({ asked: A, formKey: A, forceOwed: false }) && !askAfterAnswer({ asked: A, formKey: null, forceOwed: false }) && !askAfterAnswer({ asked: null, formKey: B, forceOwed: false }) && askAfterAnswer({ asked: null, formKey: null, forceOwed: true }))
+    const base = { hasActions: false, hasCheckoutId: true, delivery: 'ship' as 'ship' | 'pickup', shipping: 'working' as ShippingStatus, paymentFailed: false, phase: 'ready' as 'ready' | 'loading' }
+    check('post: the form dropped on a "no rates" the page has not drawn yet (it still reads working): the address may be posted', canPostAddress({ ...base, droppedForNoRates: true }) && !canPostAddress(base) && !canPostAddress({ ...base, droppedForNoRates: false }))
+    check('post: a dropped form does not open a pickup or a page that is not ready', !canPostAddress({ ...base, droppedForNoRates: true, delivery: 'pickup' }) && !canPostAddress({ ...base, droppedForNoRates: true, phase: 'loading' }))
+    check('no rates: the sentence is for the address in the form only; for one changed since, the page is looking; for half an address, nothing', noRatesFace({ shipping: 'no_rates', formKey: A, postedKey: A }) === 'said' && noRatesFace({ shipping: 'no_rates', formKey: B, postedKey: A }) === 'finding' && noRatesFace({ shipping: 'no_rates', formKey: null, postedKey: A }) === 'none' && noRatesFace({ shipping: 'offers', formKey: A, postedKey: A }) === 'none' && noRatesFace({ shipping: 'working', formKey: B, postedKey: A }) === 'none')
   }
 
   console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
