@@ -685,6 +685,8 @@ export type PayInput = {
   /** session.shipping is not null */
   shippingChosen: boolean
   contactOk: boolean
+  /** False when the page shows no name field (an office order's pickup: `contactFieldsShown`): the prompt then names the email alone. */
+  nameAsked?: boolean
   /** The session's email is the one in the form (`sessionEmailIs`): admin takes the order's email from the session. */
   emailOnSession?: boolean
   /** The page handed the email to the card form as often as it does by itself and the form holds another one (`emailStep`), with no contact field missing. */
@@ -723,7 +725,7 @@ export function payView(i: PayInput): PayView {
   // The card form holds a total that is not the total of the lines and the delivery shown: never payable
   if (i.sessionMatches === false) return off(ORDER_UPDATING)
   if (i.emailSpent) return off(EMAIL_NOT_SAVED)
-  if (!i.contactOk) return off('Enter your name and email to continue.')
+  if (!i.contactOk) return off(i.nameAsked === false ? EMAIL_REASON : CONTACT_REASON)
   if (i.emailOnSession === false) return off(EMAIL_UPDATING)
   if (i.delivery === 'ship') {
     if (!i.addressOk) return off('Enter your address to see delivery options.')
@@ -856,6 +858,9 @@ export function sameOrder(a: ShownOrder, b: ShownOrder): boolean {
 // Said only when true: the card form is rebuilt (empty) only with a new client secret, so only CHECKOUT_UPDATED asks for the card again
 export const ORDER_CHANGED = 'Your order changed. The total is updated. Check it, then pay.'
 export const CHECKOUT_UPDATED = 'We updated your checkout. The total is updated. Enter your card details again, then pay.'
+// The prompt beside Pay names only the fields the page shows
+export const CONTACT_REASON = 'Enter your name and email to continue.'
+export const EMAIL_REASON = 'Enter your email to continue.'
 export const CARD_REASON = 'Enter your card details to pay.'
 export const CARD_DECLINED_REASON = 'Change your card details to try again.'
 export const CARD_PRESS_MESSAGE = 'Please complete your card details.'
@@ -1070,6 +1075,18 @@ const orderFace = (d: StartData): string => JSON.stringify([
 export function orderRestartNotice(kind: CheckoutKind, drawn: StartData | null, again: StartResult): string | null {
   if (kind !== 'order' || !drawn || again.kind !== 'ok') return null
   return orderFace(drawn) === orderFace(again.data) ? null : ORDER_CHANGED
+}
+
+/**
+ * One wording for an order the office changed, wherever the page learns of it. At the address call the page
+ * says `ORDER_CHANGED` (`orderRestartNotice`). At the Pay press the gate sees the new session first and says
+ * `CHECKOUT_UPDATED`: for an office order whose lines, tax or delivery amount are no longer the ones drawn, the
+ * words are `ORDER_CHANGED` there too (the empty card form is then asked for by Pay's own reason). A session
+ * that was only replaced, the same order on it, keeps the gate's words, and so does every cart and every link.
+ */
+export function pressStopMessage(kind: CheckoutKind, message: string, drawn: StartData | null, result: StartResult): string {
+  if (message !== CHECKOUT_UPDATED) return message
+  return orderRestartNotice(kind, drawn, result) ?? message
 }
 
 /** A Pay press swallowed while the order was being updated counts for this long. */

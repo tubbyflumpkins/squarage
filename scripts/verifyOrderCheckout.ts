@@ -441,7 +441,7 @@ const ORDER = 'order' as CheckoutKind
     if (notice) {
       check('expired: an order the office changed is said to have changed, in the words Pay uses', notice('order', data(first), changedAnswer) === page.ORDER_CHANGED && !/card/.test(page.ORDER_CHANGED))
       check('expired: each thing the office can change is seen alone: a line, the typed tax, the delivery amount, a pickup made of a delivery', [
-        again({ lines: [{ ...line, quantity: 2, lineCents: 240_000 }], subtotalCents: 240_000 }),
+        again({ lines: [{ ...line, quantity: 3, lineCents: 180_000 }], subtotalCents: 180_000 }),
         again({ lines: [{ ...line, title: 'Shelf, 80 in' }] }),
         again({ taxCents: 12_000 }),
         again({ taxCents: null }),
@@ -455,6 +455,51 @@ const ORDER = 'order' as CheckoutKind
     const src = read('components/checkout/CheckoutPage.tsx')
     check('expired: the page reads what it drew before the start, and says so once the new order is on the page', /if \(act\.do === 'restart' \|\| stale\) \{[\s\S]{0,500}?const drawn = psRef\.current\.start\n[\s\S]{0,400}?const ok = applyStart\(again, built\.sent\)\n[\s\S]{0,300}?if \(!ok\) \{ dispatch\(\{ type: 'shipping', result: \{ kind: 'retry' \} \}\); return \}\n\s*(?:\/\/[^\n]*\n\s*)*const changed = orderRestartNotice\(kindOfSource\(linkRef\.current\), drawn, again\)\n\s*if \(changed\) setPayError\(changed\)\n\s*if \(secretChanged\(/.test(src))
   }
+}
+
+// --- words: a pickup's page asks for the email alone, and a changed order is said one way ---
+{
+  const p = page as unknown as {
+    payView: (i: Record<string, unknown>) => { enabled: boolean; reason: string | null }
+    contactFieldsShown: (i: { order: boolean; delivery: string }) => { name: boolean; phone: boolean }
+    CONTACT_REASON?: string
+    EMAIL_REASON?: string
+    payGate: (captured: unknown, result: StartResult, after: unknown) => { do: string; message?: string; apply?: boolean }
+    pressStopMessage?: (kind: string, message: string, drawn: unknown, result: StartResult) => string
+    orderRestartNotice: (kind: string, drawn: unknown, again: StartResult) => string | null
+    CHECKOUT_UPDATED: string
+    ORDER_CHANGED: string
+  }
+  const c = contract as unknown as { parseOrderStartAnswer: (status: number, json: unknown) => StartResult }
+  const src = read('components/checkout/CheckoutPage.tsx')
+  const lib = read('lib/checkoutPage.ts')
+
+  // (1) the prompt beside Pay names only the fields the page shows
+  const base = { delivery: 'pickup', settled: 'ok', order: 'ok', sessionMatches: true, ready: true, canConfirm: true, shippingChosen: true, contactOk: false, emailOnSession: true, emailSpent: false, addressOk: true, shipping: 'idle', busy: false, paying: false }
+  check('prompt: the two sentences exist, short, and only one names a name', typeof p.CONTACT_REASON === 'string' && typeof p.EMAIL_REASON === 'string' && p.CONTACT_REASON === 'Enter your name and email to continue.' && p.EMAIL_REASON === 'Enter your email to continue.' && !/name/i.test(p.EMAIL_REASON))
+  check('prompt: a page that shows no name field never asks for a name', p.payView({ ...base, nameAsked: false }).reason === 'Enter your email to continue.' && p.payView({ ...base, nameAsked: false }).enabled === false)
+  check('prompt: a page that shows the name field says what it said (a cart, a link, a delivered order; also when nothing is said about the field)', p.payView({ ...base, nameAsked: true }).reason === 'Enter your name and email to continue.' && p.payView(base).reason === 'Enter your name and email to continue.' && p.payView({ ...base, delivery: 'ship', nameAsked: true }).reason === 'Enter your name and email to continue.')
+  check('prompt: the fields rule and the page agree: only an office order\'s pickup has no name field, and the page hands the rule\'s own answer to the pay view', p.contactFieldsShown({ order: true, delivery: 'pickup' }).name === false && p.contactFieldsShown({ order: true, delivery: 'ship' }).name === true && p.contactFieldsShown({ order: false, delivery: 'pickup' }).name === true && /nameAsked: contactFields\.name,/.test(src))
+  check('prompt: the words are written once', (lib.match(/Enter your name and email to continue\./g) ?? []).length === 1 && (lib.match(/Enter your email to continue\./g) ?? []).length === 1 && !/Enter your (name and )?email to continue/.test(src))
+
+  // (2) an order the office changed reads the same at the address call and at the Pay press
+  const first = c.parseOrderStartAnswer(200, startAnswer)
+  const drawn = first.kind === 'ok' ? first.data : null
+  const again = (over: Record<string, unknown>) => c.parseOrderStartAnswer(200, { ...startAnswer, clientSecret: 'cs_test_madeup_secret_other', ...over })
+  const changed = again({ lines: [{ ...line, quantity: 3, lineCents: 180_000 }], subtotalCents: 180_000 })
+  const captured = { order: drawn ? { lines: drawn.lines, subtotalCents: drawn.subtotalCents } : null, secret: SECRET, preTaxCents: 146_400, optionId: 'shr_1', discountCents: 0, sessionSubtotalCents: 131_400 }
+  const facts = { preTaxCents: 146_400, optionId: 'shr_1', discountCents: 0, sessionSubtotalCents: 131_400 }
+  check('one wording: the step exists', typeof p.pressStopMessage === 'function')
+  if (p.pressStopMessage && drawn) {
+    const press = (kind: string, result: StartResult) => { const g = p.payGate(captured, result, facts); return g.do === 'stop' ? p.pressStopMessage!(kind, g.message as string, drawn, result) : null }
+    check('one wording: the gate alone would say the checkout was updated (a new session is seen first)', p.payGate(captured, changed, facts).message === p.CHECKOUT_UPDATED)
+    check('one wording: an office order the office changed reads the same at the Pay press as at the address call', press('order', changed) === p.ORDER_CHANGED && p.orderRestartNotice('order', drawn, changed) === p.ORDER_CHANGED)
+    check('one wording: each thing the office can change (a line, the tax, the delivery amount)', [changed, again({ taxCents: 12_000 }), again({ shipping: { mode: 'fixed', amountCents: 20_000, label: 'Shipping' } })].every((r) => press('order', r) === p.ORDER_CHANGED))
+    check('one wording: a session that was only replaced (the same order) keeps the gate\'s words: the card is asked for again', press('order', again({})) === p.CHECKOUT_UPDATED)
+    check('one wording: a cart\'s and a link\'s words are the gate\'s, as before', press('cart', changed) === p.CHECKOUT_UPDATED && press('link', changed) === p.CHECKOUT_UPDATED)
+    check('one wording: any other message of the gate is passed on untouched', p.pressStopMessage('order', 'We could not reach the shop. Try again.', drawn, changed) === 'We could not reach the shop. Try again.' && p.pressStopMessage('order', p.ORDER_CHANGED, drawn, changed) === p.ORDER_CHANGED && p.pressStopMessage('order', p.CHECKOUT_UPDATED, null, changed) === p.CHECKOUT_UPDATED && p.pressStopMessage('order', p.CHECKOUT_UPDATED, drawn, { kind: 'retry' }) === p.CHECKOUT_UPDATED)
+  }
+  check('one wording: the Pay press says the gate\'s message through that step, with the order it captured before the call', /setPayError\(pressStopMessage\(kindOfSource\(linkRef\.current\), gate\.message, shownNow, done\.value\)\)/.test(src) && (src.match(/setPayError\(gate\.message\)/g) ?? []).length === 0)
 }
 
 console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)

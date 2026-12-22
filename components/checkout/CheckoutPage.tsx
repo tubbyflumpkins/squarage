@@ -155,6 +155,7 @@ import {
   contactFieldsShown,
   rowsWithPickupCharge,
   orderRestartNotice,
+  pressStopMessage,
   rowsWithTypedTax,
   pickupChargeCents,
   PAY_LINK_NOT_AVAILABLE,
@@ -1118,6 +1119,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
     shippingChosen,
     // The email counts once the form holds it (or the page has just handed it over: then the line below asks)
     contactOk: contactProblems.length === 0 && (emailSynced === email.trim() || sessionEmailIs(session?.email, email)),
+    nameAsked: contactFields.name,
     emailOnSession: sessionEmailIs(session?.email, email),
     emailSpent: emailSpent && contactProblems.length === 0,
     addressOk: addressProblemsNow.length === 0,
@@ -1248,7 +1250,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
         if (gate.apply) applyStart(done.value, built.sent)
         // The answer may be priced for another address than this form's (another tab changed it): this form's is posted again
         repost = gate.apply === true
-        setPayError(gate.message)
+        // An office order the office changed reads here as it does at the address call
+        setPayError(pressStopMessage(kindOfSource(linkRef.current), gate.message, shownNow, done.value))
         return
       }
       // The second look, after every await above: the address is still the one the first look saw and still priced
