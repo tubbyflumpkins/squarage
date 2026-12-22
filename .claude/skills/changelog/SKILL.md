@@ -5,6 +5,16 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-21 — Pay on site: an office order is paid on /pay/<token>
+
+On `storefront` (not shipped). Dylan: "payments should all be made on squarage.com". Admin mode only; details in the architecture skill, "Pay on site".
+
+- **`/pay/<token>`** pays one order typed in the office in the checkout's own design: the order's lines, no cart, no Deliver / Pick up choice, no discount box. A delivered order asks for the email, a name and the address and gets the order's one delivery option; a pickup asks for the email only. With the switch unset the page redirects to `/products`.
+- **A tax typed in the office** is a line of Stripe's session, so the pay rule adds it and the rows show it as Tax. **A paid order** opens its receipt; **a payment being confirmed** opens the done page.
+- **A bank payment** is not paid for days. The done page and the receipt say "We are waiting for your bank." in plain words, never "is confirmed", and the Purchase is sent only once admin says paid (as a link's: "Custom order").
+- **The token is a bearer**: the page has every privacy rule of `/custom/<token>`, and storage holds only a stamp.
+- Not proven: bank debit in the site's card form (needs admin's side). Check: `scripts/verifyOrderCheckout.ts`; the dev mock serves one made-up order per shape.
+
 ## 2026-12-21 — The corrective round (after the fix wave's re-review and a live proof)
 
 On `storefront` (not shipped). Six items, all admin mode; details in the architecture skill, "The corrective round".
