@@ -126,13 +126,14 @@ const startSchema = z.object({
  * What the page holds of a start answer. Three keys are an office order's alone (`parseOrderStartAnswer`):
  * `number` (the order's), `taxCents` (null: Stripe works the tax out; a number: the office typed it and it is
  * already in Stripe's subtotal, as a line named "Sales tax") and the delivery's `label`. An order has no
- * checkout id: its pay token is the key of every call.
+ * checkout id: its pay token is the key of every call. A pickup's `asLine: true` is an order's too: its typed
+ * amount is a line of Stripe's session, in Stripe's subtotal, and the session has no option (`pickupIsLine`).
  */
 export type StartData = Omit<z.infer<typeof startSchema>, 'lines' | 'expiresAt' | 'checkoutId' | 'shipping'> & {
   checkoutId: string | null
   lines: FrozenLine[]
   expiresAt: number
-  shipping: z.infer<typeof startSchema>['shipping'] & { label?: string }
+  shipping: z.infer<typeof startSchema>['shipping'] & { label?: string; asLine?: true }
   number?: number
   taxCents?: number | null
 }
@@ -206,8 +207,9 @@ const orderStartSchema = z.object({
   taxCents: z.union([cents, z.null()]),
   shipping: z.union([
     z.object({ mode: z.literal('fixed'), amountCents: cents, label: oneLine }),
-    // A pickup's amount is the order's typed delivery amount: 0 unless the office typed one
-    z.object({ mode: z.literal('pickup'), amountCents: cents.default(0) }),
+    // A pickup's amount is the order's typed delivery amount: 0 unless the office typed one. `asLine` (kept only as
+    // `true`): the amount is the session's last line, "Pickup", not an option, so Stripe's subtotal holds it
+    z.object({ mode: z.literal('pickup'), amountCents: cents.default(0), asLine: z.unknown().optional() }),
   ]),
 })
 
@@ -216,13 +218,15 @@ export function parseOrderStartAnswer(status: number, json: unknown): StartResul
   if (status === 200) {
     const parsed = orderStartSchema.safeParse(json)
     if (!parsed.success) return { kind: 'retry' }
-    const { lines, expiresAt, ...rest } = parsed.data
+    const { lines, expiresAt, shipping: sent, ...rest } = parsed.data
+    // The one key that changes the pay rule is kept as `true` or not at all, and only on a pickup
+    const shipping = sent.mode === 'pickup' ? { mode: sent.mode, amountCents: sent.amountCents, ...(sent.asLine === true ? { asLine: true as const } : {}) } : sent
     const at = expiryMs(expiresAt)
     if (!Number.isFinite(at)) return { kind: 'retry' }
     // The order's delivery and the session's shape are one fact said twice
-    if ((rest.delivery === 'pickup') !== (rest.shipping.mode === 'pickup')) return { kind: 'retry' }
+    if ((rest.delivery === 'pickup') !== (shipping.mode === 'pickup')) return { kind: 'retry' }
     // Nothing of a customer is read, whatever was sent: a pay link can be forwarded, and the address is typed again
-    return { kind: 'ok', data: { checkoutId: null, ...rest, lines: lines.map(withLineTotal), expiresAt: at, changes: [], shipTo: null, contact: undefined, options: [], selectedId: null } }
+    return { kind: 'ok', data: { checkoutId: null, ...rest, shipping, lines: lines.map(withLineTotal), expiresAt: at, changes: [], shipTo: null, contact: undefined, options: [], selectedId: null } }
   }
   const problem = problemOf(json)
   if (status === 409 && (problem === 'closed' || problem === 'confirming')) {
