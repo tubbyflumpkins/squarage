@@ -153,7 +153,8 @@ function Body({ token, view, order, fromLink, photoOrigins, ghostLines }: { toke
     return (
       <div aria-live="polite" className="font-neue-haas text-lg text-squarage-black">
         <p>{view.known ? BANK_WAIT : PAYMENT_CLEARING}</p>
-        <p className="mt-3"><a href={`/order/${token}`} className="text-squarage-green underline">View your order</a></p>
+        {/* Only for a bank payment this tab saw made: a card's payment not recorded yet would read "Not paid yet." there */}
+        {view.known && <p className="mt-3"><a href={`/order/${token}`} className="text-squarage-green underline">View your order</a></p>}
       </div>
     )
   }

@@ -274,6 +274,8 @@ const ORDER = 'order' as CheckoutKind
   check('done page: the kind is the mark or the address word (doneKind), read once', /kind = doneKind\(kind, window\.location\.search\)/.test(done))
   check('done page: a Purchase only for an order admin says is paid, shipped or delivered', /if \(!reported\.current && answer\.kind === 'order' && \['paid', 'shipped', 'delivered'\]\.includes\(answer\.order\.state\)\)/.test(done))
   check('done page: the bank words are drawn for the bank view, and an order\'s unfinished payment sends no one to /checkout', /view\.kind === 'bank'/.test(done) && /view\.known \? BANK_WAIT : PAYMENT_CLEARING/.test(done) && /if \(ownLink\) return/.test(done))
+  // A card's payment that is slow to be recorded shows the bank view too, and until admin has it the receipt reads "Not paid yet."
+  check('done page: "View your order" is offered only for a bank payment this tab saw made, never from the words a slow card payment also reads', (done.match(/View your order/g) ?? []).length === 1 && /\{view\.known && <p className="mt-3"><a href=\{`\/order\/\$\{token\}`\}[^\n]*>View your order<\/a><\/p>\}/.test(done))
   check('done page: it keeps asking while the bank view shows', /next\.kind === 'confirming' \|\| next\.kind === 'slow' \|\| next\.kind === 'bank'/.test(done))
   const pageSrc = read('components/checkout/CheckoutPage.tsx')
   check('checkout page: the pay token is a prop, never read from or written to storage, never logged', /payToken = null/.test(pageSrc) && !/setItem\([^)]*payToken/.test(pageSrc) && !/console\.[a-z]+\([^)]*payToken/.test(pageSrc))
