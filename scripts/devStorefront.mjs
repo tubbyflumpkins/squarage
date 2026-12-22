@@ -10,9 +10,10 @@
 //    ADMIN_STORE_SECRET comes from the shell or .env.local; it is never printed.
 //  - Custom links (/custom/<token>, the link's checkout): LABS_API_URL, the local labs unless the shell
 //    moves it. Never .env.local, which points at the LIVE labs.
-//  - The popup's sign-ups (lib/emailCapture.ts): NEXT_PUBLIC_ADMIN_API_URL is the same origin as
-//    ADMIN_STORE_URL unless the shell names another, and NEXT_PUBLIC_EMAIL_API_KEY is a local made-up key
-//    (the shell's LOCAL_EMAIL_CAPTURE_KEY, else a fixed one). Never .env.local, which points at the LIVE
+//  - The popup's sign-ups: in admin mode, which this is, the browser posts to this site and its server
+//    relays to ADMIN_STORE_URL (lib/subscribeServer.ts) with NEXT_PUBLIC_EMAIL_API_KEY, a local made-up key
+//    (the shell's LOCAL_EMAIL_CAPTURE_KEY, else a fixed one). NEXT_PUBLIC_ADMIN_API_URL (the browser's own
+//    target outside admin mode, lib/emailCapture.ts) is pinned to this machine too. Never .env.local, which points at the LIVE
 //    admin with the live key: a sign-up there writes a real subscriber, makes a real code and sends mail.
 //  - An address the shell names must be this machine's (127.x, localhost, ::1): anything else is refused before
 //    a server starts, unless the shell also sets LOCAL_ALLOW_REMOTE_ORIGIN=1.

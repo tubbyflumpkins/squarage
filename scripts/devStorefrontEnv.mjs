@@ -49,9 +49,10 @@ function refuseRemote(shell) {
  * The names the start script sets, from the shell's environment as it was BEFORE .env.local was read.
  *  - ADMIN_STORE_URL: the shell's, else the local admin.
  *  - LABS_API_URL: the shell's, else the local labs.
- *  - NEXT_PUBLIC_ADMIN_API_URL (lib/emailCapture.ts posts the popup's sign-up there in development; admin
- *    then writes a subscriber, makes a code and sends mail): the shell's own value if given, else the same
- *    origin as ADMIN_STORE_URL.
+ *  - The popup's sign-ups go to ADMIN_STORE_URL: this stack is admin mode, where the site's server relays
+ *    them (lib/subscribeServer.ts; admin then writes a subscriber, makes a code and sends mail).
+ *  - NEXT_PUBLIC_ADMIN_API_URL (where lib/emailCapture.ts posts from the browser outside admin mode): the
+ *    shell's own value if given, else the same origin as ADMIN_STORE_URL. Never .env.local's.
  *  - NEXT_PUBLIC_EMAIL_API_KEY: the shell's LOCAL_EMAIL_CAPTURE_KEY, else the made-up local key. Never a
  *    value of this name from anywhere: the one in .env.local is the live key.
  *  - Tracking off: an empty value means nothing is sent (see CLAUDE.md, Environment Variables).
@@ -84,6 +85,6 @@ export function devServerEnv(shell, afterFiles) {
 export function startLines(env) {
   return [
     `dev:storefront: custom links are read from ${env.LABS_API_URL}`,
-    `dev:storefront: the popup's sign-ups are sent to ${env.NEXT_PUBLIC_ADMIN_API_URL}`,
+    `dev:storefront: the popup's sign-ups are sent to ${env.ADMIN_STORE_URL}`,
   ]
 }
