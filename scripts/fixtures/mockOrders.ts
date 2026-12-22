@@ -72,6 +72,8 @@ export const MOCK_ORDERS: Record<string, Record<string, unknown>> = {
   'pay-local': payOrder(203, { delivery: 'local_delivery', shipTo: null, shippingCents: 0, taxCents: 25_175 }),
   'pay-pickup': payOrder(204, { delivery: 'pickup', shipTo: null, shippingCents: 0, taxCents: 25_175 }),
   'pay-pickup-fee': payOrder(206, { delivery: 'pickup', shipTo: null, shippingCents: 2_500, taxCents: 25_175 }),
+  // The Stripe Tax switch on: the amount is a line of the session (the order itself reads the same: it is its delivery amount)
+  'pay-pickup-line': payOrder(207, { delivery: 'pickup', shipTo: null, shippingCents: 2_500, taxCents: 0 }),
   // Paid from a bank account, which is clearing: still `unpaid` with the header, where admin adds `clearing: true`;
   // `confirming` without
   'pay-clearing': { ...payOrder(205, { delivery: 'pickup', shipTo: null, shippingCents: 0, taxCents: 25_175 }), clearing: true },
@@ -92,7 +94,7 @@ export const MOCK_OLD_WORD: Record<string, string> = { held: 'paid' }
  * the site): a caller that did not send the header is answered with the checkout's word, never the 404.
  */
 export const MOCK_PLAIN_STATE: Record<string, 'open' | 'confirming'> = {
-  'pay-ship': 'open', 'pay-stripe-tax': 'open', 'pay-local': 'open', 'pay-pickup': 'open', 'pay-pickup-fee': 'open', 'pay-clearing': 'confirming',
+  'pay-ship': 'open', 'pay-stripe-tax': 'open', 'pay-local': 'open', 'pay-pickup': 'open', 'pay-pickup-fee': 'open', 'pay-pickup-line': 'open', 'pay-clearing': 'confirming',
 }
 
 /** A name's status token: 32 characters of the token's alphabet, readable in the address. */

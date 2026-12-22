@@ -15,7 +15,7 @@ export const MOCK_TYPED_TAX = 25_175
 
 type Shape =
   | { open: true; number: number; delivery: 'ship'; taxCents: number | null; amountCents: number; label: 'Shipping' | 'Local delivery' }
-  | { open: true; number: number; delivery: 'pickup'; taxCents: number | null; amountCents: number }
+  | { open: true; number: number; delivery: 'pickup'; taxCents: number | null; amountCents: number; asLine?: true }
   | { open: false; problem: 'closed' | 'confirming'; order: string }
 
 /** name -> the shape. An open one's status token is the mock order `pay-<name>` (scripts/fixtures/mockOrders.ts). */
@@ -30,6 +30,9 @@ export const MOCK_PAY: Record<string, Shape> = {
   pickup: { open: true, number: 204, delivery: 'pickup', taxCents: MOCK_TYPED_TAX, amountCents: 0 },
   // A pickup the office typed a charge for: the session's one "Pickup" option at that amount
   'pickup-fee': { open: true, number: 206, delivery: 'pickup', taxCents: MOCK_TYPED_TAX, amountCents: 2_500 },
+  // The same with the Stripe Tax switch on: the amount is the session's last line, "Pickup", so Stripe taxes it at
+  // the studio; no option. The answer says `asLine: true`, and Stripe's subtotal then holds the amount
+  'pickup-line': { open: true, number: 207, delivery: 'pickup', taxCents: null, amountCents: 2_500, asLine: true },
   // Paid already: 409 closed with the order's status token (the page goes to the receipt)
   paid: { open: false, problem: 'closed', order: 'office' },
   // A bank payment is clearing: 409 confirming (the page goes to the done page)
@@ -59,7 +62,7 @@ export function mockPayStart(token: unknown): { status: number; body: unknown } 
       lines: LINES,
       subtotalCents: SUBTOTAL,
       taxCents: shape.taxCents,
-      shipping: shape.delivery === 'ship' ? { mode: 'fixed', amountCents: shape.amountCents, label: shape.label } : { mode: 'pickup', amountCents: shape.amountCents },
+      shipping: shape.delivery === 'ship' ? { mode: 'fixed', amountCents: shape.amountCents, label: shape.label } : { mode: 'pickup', amountCents: shape.amountCents, ...(shape.asLine ? { asLine: true } : {}) },
       // Always empty for an office order, also after an address was sent
       changes: [], shipTo: null, contact: { name: null, phone: null }, options: [], selectedId: null,
     },
