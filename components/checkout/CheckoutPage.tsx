@@ -1703,8 +1703,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
                   onBlur={() => { setTouched((t) => new Set(t).add('email')); void syncEmail() }}
                   error={fieldError('email', contactProblems)} locked={paying} />
               </div>
-              {contactFields.name && <TextField ref={setField('name')} label="Full name" autoComplete="name" name="name" value={form.name}
-                onChange={(v) => edit({ name: v })} onBlur={() => flushAddress('name')} error={fieldError('name', contactProblems)} locked={paying} />}
+              {/* (with no phone beside it, an office order's name takes the row) */}
+              {contactFields.name && <div className={contactFields.phone ? 'contents' : 'md:col-span-2'}><TextField ref={setField('name')} label="Full name" autoComplete="name" name="name" value={form.name}
+                onChange={(v) => edit({ name: v })} onBlur={() => flushAddress('name')} error={fieldError('name', contactProblems)} locked={paying} /></div>}
               {contactFields.phone && <TextField ref={setField('phone')} label="Phone" optional type="tel" inputMode="tel" autoComplete="tel" name="phone" value={form.phone} maxLength={30}
                 onChange={(v) => edit({ phone: v })} onBlur={() => flushAddress('phone')} error={fieldError('phone', contactProblems)} locked={paying} />}
             </div>
