@@ -286,6 +286,8 @@ const ORDER = 'order' as CheckoutKind
 // --- the route /pay/<token>, its privacy, and the switch ---
 {
   check('route: /pay/[token] has a page and a layout', there('app/pay/[token]/page.tsx') && there('app/pay/[token]/layout.tsx'))
+  // A render failure there must not show the framework's bare screen over a payment that may still complete
+  check('route: a render failure on /pay/[token] draws the checkout\'s own error page (the same file, not a copy)', there('app/pay/[token]/error.tsx') && /^'use client'\n/.test(read('app/pay/[token]/error.tsx')) && /^export \{ default \} from '\.\.\/\.\.\/checkout\/error'$/m.test(read('app/pay/[token]/error.tsx')) && /^'use client'\n/.test(read('app/checkout/error.tsx')) && /window\.location\.reload\(\)/.test(read('app/checkout/error.tsx')))
   if (there('app/pay/[token]/page.tsx') && there('app/pay/[token]/layout.tsx')) {
     const payPage = read('app/pay/[token]/page.tsx')
     const layout = read('app/pay/[token]/layout.tsx')
