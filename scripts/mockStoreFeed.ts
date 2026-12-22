@@ -13,12 +13,19 @@
 // refunded, cancelled, not paid, a step set by hand, an office order, an answer from before the
 // receipt's keys). An order that is not paid is answered only with `X-Store-Order-Version: 2`, as
 // admin does. The addresses to open are printed at start.
-import { createServer } from 'node:http'
+//
+// And it answers the two calls of an office order paid on the site, /pay/<token>
+// (scripts/fixtures/mockPayLinks.ts: one made-up order per shape): POST /api/store/checkout with
+// `source: { kind: 'order', token }` and POST /api/store/checkout/order/shipping. The client secret it
+// gives is no secret, so Stripe's card fields do not load: the page shows everything but them. Any
+// other start (a cart's, a link's) is answered "retry": the mock has no checkout.
+import { createServer, type IncomingMessage } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize, sep } from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
 import { loadEnvConfig } from '@next/env'
 import { MOCK_ORDERS, mockOrderAnswer, mockOrderToken } from './fixtures/mockOrders'
+import { MOCK_PAY, mockPayShipping, mockPayStart, mockPayToken } from './fixtures/mockPayLinks'
 
 const HOST = '127.0.0.1'
 const PORT = 3199
@@ -42,6 +49,23 @@ function authorized(header: string | undefined): boolean {
 
 const TYPES: Record<string, string> = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
+}
+
+/** A small JSON body, or null when it is not one. */
+async function postedJson(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length
+    if (size > 20_000) return null
+    chunks.push(chunk as Buffer)
+  }
+  try {
+    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return typeof parsed === 'object' && parsed !== null ? parsed : null
+  } catch {
+    return null
+  }
 }
 
 const server = createServer(async (req, res) => {
@@ -74,6 +98,24 @@ const server = createServer(async (req, res) => {
     return
   }
 
+  if (req.method === 'POST' && (url.pathname === '/api/store/checkout' || url.pathname === '/api/store/checkout/order/shipping')) {
+    // A pay token is made up here too, and a log line still never carries one (nor a name or an address)
+    if (!authorized(req.headers.authorization)) {
+      console.log(`${stamp} 401`)
+      res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ problem: 'unauthorized' }))
+      return
+    }
+    const body = await postedJson(req)
+    const source = (body as { source?: { kind?: unknown; token?: unknown } } | null)?.source
+    const answer = body === null ? { status: 422, body: { problem: 'invalid' } }
+      : url.pathname.endsWith('/shipping') ? mockPayShipping(body)
+      : source?.kind === 'order' ? mockPayStart(source.token)
+      : { status: 503, body: { problem: 'retry' } }
+    console.log(`${stamp} ${answer.status}`)
+    res.writeHead(answer.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer.body))
+    return
+  }
+
   if (req.method === 'GET' && url.pathname.startsWith('/photos/')) {
     const file = normalize(join(imagesDir, decodeURIComponent(url.pathname.slice('/photos/'.length))))
     const type = TYPES[extname(file).toLowerCase()]
@@ -97,4 +139,6 @@ server.listen(PORT, HOST, () => {
   console.log(`Mock store feed on http://${HOST}:${PORT}/api/store/catalog`)
   console.log('Mock orders (open on the site, e.g. http://127.0.0.1:3000):')
   for (const name of Object.keys(MOCK_ORDERS)) console.log(`  /order/${mockOrderToken(name)}`)
+  console.log('Mock office orders to pay (the card fields do not load: the client secret is made up):')
+  for (const name of Object.keys(MOCK_PAY)) console.log(`  /pay/${mockPayToken(name)}`)
 })

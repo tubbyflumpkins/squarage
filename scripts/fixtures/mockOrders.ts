@@ -19,6 +19,11 @@ const OFFICE_LINES = [
 ]
 const OFFICE_MONEY = { lines: OFFICE_LINES, subtotalCents: 265_000, discountCents: 15_000, shippingCents: 0, taxCents: 23_750, totalCents: 273_750 }
 
+/** An office order that is not paid and has a payment link: the office's lines, no discount, the amounts typed. */
+function payOrder(number: number, o: { delivery: string; shipTo: null; shippingCents: number; taxCents: number }): Record<string, unknown> {
+  return { ...admin.ADMIN_RECEIPT_UNPAID, lines: OFFICE_LINES, subtotalCents: 265_000, discountCents: 0, shippingCents: o.shippingCents, taxCents: o.taxCents, totalCents: 265_000 + o.shippingCents + o.taxCents, number, placedDay: '2026-12-20', delivery: o.delivery, shipTo: o.shipTo, steps: null }
+}
+
 const reachedThrough = (steps: typeof admin.ADMIN_STEPS_SHIPPED, last: number, days: (string | null)[]) =>
   steps.map((step, i) => (i <= last ? { ...step, reached: true, day: days[i] ?? null } : { ...step, reached: false, day: null }))
 const SHIP_DAYS = ['2026-12-05', '2026-12-08', '2026-12-14', '2026-12-15', '2026-12-18']
@@ -59,6 +64,15 @@ export const MOCK_ORDERS: Record<string, Record<string, unknown>> = {
   old: { ...admin.ADMIN_ORDER_PAID, ...MONEY, number: 64 },
   'old-shipped': { ...admin.ADMIN_ORDER_SHIPPED, ...MONEY, number: 65 },
   'old-pickup': { ...admin.ADMIN_ORDER_PICKUP, ...PICKUP_MONEY, number: 66 },
+  // Office orders with a payment link (/pay/<token>, scripts/fixtures/mockPayLinks.ts): not paid, each with a Stripe
+  // session, so a caller without the header is answered `open` (MOCK_PLAIN_STATE). An order with a discount has no link.
+  'pay-ship': payOrder(201, { delivery: 'shipping', shipTo: null, shippingCents: 18_000, taxCents: 25_175 }),
+  // The Stripe Tax switch on: the typed tax is not charged, and Stripe's is not known until it is paid
+  'pay-stripe-tax': payOrder(202, { delivery: 'shipping', shipTo: null, shippingCents: 18_000, taxCents: 0 }),
+  'pay-local': payOrder(203, { delivery: 'local_delivery', shipTo: null, shippingCents: 0, taxCents: 25_175 }),
+  'pay-pickup': payOrder(204, { delivery: 'pickup', shipTo: null, shippingCents: 0, taxCents: 25_175 }),
+  // Paid from a bank account, which is clearing: still `unpaid` with the header, `confirming` without
+  'pay-clearing': payOrder(205, { delivery: 'pickup', shipTo: null, shippingCents: 0, taxCents: 25_175 }),
   // The three checkout states (no order)
   open: admin.ADMIN_STATUS_OPEN,
   confirming: admin.ADMIN_STATUS_CONFIRMING,
@@ -71,6 +85,14 @@ export const MOCK_ORDERS: Record<string, Record<string, unknown>> = {
  */
 export const MOCK_OLD_WORD: Record<string, string> = { held: 'paid' }
 
+/**
+ * The orders not paid that hold a Stripe session or a clearing bank payment (an office order being paid on
+ * the site): a caller that did not send the header is answered with the checkout's word, never the 404.
+ */
+export const MOCK_PLAIN_STATE: Record<string, 'open' | 'confirming'> = {
+  'pay-ship': 'open', 'pay-stripe-tax': 'open', 'pay-local': 'open', 'pay-pickup': 'open', 'pay-clearing': 'confirming',
+}
+
 /** A name's status token: 32 characters of the token's alphabet, readable in the address. */
 export const mockOrderToken = (name: string): string => `mock-${name}-`.padEnd(32, '0').slice(0, 32)
 
@@ -82,6 +104,9 @@ export function mockOrderAnswer(token: string, versionHeader: string | undefined
   if (body.state === 'unpaid' && versionHeader !== '2') {
     // An order that is not paid (and not cancelled) is answered only to a caller that asked with exactly `2`,
     // unless Stripe took money for it: then every caller is answered, and one that did not ask gets the old word
+    // (an office order being paid on the site: `open` while its session is, `confirming` while a payment clears)
+    const plain = MOCK_PLAIN_STATE[name]
+    if (plain !== undefined) return { status: 200, body: { state: plain } }
     const oldWord = MOCK_OLD_WORD[name]
     return oldWord === undefined ? { status: 404, body: admin.ADMIN_NOT_FOUND } : { status: 200, body: { ...body, state: oldWord } }
   }

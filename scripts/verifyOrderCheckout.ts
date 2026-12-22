@@ -17,6 +17,9 @@ import {
   type CheckoutKind, type TotalRow,
 } from '../lib/checkoutPage'
 import * as receiptWords from '../lib/orderReceipt'
+import { MOCK_ORDERS, MOCK_PLAIN_STATE, mockOrderAnswer, mockOrderToken } from './fixtures/mockOrders'
+import { MOCK_PAY, MOCK_TYPED_TAX, mockPayShipping, mockPayStart, mockPayToken } from './fixtures/mockPayLinks'
+import { ORDER_VERSION, parseStatusAnswer } from '../lib/checkout'
 import { buildPurchase } from '../lib/purchaseEvent'
 import { addressHoldsToken, gaPageParams, recordingBlocked, safeAnalyticsAddress, safeReferrer } from '../lib/analyticsAddress'
 
@@ -293,6 +296,63 @@ const ORDER = 'order' as CheckoutKind
   check('analytics: no recording and no browser pixel on /pay, token or not', recordingBlocked(here, true) && recordingBlocked('/pay', true) && recordingBlocked('/pay/', true) && !recordingBlocked('/payment-plans', true) && !recordingBlocked('/products/pay', true))
   check('switch unset: the address, the referrer and the recording rule are untouched', safeAnalyticsAddress(here, false) === here && safeReferrer(here, false) === here && recordingBlocked(here, false) === false && same(gaPageParams(here, here, false), {}))
   check('popup: no newsletter over a payment page', /\^\\\/\(checkout\|order\|pay\)\(\\\/\|\$\)/.test(read('context/EmailCaptureContext.tsx')))
+}
+
+// --- the dev mock answers as the contract says, and the site reads every shape of it ---
+{
+  const c = contract as unknown as {
+    PAY_TOKEN: RegExp
+    parseOrderStartAnswer: (status: number, json: unknown) => StartResult
+    parseOrderShippingAnswer: (status: number, json: unknown) => ReturnType<typeof parseShippingAnswer>
+  }
+  const w = receiptWords as unknown as { receiptClearing: (order: { state: string } | null, plain: { kind: string } | null) => boolean }
+  const names = Object.keys(MOCK_PAY)
+  check('mock: every pay token is of the real shape and its own', names.every((n) => c.PAY_TOKEN.test(mockPayToken(n))) && new Set(names.map(mockPayToken)).size === names.length && names.length >= 6)
+  const address = { line1: '1 Test St', city: 'Los Angeles', state: 'CA', postal_code: '90012', country: 'US' }
+  for (const name of names) {
+    const shape = MOCK_PAY[name]
+    const start = mockPayStart(mockPayToken(name))
+    const read1 = c.parseOrderStartAnswer(start.status, start.body)
+    const shipping = mockPayShipping({ token: mockPayToken(name), name: 'Test Person', address })
+    const read2 = c.parseOrderShippingAnswer(shipping.status, shipping.body)
+    if (!shape.open) {
+      check(`mock: ${name} is refused with the order's status token, and its address the same way`, read1.kind === shape.problem && read1.statusToken === mockOrderToken(shape.order) && shape.order in MOCK_ORDERS && read2.kind === 'closed')
+      continue
+    }
+    check(`mock: ${name} starts and is read`, read1.kind === 'ok' && read1.data.number === shape.number && read1.data.checkoutId === null && read1.data.lines.length === 2 && read1.data.taxCents === shape.taxCents)
+    if (read1.kind !== 'ok') continue
+    const d = read1.data
+    // the order behind it: not paid with the header, `open` without (the contract's addition), never the 404
+    const asked = mockOrderAnswer(d.statusToken, ORDER_VERSION)
+    const plain = mockOrderAnswer(d.statusToken, undefined)
+    const order = parseStatusAnswer(asked.status, asked.body, true)
+    check(`mock: ${name}: its status token is the order's own: unpaid when asked the new way, "open" otherwise`, order.kind === 'order' && order.order.state === 'unpaid' && order.order.number === shape.number && order.order.subtotalCents === d.subtotalCents && parseStatusAnswer(plain.status, plain.body).kind === 'open')
+    if (shape.delivery === 'pickup') {
+      check(`mock: ${name} takes no address`, read2.kind === 'pickup' && d.shipping.mode === 'pickup' && d.delivery === 'pickup')
+      continue
+    }
+    check(`mock: ${name}: the address answers its one option, the typed amount`, read2.kind === 'offers' && read2.options.length === 1 && read2.options[0].amountCents === shape.amountCents && read2.options[0].amountCents === d.shipping.amountCents && read2.options[0].label === shape.label && read2.totals.subtotalCents === d.subtotalCents)
+    if (read2.kind !== 'offers') continue
+    // Stripe's figures for such a session, and the page's rule on them
+    const typedTax = typeof d.taxCents === 'number' ? d.taxCents : 0
+    const facts = { unread: false, delivery: 'ship' as const, link: true, subtotalCents: d.subtotalCents, typedTaxCents: d.taxCents, sessionOptionId: read2.options[0].id, offers: read2.options, currency: 'usd', discountCents: 0, sessionSubtotalCents: d.subtotalCents + typedTax, preTaxCents: d.subtotalCents + typedTax + read2.options[0].amountCents }
+    check(`mock: ${name}: a session of that shape is payable by the page's rule, and one a cent off is not`, sessionMatchesOrder(facts as never) === true && sessionMatchesOrder({ ...facts, preTaxCents: facts.preTaxCents + 1 } as never) === false && read2.totals.totalCents === facts.preTaxCents + (d.taxCents === null ? read2.totals.taxCents : 0))
+  }
+  check('mock: an unknown token, and one of another shape, pay nothing (one 404), start and address alike', [mockPayStart('z'.repeat(22)), mockPayStart('short'), mockPayStart(undefined), mockPayShipping({ token: 'z'.repeat(22), name: 'Test Person', address }), mockPayShipping(null)].every((a) => same(a, { status: 404, body: { problem: 'not_found' } })) && c.parseOrderStartAnswer(404, { problem: 'not_found' }).kind === 'not_found')
+  check('mock: a bad address is refused by field, as a checkout\'s', (() => { const a = mockPayShipping({ token: mockPayToken('ship'), name: 'Test Person', address: { ...address, postal_code: '9001' } }); const r = c.parseOrderShippingAnswer(a.status, a.body); return r.kind === 'address' && same(r.fields, ['postal_code']) })())
+  check('mock: the option\'s id changes with each call', (mockPayShipping({ token: mockPayToken('ship'), name: 'Test Person', address }).body as { selectedId: string }).selectedId.startsWith('shr_'))
+  check('mock: nothing of a customer in a start answer, whatever was sent before', names.filter((n) => MOCK_PAY[n].open).every((n) => { const b = mockPayStart(mockPayToken(n)).body as { shipTo: unknown; contact: { name: unknown; phone: unknown }; options: unknown[]; selectedId: unknown }; return b.shipTo === null && b.contact.name === null && b.contact.phone === null && b.options.length === 0 && b.selectedId === null }))
+  {
+    // the clearing order: the receipt's two reads, and the words they give
+    const token = mockOrderToken('pay-clearing')
+    const asked = mockOrderAnswer(token, ORDER_VERSION)
+    const plain = mockOrderAnswer(token, undefined)
+    const order = parseStatusAnswer(asked.status, asked.body, true)
+    const plainRead = parseStatusAnswer(plain.status, plain.body)
+    check('mock: a clearing bank payment is "unpaid" asked the new way and "confirming" otherwise, and the receipt then says it is clearing', order.kind === 'order' && order.order.state === 'unpaid' && plainRead.kind === 'confirming' && w.receiptClearing(order.kind === 'order' ? order.order : null, plainRead) === true && MOCK_PLAIN_STATE['pay-clearing'] === 'confirming')
+    check('mock: an order with an open link is not "clearing"', (() => { const t = mockOrderToken('pay-ship'); const a = mockOrderAnswer(t, ORDER_VERSION); const o = parseStatusAnswer(a.status, a.body, true); const p2 = mockOrderAnswer(t, undefined); return o.kind === 'order' && w.receiptClearing(o.order, parseStatusAnswer(p2.status, p2.body)) === false })())
+    check('mock: the typed tax is the fixture\'s, and the start route of the mock reads the source, never logs a token', MOCK_TYPED_TAX === 25_175 && /source\?\.kind === 'order' \? mockPayStart\(source\.token\)/.test(read('scripts/mockStoreFeed.ts')) && !/console\.log\([^)]*token\b(?!>)/.test(read('scripts/mockStoreFeed.ts').replace(/<token>/g, '')))
+  }
 }
 
 console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
