@@ -158,6 +158,7 @@ import {
   pressStopMessage,
   rowsWithTypedTax,
   pickupChargeCents,
+  pickupIsLine,
   PAY_LINK_NOT_AVAILABLE,
   ORDER_ALREADY_PAID,
   type AddressForm,
@@ -1101,7 +1102,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
   // The card form's total is the total of the lines and the delivery the page shows (and the form has read the session).
   // A discount is the session's own figure (Stripe's), never the page's; a link's checkout takes none.
   const charge = chargeFacts(session)
-  const sessionFacts = { delivery, preTaxCents: charge.preTaxCents, discountCents: charge.discountCents, sessionSubtotalCents: charge.sessionSubtotalCents, link: linkView !== null || ps.link, subtotalCents: ps.start?.subtotalCents ?? null, typedTaxCents: ps.start?.taxCents ?? null, pickupCents: pickupChargeCents(ps.start, payToken !== null ? 'order' : 'cart'), sessionOptionId: session?.shipping?.shippingOption?.id ?? null, offers: ps.offers, currency: session?.currency }
+  const sessionFacts = { delivery, preTaxCents: charge.preTaxCents, discountCents: charge.discountCents, sessionSubtotalCents: charge.sessionSubtotalCents, link: linkView !== null || ps.link, subtotalCents: ps.start?.subtotalCents ?? null, typedTaxCents: ps.start?.taxCents ?? null, pickupCents: pickupChargeCents(ps.start, payToken !== null ? 'order' : 'cart'), pickupAsLine: pickupIsLine(ps.start, payToken !== null ? 'order' : 'cart'), sessionOptionId: session?.shipping?.shippingOption?.id ?? null, offers: ps.offers, currency: session?.currency }
   const matches = sessionMatchesOrder({ unread, ...sessionFacts })
   // The discount the session holds (Stripe's), and what becomes of the code when a session no longer holds it.
   // `settleCode` is the ONE place that decides: on a new session it is applied again, once.
@@ -1161,7 +1162,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
     const live = actionsRef.current?.getSession() ?? null
     const liveCharge = chargeFacts(live)
     // (no session or no order yet is not judged, but an unread session is refused whatever else is known)
-    return sessionMatchesOrder({ unread: unreadRef.current, delivery: current.delivery, preTaxCents: liveCharge.preTaxCents, discountCents: liveCharge.discountCents, sessionSubtotalCents: liveCharge.sessionSubtotalCents, link: linkRef.current !== null, subtotalCents: current.start?.subtotalCents ?? null, typedTaxCents: current.start?.taxCents ?? null, pickupCents: pickupChargeCents(current.start, kindOfSource(linkRef.current)), sessionOptionId: live?.shipping?.shippingOption?.id ?? null, offers: current.offers, currency: live?.currency })
+    return sessionMatchesOrder({ unread: unreadRef.current, delivery: current.delivery, preTaxCents: liveCharge.preTaxCents, discountCents: liveCharge.discountCents, sessionSubtotalCents: liveCharge.sessionSubtotalCents, link: linkRef.current !== null, subtotalCents: current.start?.subtotalCents ?? null, typedTaxCents: current.start?.taxCents ?? null, pickupCents: pickupChargeCents(current.start, kindOfSource(linkRef.current)), pickupAsLine: pickupIsLine(current.start, kindOfSource(linkRef.current)), sessionOptionId: live?.shipping?.shippingOption?.id ?? null, offers: current.offers, currency: live?.currency })
   }
   // Where the code stands, read fresh from the live session: a re-apply about to be made is as good as a call that is out,
   // and a code that could not be checked refuses the press
@@ -1646,7 +1647,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
 
   // (an office order whose tax the office typed: the lines as Subtotal and the typed amount as Tax, `rowsWithTypedTax`)
   // (and an office order's pickup at a typed charge shows the charge, `rowsWithPickupCharge`)
-  const sessionRows = rowsWithPickupCharge(rowsWithTypedTax(totalRows(session as never, delivery, shippingChosen, settled, session?.shipping != null), { subtotalCents: ps.start.subtotalCents, taxCents: ps.start.taxCents }), pickupChargeCents(ps.start, payToken !== null ? 'order' : 'cart'))
+  // (when admin charges that as a line of the session, Stripe's subtotal holds it: the Subtotal row is then the order's own)
+  const sessionRows = rowsWithPickupCharge(rowsWithTypedTax(totalRows(session as never, delivery, shippingChosen, settled, session?.shipping != null), { subtotalCents: ps.start.subtotalCents, taxCents: ps.start.taxCents }), pickupChargeCents(ps.start, payToken !== null ? 'order' : 'cart'), pickupIsLine(ps.start, payToken !== null ? 'order' : 'cart') ? ps.start.subtotalCents : null)
   // While an edit of the order is being priced, no figure of the old lines
   // nor any figure of a session that does not hold what the page shows
   const rows = orderState === 'updating' || !matches ? rowsWhileOrderUpdates(sessionRows) : sessionRows

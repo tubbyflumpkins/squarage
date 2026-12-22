@@ -502,5 +502,79 @@ const ORDER = 'order' as CheckoutKind
   check('one wording: the Pay press says the gate\'s message through that step, with the order it captured before the call', /setPayError\(pressStopMessage\(kindOfSource\(linkRef\.current\), gate\.message, shownNow, done\.value\)\)/.test(src) && (src.match(/setPayError\(gate\.message\)/g) ?? []).length === 0)
 }
 
+// --- a pickup's typed amount as a line of the session (admin: Stripe works the tax out, so the amount is taxed at the studio) ---
+{
+  const c = contract as unknown as { parseOrderStartAnswer: (status: number, json: unknown) => StartResult }
+  const p = page as unknown as {
+    pickupChargeCents: (start: unknown, kind: string) => number
+    pickupIsLine?: (start: unknown, kind: string) => boolean
+    rowsWithPickupCharge: (rows: readonly TotalRow[], cents: number, lineOfSubtotalCents?: number | null) => TotalRow[]
+  }
+  // Stripe works the tax out (taxCents null); the amount is the session's last line, and there is no option
+  const pickupAnswer = (shipping: unknown, over: Record<string, unknown> = {}) => c.parseOrderStartAnswer(200, { ...startAnswer, taxCents: null, delivery: 'pickup', shipping, ...over })
+  const asLine = pickupAnswer({ mode: 'pickup', amountCents: 2_500, asLine: true })
+  const asOption = pickupAnswer({ mode: 'pickup', amountCents: 2_500 })
+
+  // the contract
+  check('as a line: the answer\'s key is kept, as `true` and nothing else', asLine.kind === 'ok' && same(asLine.data.shipping, { mode: 'pickup', amountCents: 2_500, asLine: true }))
+  check('as a line: an answer without the key is today\'s, key for key', asOption.kind === 'ok' && same(asOption.data.shipping, { mode: 'pickup', amountCents: 2_500 }) && !('asLine' in (asOption.kind === 'ok' ? asOption.data.shipping : {})))
+  check('as a line: anything but `true` is no key at all, and never refuses the answer', [false, null, 'true', 1, 0, {}].every((v) => { const r = pickupAnswer({ mode: 'pickup', amountCents: 2_500, asLine: v }); return r.kind === 'ok' && same(r.data.shipping, { mode: 'pickup', amountCents: 2_500 }) }))
+  check('as a line: a delivery never carries the key, whatever admin sent', (() => { const r = c.parseOrderStartAnswer(200, { ...startAnswer, shipping: { mode: 'fixed', amountCents: 15_000, label: 'Shipping', asLine: true } }); return r.kind === 'ok' && same(r.data.shipping, { mode: 'fixed', amountCents: 15_000, label: 'Shipping' }) })())
+  check('as a line: the key reaches the browser: what the site\'s route sends is read again as the same answer', asLine.kind === 'ok' && (() => { const wire = startWire(asLine); const again = c.parseOrderStartAnswer(wire.status, JSON.parse(JSON.stringify(wire.body))); return again.kind === 'ok' && same(again.data.shipping, { mode: 'pickup', amountCents: 2_500, asLine: true }) })())
+  check('as a line: a cart\'s and a link\'s start answers never carry it', (() => { const r = parseStartAnswer(200, { ...startAnswer, checkoutId: 'co_1', taxCents: undefined, delivery: 'pickup', shipping: { mode: 'pickup', amountCents: 2_500, asLine: true } }); return r.kind === 'ok' && !('asLine' in r.data.shipping) })())
+
+  // which pickups are a line
+  check('as a line: the step exists', typeof p.pickupIsLine === 'function')
+  if (p.pickupIsLine && asLine.kind === 'ok' && asOption.kind === 'ok') {
+    const free = pickupAnswer({ mode: 'pickup', amountCents: 0, asLine: true })
+    const ship = c.parseOrderStartAnswer(200, startAnswer)
+    check('as a line: only an office order\'s pickup with an amount and the key; never a cart\'s or a link\'s, never an amount of 0, never a delivery', p.pickupIsLine(asLine.data, 'order') === true && p.pickupIsLine(asOption.data, 'order') === false && p.pickupIsLine(asLine.data, 'cart') === false && p.pickupIsLine(asLine.data, 'link') === false && free.kind === 'ok' && p.pickupIsLine(free.data, 'order') === false && ship.kind === 'ok' && p.pickupIsLine(ship.data, 'order') === false && p.pickupIsLine(null, 'order') === false)
+    check('as a line: the charge itself is read as before', p.pickupChargeCents(asLine.data, 'order') === 2_500 && p.pickupChargeCents(asOption.data, 'order') === 2_500)
+  }
+
+  // the pay rule. Stripe's figures: the lines 120,000 and the "Pickup" line 2,500 make its subtotal; no option; its own tax on top
+  const line_ = { unread: false, delivery: 'pickup' as const, link: true, subtotalCents: 120_000, typedTaxCents: null, pickupCents: 2_500, pickupAsLine: true, sessionOptionId: null, offers: [], currency: 'usd', discountCents: 0, sessionSubtotalCents: 122_500, preTaxCents: 122_500 }
+  check('pay rule: as a line, the order is payable when Stripe\'s subtotal is the lines plus the amount, and so is its amount before tax', sessionMatchesOrder(line_ as never) === true)
+  check('pay rule: as a line with a wrong subtotal refuses: the lines alone (the amount missing), a cent off, the amount twice', [120_000, 122_499, 122_501, 125_000].every((sub) => sessionMatchesOrder({ ...line_, sessionSubtotalCents: sub } as never) === false))
+  check('pay rule: as a line with a wrong amount before tax refuses: the amount missing, the amount also as an option (both), a cent off', [120_000, 125_000, 122_501].every((pre) => sessionMatchesOrder({ ...line_, preTaxCents: pre } as never) === false))
+  check('pay rule: as a line with the office\'s typed tax as well, both are lines of the subtotal', sessionMatchesOrder({ ...line_, typedTaxCents: 11_400, sessionSubtotalCents: 133_900, preTaxCents: 133_900 } as never) === true && sessionMatchesOrder({ ...line_, typedTaxCents: 11_400, sessionSubtotalCents: 131_400, preTaxCents: 133_900 } as never) === false)
+  check('pay rule: as a line, a discount still refuses (an order takes no code) and an unread form still refuses', sessionMatchesOrder({ ...line_, discountCents: 100 } as never) === false && sessionMatchesOrder({ ...line_, unread: true } as never) === false)
+  check('pay rule: a session that holds the amount as a line is refused when the answer did not say so (today\'s rule, safe)', sessionMatchesOrder({ ...line_, pickupAsLine: false } as never) === false && sessionMatchesOrder({ ...line_, pickupAsLine: undefined } as never) === false)
+  // without the key the rule is today's: every answer below is the same with the key left out, false, or true on what is not a pickup
+  {
+    const option = { unread: false, delivery: 'pickup' as const, link: true, subtotalCents: 120_000, typedTaxCents: 11_400, pickupCents: 2_500, sessionOptionId: 'shr_pickup', offers: [], currency: 'usd', discountCents: 0, sessionSubtotalCents: 131_400, preTaxCents: 133_900 }
+    const cases: [Record<string, unknown>, boolean][] = [
+      [option, true], [{ ...option, preTaxCents: 131_400 }, false], [{ ...option, sessionSubtotalCents: 133_900 }, false],
+      [{ ...option, pickupCents: 0, preTaxCents: 131_400 }, true], [{ ...option, pickupCents: undefined, preTaxCents: 131_400 }, true], [{ ...option, typedTaxCents: null, sessionSubtotalCents: 120_000, preTaxCents: 122_500 }, true],
+      [{ ...option, link: false, typedTaxCents: null, pickupCents: undefined, sessionSubtotalCents: 120_000, preTaxCents: 120_000 }, true], [{ ...option, link: false, typedTaxCents: null, pickupCents: undefined, discountCents: 2_000, sessionSubtotalCents: 120_000, preTaxCents: 118_000 }, true],
+    ]
+    check('pay rule: with no key every answer is today\'s (the key left out, and `false`)', cases.every(([input, want]) => sessionMatchesOrder(input as never) === want && sessionMatchesOrder({ ...input, pickupAsLine: false } as never) === want))
+    const delivery = { unread: false, delivery: 'ship' as const, link: true, subtotalCents: 120_000, typedTaxCents: 11_400, pickupCents: 0, sessionOptionId: 'shr_1', offers: [{ id: 'shr_1', amountCents: 15_000 }], currency: 'usd', discountCents: 0, sessionSubtotalCents: 131_400, preTaxCents: 146_400 }
+    check('pay rule: the key changes nothing for a delivery, or for a pickup at no charge', sessionMatchesOrder(delivery as never) === true && sessionMatchesOrder({ ...delivery, pickupAsLine: true } as never) === true && sessionMatchesOrder({ ...delivery, pickupAsLine: true, sessionSubtotalCents: 133_900 } as never) === false && sessionMatchesOrder({ ...option, pickupCents: 0, pickupAsLine: true, preTaxCents: 131_400 } as never) === true)
+  }
+
+  // the rows: Subtotal is admin's, the amount is its own row, Tax and Total are Stripe's
+  {
+    const money = (cents: number) => ({ amount: lineMoney(cents), minorUnitsAmount: cents })
+    const rows = totalRows({ total: { subtotal: money(122_500), shippingRate: money(0), taxExclusive: money(11_637), total: money(134_137) }, tax: { status: 'ready' } } as never, 'pickup', false, 'ok', false)
+    const value = (list: readonly TotalRow[], label: string) => list.find((r) => r.label === label)?.value
+    const drawn = p.rowsWithPickupCharge(rows, 2_500, 120_000)
+    check('rows: as a line, Subtotal is the order\'s own and the amount is the Shipping row: never in both, never an item', value(rows, 'Subtotal') === '$1,225.00' && value(drawn, 'Subtotal') === '$1,200.00' && value(drawn, 'Shipping') === '$25.00' && drawn.length === rows.length)
+    check('rows: as a line, Tax and Total are Stripe\'s, untouched, and the rows add up to the total', value(drawn, 'Tax') === '$116.37' && value(drawn, 'Total') === '$1,341.37' && 120_000 + 2_500 + 11_637 === 134_137)
+    check('rows: without the key the rows are today\'s (two arguments, or a null third)', same(p.rowsWithPickupCharge(rows, 2_500), p.rowsWithPickupCharge(rows, 2_500, null)) && value(p.rowsWithPickupCharge(rows, 2_500), 'Subtotal') === '$1,225.00' && same(p.rowsWithPickupCharge(rows, 0, 120_000), rows) && same(p.rowsWithPickupCharge(rows, 0), rows))
+  }
+
+  // the page
+  const src = read('components/checkout/CheckoutPage.tsx')
+  check('checkout page: the pay rule is told when the pickup\'s amount is a line, live and drawn, each time from the answer on the page', (src.match(/pickupAsLine: pickupIsLine\(/g) ?? []).length === 2 && /pickupAsLine: pickupIsLine\(ps\.start, /.test(src) && /pickupAsLine: pickupIsLine\(current\.start, kindOfSource\(linkRef\.current\)\)/.test(src))
+  check('checkout page: the rows are given the order\'s own subtotal only for such a pickup', /pickupIsLine\(ps\.start, payToken !== null \? 'order' : 'cart'\) \? ps\.start\.subtotalCents : null\)/.test(src))
+  check('checkout page: the lines it draws are admin\'s, never the card form\'s own list (a "Pickup" line is never an item)', !/lineItems/.test(src.replace(/cartState\.lineItems/g, '')) && !/session\??\.lineItems|getSession\(\)\.lineItems/.test(read('lib/checkoutPage.ts')))
+
+  // the mock
+  check('mock: one made-up order is a pickup whose amount is a line, with Stripe working the tax out', (() => { const r = c.parseOrderStartAnswer(200, mockPayStart(mockPayToken('pickup-line')).body); return /^[A-Za-z0-9_-]{22}$/.test(mockPayToken('pickup-line')) && mockPayToken('pickup-line') !== mockPayToken('pickup') && mockPayToken('pickup-line') !== mockPayToken('pickup-fee') && r.kind === 'ok' && r.data.delivery === 'pickup' && r.data.taxCents === null && same(r.data.shipping, { mode: 'pickup', amountCents: 2_500, asLine: true }) && mockPayShipping({ token: mockPayToken('pickup-line') }).status === 409 })())
+  check('mock: its receipt is an order of the mock, a pickup with that amount', (() => { const o = MOCK_ORDERS['pay-pickup-line'] as { delivery?: string; shippingCents?: number; number?: number } | undefined; return !!o && o.delivery === 'pickup' && o.shippingCents === 2_500 && MOCK_PLAIN_STATE['pay-pickup-line'] === 'open' })())
+  check('mock: the other pickups say nothing of a line', ['pickup', 'pickup-fee'].every((name) => !('asLine' in ((mockPayStart(mockPayToken(name)).body as { shipping: object }).shipping))))
+}
+
 console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
 process.exit(failures === 0 ? 0 : 1)

@@ -1803,6 +1803,12 @@ export function sessionMatchesOrder(i: {
    * "Pickup" option. Left out or 0: a pickup costs nothing (a cart's, a link's, and most orders').
    */
   pickupCents?: number
+  /**
+   * That pickup's amount is not an option but the session's last line (`pickupIsLine`: admin's `shipping.asLine`,
+   * sent when Stripe works the tax out, so the amount is taxed at the studio). Stripe's subtotal then holds it.
+   * The amount before tax is the same either way. Left out or false: an option, as before.
+   */
+  pickupAsLine?: boolean
 }): boolean {
   if (i.unread) return false
   const discount = i.discountCents === undefined ? 0 : i.discountCents
@@ -1816,8 +1822,10 @@ export function sessionMatchesOrder(i: {
   const sessionSubtotal = i.sessionSubtotalCents ?? null
   if (discount > 0 && sessionSubtotal === null) return false
   const typedTax = typeof i.typedTaxCents === 'number' ? i.typedTaxCents : 0
-  // The session's subtotal is the page's (with an office order's typed tax, which is one of its lines)
-  if (sessionSubtotal !== null && sessionSubtotal !== i.subtotalCents + typedTax) return false
+  // The session's subtotal is the page's (with an office order's typed tax, which is one of its lines, and with
+  // a pickup's typed amount when admin made it a line: then it is in the subtotal and in no option, never both)
+  const pickupLine = i.delivery === 'pickup' && i.pickupAsLine === true ? i.pickupCents ?? 0 : 0
+  if (sessionSubtotal !== null && sessionSubtotal !== i.subtotalCents + typedTax + pickupLine) return false
   const goods = i.subtotalCents + typedTax - discount
   if (i.delivery === 'pickup') return i.preTaxCents === goods + (i.pickupCents ?? 0)
   if (i.sessionOptionId === null) return i.preTaxCents === goods
@@ -2169,10 +2177,24 @@ export function pickupChargeCents(start: Pick<StartData, 'shipping'> | null | un
   return start.shipping.amountCents ?? 0
 }
 
-/** The rows of a pickup that has a charge: the Shipping row shows it. With no charge the rows are untouched ("Free pickup"). */
-export function rowsWithPickupCharge(rows: readonly TotalRow[], cents: number): TotalRow[] {
+/** True when an office order's pickup has a typed amount that admin charges as a line of the session (`shipping.asLine`), not as an option. */
+export function pickupIsLine(start: Pick<StartData, 'shipping'> | null | undefined, kind: CheckoutKind): boolean {
+  return pickupChargeCents(start, kind) > 0 && start?.shipping.asLine === true
+}
+
+/**
+ * The rows of a pickup that has a charge: the Shipping row shows it. With no charge the rows are untouched ("Free pickup").
+ * `lineOfSubtotalCents`: the order's own subtotal, given when the charge is a line of Stripe's session (`pickupIsLine`).
+ * Stripe's subtotal then holds the charge, so the Subtotal row shows the order's own and the charge stays in its
+ * one row: never in both. Tax and Total are Stripe's either way.
+ */
+export function rowsWithPickupCharge(rows: readonly TotalRow[], cents: number, lineOfSubtotalCents: number | null = null): TotalRow[] {
   if (cents <= 0) return [...rows]
-  return rows.map((row) => (row.label === 'Shipping' && row.value === 'Free pickup' ? { ...row, value: lineMoney(cents) } : row))
+  return rows.map((row) => (
+    row.label === 'Shipping' && row.value === 'Free pickup' ? { ...row, value: lineMoney(cents) }
+    : row.label === 'Subtotal' && lineOfSubtotalCents !== null ? { ...row, value: lineMoney(lineOfSubtotalCents) }
+    : row
+  ))
 }
 
 /** "Free" or the price, formatted from whole cents for an offer (Stripe formats its own session figures). */
