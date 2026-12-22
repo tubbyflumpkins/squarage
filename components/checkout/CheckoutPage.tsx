@@ -148,11 +148,21 @@ import {
   sessionDiscount,
   startingCode,
   typedCode,
+  storesRecord,
+  payTokenOf,
+  startLeaves,
+  receiptHref,
+  contactFieldsShown,
+  rowsWithTypedTax,
+  PAY_LINK_NOT_AVAILABLE,
+  ORDER_ALREADY_PAID,
   type AddressForm,
+  type CheckoutKind,
   type FieldKey,
 } from '@/lib/checkoutPage'
+import { orderNumberText } from '@/lib/orderReceipt'
 import { ARRIVED_CODE_KEY } from '@/lib/discountArrival'
-import { getStatus, postShipping, postStart, type StartRequest } from '@/lib/checkoutClient'
+import { getStatus, postOrderShipping, postShipping, postStart, type StartRequest } from '@/lib/checkoutClient'
 import { checkoutEntry, dropEntry, forgetStripe, hasEntry, mountPayment, stripeFor, type CheckoutEntry } from '@/lib/stripeCheckoutClient'
 import { secureCheckoutLabel } from '@/lib/catalog'
 import { Segmented } from '@/components/shelf/designer/controls'
@@ -173,13 +183,23 @@ const SHIPPING_RETRY_DELAYS = [3000, 8000]
 
 type Actions = StripeCheckoutLoadActionsSuccess
 
+/**
+ * What the page pays when it is not the cart (null): a custom link, or an office order by its pay token
+ * (/pay/<token>). Either token lives in this memory only. An order's checkout is "not a cart's" wherever a
+ * link's is (`linkRef.current !== null`); where the two differ the page asks for the kind.
+ */
+type Source = { link: LinkRef; stamp: string | null } | { order: string } | null
+const kindOfSource = (source: Source): CheckoutKind => (source === null ? 'cart' : 'order' in source ? 'order' : 'link')
+/** Stripe's name for a payment from a US bank account: the one method that is not paid when the confirm succeeds. */
+const BANK_METHOD = 'us_bank_account'
+
 /** Every way from this page to the done page after a payment: the paid-here note (with whose checkout it was), then the address (`leaveForDone`). */
-function goDone(statusToken: string, lines: number, kind: 'cart' | 'link') {
-  leaveForDone({ statusToken, lines, kind, store: (key, value) => window.sessionStorage.setItem(key, value), go: (address) => window.location.replace(address) })
+function goDone(statusToken: string, lines: number, kind: CheckoutKind, bank = false) {
+  leaveForDone({ statusToken, lines, kind, bank, store: (key, value) => window.sessionStorage.setItem(key, value), go: (address) => window.location.replace(address) })
 }
 
-/** Marks a status token as a cart's or a link's checkout (by a short stamp), so the done page knows what to clear. */
-function rememberKind(statusToken: string, kind: 'cart' | 'link') {
+/** Marks a status token as a cart's, a link's or an office order's checkout (by a short stamp), so the done page knows what to clear. */
+function rememberKind(statusToken: string, kind: CheckoutKind) {
   try {
     window.localStorage.setItem(CHECKOUT_KINDS_KEY, rememberCheckoutKind(window.localStorage.getItem(CHECKOUT_KINDS_KEY), statusToken, kind))
   } catch {
@@ -190,8 +210,10 @@ function rememberKind(statusToken: string, kind: 'cart' | 'link') {
 /**
  * `linkPage`: the server saw `?link=` in the address, so the first paint's placeholder has a link's shape
  * (no Deliver / Pick up choice). It decides nothing else: the page reads the address itself.
+ * `payToken`: an office order's pay token, from /pay/<token> (app/pay/[token]/page.tsx). With it the page
+ * pays that one order: no cart, no choice, no discount box, nothing stored. Held in memory only.
  */
-export default function CheckoutPage({ linkCustomer = null, linkPage = false }: { linkCustomer?: { name: string; email: string } | null; linkPage?: boolean }) {
+export default function CheckoutPage({ linkCustomer = null, linkPage = false, payToken = null }: { linkCustomer?: { name: string; email: string } | null; linkPage?: boolean; payToken?: string | null }) {
   const { state: cartState, removeFromCart, updateCartItem, replaceLines } = useCart()
   const [ps, dispatch] = useReducer(pageReducer, undefined, () => initialState('ship'))
   const [form, setForm] = useState<AddressForm>(emptyAddress())
@@ -269,7 +291,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   // A custom link's checkout (/checkout?link=...&option=...). The token lives in this component's memory
   // only: storage holds a hash of it, never the token. null: the cart's checkout, exactly as before.
   const [linkView, setLinkView] = useState<LinkRef | null>(null)
-  const linkRef = useRef<{ link: LinkRef; stamp: string | null } | null>(null)
+  // (An office order's pay token sits in the same ref, from the first render: see `Source`.)
+  const linkRef = useRef<Source>(payToken ? { order: payToken } : null)
+  // The payment method chosen in Stripe's fields, by its type's name only (the fields' own change event)
+  const methodRef = useRef<string | null>(null)
 
   // Mirrors for callbacks that run later than the render that made them
   const psRef = useRef(ps)
@@ -308,11 +333,13 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
 
   // --- storage: the checkout id, the email, and when the checkout ends. Nothing else. ---
   const persist = useCallback(() => {
+    // An office order's checkout keeps no record: its token is the key, and a token is never stored
+    if (!storesRecord(kindOfSource(linkRef.current))) return
     try {
       const record = { checkoutId: checkoutIdRef.current, email: emailRef.current.trim(), expiresAt: expiresAtRef.current }
       const asLink = linkRef.current
       const keys = storageKeysFor(asLink !== null)
-      if (asLink) {
+      if (asLink && 'link' in asLink) {
         // The link's own record, tied to its link and option by a hash; no hash (an insecure page), no record
         if (asLink.stamp) window.localStorage.setItem(keys.record, serializeStoredLinkCheckout(record, asLink.stamp))
       } else {
@@ -325,6 +352,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const forgetCheckout = useCallback(() => {
     checkoutIdRef.current = null
     expiresAtRef.current = null
+    // Nothing of an office order's checkout is stored, and a link's record is not its to remove
+    if (!storesRecord(kindOfSource(linkRef.current))) return
     try {
       const keys = storageKeysFor(linkRef.current !== null)
       window.sessionStorage.removeItem(keys.initiated)
@@ -352,6 +381,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
    */
   const buildStart = useCallback(async (deliveryNow: Delivery): Promise<{ request: StartRequest; sent: CartRef[] | null }> => {
     const asLink = linkRef.current
+    // An office order: the pay token and nothing else. Admin reads no delivery, no contact and no price for it.
+    if (asLink && 'order' in asLink) return { sent: null, request: { order: { token: asLink.order } } }
     if (asLink) {
       // A link: no cart, no catalog. Admin decides the shape from the link, so the site always asks to ship.
       const f = formRef.current
@@ -416,8 +447,18 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   const applyStart = useCallback((result: StartResult, sent: CartRef[] | null): boolean => {
     const before = psRef.current.clientSecret
     const asLink = linkRef.current !== null
+    const kind = kindOfSource(linkRef.current)
     // The first answer of this page load (a reload, or the first visit): read before the answer is in the state
     const firstAnswer = psRef.current.start === null
+    // An office order that is paid goes to its receipt, and one whose payment is being confirmed (a bank's
+    // clears for days) to the done page. Both are full page loads, and the page draws nothing more.
+    const leaves = kind === 'order' ? startLeaves(result, kind) : null
+    if (leaves) {
+      if (leaves.to === 'receipt') { window.location.replace(receiptHref(leaves.statusToken)); return false }
+      rememberKind(leaves.statusToken, kind)
+      goDone(leaves.statusToken, psRef.current.start?.lines.length ?? 0, kind)
+      return false
+    }
     dispatch({ type: 'start', result, link: asLink, titleOf: (id) => (id ? titlesBefore.current.get(id) ?? null : null) })
     // Nothing to buy, no such link, or "closed" with no token to follow: the stored checkout is forgotten
     if (startForgets(result)) forgetCheckout()
@@ -437,8 +478,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     checkoutIdRef.current = d.checkoutId
     expiresAtRef.current = d.expiresAt
     persist()
-    // A link's order is told apart from a cart's on the done page by this mark (the cart is then left alone)
-    rememberKind(d.statusToken, asLink ? 'link' : 'cart')
+    // A link's order, and an office order's, are told apart from a cart's on the done page by this mark (the cart is then left alone)
+    rememberKind(d.statusToken, kind)
     // The delivery admin holds for this cart's checkout is kept for the tab (the word only), so a reload asks the
     // same way and admin keeps the session, and with it the discount. Never for a link.
     const keep = deliveryToKeep({ link: asLink, delivery: d.delivery })
@@ -518,6 +559,17 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   useEffect(() => {
     let alive = true
     ;(async () => {
+      // An office order (/pay/<token>): its token is already in memory. No cart, no catalog, no stored record, and
+      // nothing of the address is read. The cart's "did not finish" notice is not this page's to show or to use up.
+      const source = linkRef.current
+      if (source && 'order' in source) {
+        // A token of another shape calls nothing: the link is not available
+        if (payTokenOf(source.order) === null) { dispatch({ type: 'start', result: { kind: 'not_found' }, titleOf: () => null, link: true }); return }
+        const first = await buildStart('ship')
+        const result = await postStart(first.request)
+        if (alive) applyStart(result, first.sent)
+        return
+      }
       try {
         if (window.sessionStorage.getItem(CHECKOUT_NOTICE_KEY) === 'open') {
           window.sessionStorage.removeItem(CHECKOUT_NOTICE_KEY)
@@ -634,7 +686,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     if (token) {
       const status = await getStatus(token)
       if (status.kind === 'order' || status.kind === 'confirming') {
-        goDone(token, psRef.current.start?.lines.length ?? 0, linkRef.current ? 'link' : 'cart')
+        goDone(token, psRef.current.start?.lines.length ?? 0, kindOfSource(linkRef.current))
         return
       }
     }
@@ -682,9 +734,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       entryRef.current = entry
       entry.listeners.add(onChange)
       if (!existed) cardTyped.current = false // a new form is empty
-      unmount = mountPayment(entry, paymentContainer, (empty) => {
+      unmount = mountPayment(entry, paymentContainer, (empty, method) => {
         cardTyped.current = !empty
         if (!empty) setCardAgain(false)
+        methodRef.current = method ?? null // the chosen method's name: an office order paid from a bank account clears for days
       })
       const loaded = await entry.loaded.catch(() => null)
       if (cancelled) return
@@ -750,8 +803,11 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
 
   const postAddressRun = useCallback(async (force = false) => {
     const id = checkoutIdRef.current
+    // An office order has no checkout id: its pay token is the key, sent in the body of its own route
+    const source = linkRef.current
+    const order = source && 'order' in source ? source.order : null
     // Posts through the card form's object, or straight to admin when the page dropped the form itself (no rates, form failed)
-    if (!id || !canPostAddress({ hasActions: actionsRef.current !== null, hasCheckoutId: true, delivery: psRef.current.delivery, shipping: psRef.current.shipping, paymentFailed: paymentFailedRef.current, phase: psRef.current.phase })) return
+    if ((!id && !order) || !canPostAddress({ hasActions: actionsRef.current !== null, hasCheckoutId: true, delivery: psRef.current.delivery, shipping: psRef.current.shipping, paymentFailed: paymentFailedRef.current, phase: psRef.current.phase })) return
     // A post is out: a forced one is not lost, it is made when that post ends (the review's B8)
     if (shippingBusy.current) { forceOwed.current = forceOwed.current || force; return }
     // One update of the session at a time: while the order's new lines are being sent, the address waits (the update posts it when it ends)
@@ -772,7 +828,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       let stale = false
       try {
         const done = await throughSession(async () => {
-          got.result = await postShipping(id, shippingBody(f))
+          got.result = order ? await postOrderShipping(order, shippingBody(f)) : await postShipping(id as string, shippingBody(f))
           return got.result
         }, SHIPPING_RETRY)
         stale = done.stale
@@ -1020,9 +1076,11 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
 
   // --- Pay ---
   const offersStale = delivery === 'ship' && pricedForOtherAddress(form, postedKey)
+  const contactFields = contactFieldsShown({ order: payToken !== null, delivery })
   const contactProblems: FieldKey[] = [
     ...(emailOk ? [] : (['email'] as FieldKey[])),
-    ...addressProblems(form).filter((k) => k === 'name' || k === 'phone'),
+    // (an office order shows fewer fields: a field that is not drawn is never a problem)
+    ...addressProblems(form).filter((k) => (k === 'name' && contactFields.name) || (k === 'phone' && contactFields.phone)),
   ]
   const addressProblemsNow = delivery === 'ship' ? addressProblems(form).filter((k) => k !== 'name' && k !== 'phone') : []
   const total = session?.total?.total?.amount ?? null // guarded like chargeFacts: a session with no total draws no amount
@@ -1035,7 +1093,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   // The card form's total is the total of the lines and the delivery the page shows (and the form has read the session).
   // A discount is the session's own figure (Stripe's), never the page's; a link's checkout takes none.
   const charge = chargeFacts(session)
-  const sessionFacts = { delivery, preTaxCents: charge.preTaxCents, discountCents: charge.discountCents, sessionSubtotalCents: charge.sessionSubtotalCents, link: linkView !== null || ps.link, subtotalCents: ps.start?.subtotalCents ?? null, sessionOptionId: session?.shipping?.shippingOption?.id ?? null, offers: ps.offers, currency: session?.currency }
+  const sessionFacts = { delivery, preTaxCents: charge.preTaxCents, discountCents: charge.discountCents, sessionSubtotalCents: charge.sessionSubtotalCents, link: linkView !== null || ps.link, subtotalCents: ps.start?.subtotalCents ?? null, typedTaxCents: ps.start?.taxCents ?? null, sessionOptionId: session?.shipping?.shippingOption?.id ?? null, offers: ps.offers, currency: session?.currency }
   const matches = sessionMatchesOrder({ unread, ...sessionFacts })
   // The discount the session holds (Stripe's), and what becomes of the code when a session no longer holds it.
   // `settleCode` is the ONE place that decides: on a new session it is applied again, once.
@@ -1094,7 +1152,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     const live = actionsRef.current?.getSession() ?? null
     const liveCharge = chargeFacts(live)
     // (no session or no order yet is not judged, but an unread session is refused whatever else is known)
-    return sessionMatchesOrder({ unread: unreadRef.current, delivery: current.delivery, preTaxCents: liveCharge.preTaxCents, discountCents: liveCharge.discountCents, sessionSubtotalCents: liveCharge.sessionSubtotalCents, link: linkRef.current !== null, subtotalCents: current.start?.subtotalCents ?? null, sessionOptionId: live?.shipping?.shippingOption?.id ?? null, offers: current.offers, currency: live?.currency })
+    return sessionMatchesOrder({ unread: unreadRef.current, delivery: current.delivery, preTaxCents: liveCharge.preTaxCents, discountCents: liveCharge.discountCents, sessionSubtotalCents: liveCharge.sessionSubtotalCents, link: linkRef.current !== null, subtotalCents: current.start?.subtotalCents ?? null, typedTaxCents: current.start?.taxCents ?? null, sessionOptionId: live?.shipping?.shippingOption?.id ?? null, offers: current.offers, currency: live?.currency })
   }
   // Where the code stands, read fresh from the live session: a re-apply about to be made is as good as a call that is out,
   // and a code that could not be checked refuses the press
@@ -1129,7 +1187,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
       // storage blocked: the box of a later checkout starts with a code that no longer works, as before
     }
     paidLeavesCart(paid, token)
-    goDone(token, paid.length, linkRef.current ? 'link' : 'cart')
+    const kind = kindOfSource(linkRef.current)
+    // An office order paid from a bank account is not paid yet (it clears for days): the note says so, and the done page with it
+    goDone(token, paid.length, kind, kind === 'order' && methodRef.current === BANK_METHOD)
   }
 
   const pay = async () => {
@@ -1549,7 +1609,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   if (ps.phase === 'notfound') {
     return (
       <Shell>
-        <p className="font-neue-haas text-xl font-bold text-squarage-black">{LINK_NOT_AVAILABLE}{' '}
+        <p className="font-neue-haas text-xl font-bold text-squarage-black">{payToken ? PAY_LINK_NOT_AVAILABLE : LINK_NOT_AVAILABLE}{' '}
           <Link href="/contact" target="_blank" rel="noopener" className="text-squarage-green underline">Contact us<span className="sr-only"> (opens in a new tab)</span></Link>.
         </p>
       </Shell>
@@ -1558,7 +1618,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
   if (ps.phase === 'closed') {
     return (
       <Shell>
-        <p className="font-neue-haas text-xl font-bold text-squarage-black">{ps.link ? LINK_PAID : 'This checkout is already paid.'}</p>
+        <p className="font-neue-haas text-xl font-bold text-squarage-black">{payToken ? ORDER_ALREADY_PAID : ps.link ? LINK_PAID : 'This checkout is already paid.'}</p>
         <p className="mt-3 font-neue-haas text-lg text-squarage-black/80">If you did not get a confirmation, <Link href="/contact" className="text-squarage-green underline">contact us</Link>.</p>
       </Shell>
     )
@@ -1574,7 +1634,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
     )
   }
 
-  const sessionRows = totalRows(session as never, delivery, shippingChosen, settled, session?.shipping != null)
+  // (an office order whose tax the office typed: the lines as Subtotal and the typed amount as Tax, `rowsWithTypedTax`)
+  const sessionRows = rowsWithTypedTax(totalRows(session as never, delivery, shippingChosen, settled, session?.shipping != null), { subtotalCents: ps.start.subtotalCents, taxCents: ps.start.taxCents })
   // While an edit of the order is being priced, no figure of the old lines
   // nor any figure of a session that does not hold what the page shows
   const rows = orderState === 'updating' || !matches ? rowsWhileOrderUpdates(sessionRows) : sessionRows
@@ -1602,6 +1663,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
               updating={orderState === 'updating'}
               problem={editFailed ? ORDER_UPDATE_FAILED : null}
               edit={linkView || ps.link ? undefined : { step: stepLine, remove: removeLine, locked: paying }}
+              title={payToken && ps.start.number !== undefined ? `Order ${orderNumberText(ps.start.number)}` : undefined}
             />
             <div className="mt-6 hidden lg:block">{codeBox}<TotalsBlock rows={rows} /></div>
           </div>
@@ -1616,7 +1678,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
           )}
           {back && <div className="-mt-3 mb-6">{back}</div>}
           {pageNotice && <p role="status" className="mb-6 rounded-xl bg-squarage-yellow/20 px-4 py-3 font-neue-haas text-base text-squarage-black">{pageNotice}</p>}
-          {!linkView ? (
+          {!linkView && !payToken ? (
             <Step title="Delivery" id="step-delivery">
               <Segmented
                 label="Delivery or pickup"
@@ -1627,7 +1689,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
               />
             </Step>
           ) : delivery === 'pickup' ? (
-            // A link with no delivery (an invoice): no choice to make, no address
+            // A link with no delivery (an invoice), or an office order to pick up: no choice to make, no address
             <Step title="Delivery" id="step-delivery">
               <p className="font-neue-haas text-base text-squarage-black">{PICKUP_WORDS}</p>
             </Step>
@@ -1641,10 +1703,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
                   onBlur={() => { setTouched((t) => new Set(t).add('email')); void syncEmail() }}
                   error={fieldError('email', contactProblems)} locked={paying} />
               </div>
-              <TextField ref={setField('name')} label="Full name" autoComplete="name" name="name" value={form.name}
-                onChange={(v) => edit({ name: v })} onBlur={() => flushAddress('name')} error={fieldError('name', contactProblems)} locked={paying} />
-              <TextField ref={setField('phone')} label="Phone" optional type="tel" inputMode="tel" autoComplete="tel" name="phone" value={form.phone} maxLength={30}
-                onChange={(v) => edit({ phone: v })} onBlur={() => flushAddress('phone')} error={fieldError('phone', contactProblems)} locked={paying} />
+              {contactFields.name && <TextField ref={setField('name')} label="Full name" autoComplete="name" name="name" value={form.name}
+                onChange={(v) => edit({ name: v })} onBlur={() => flushAddress('name')} error={fieldError('name', contactProblems)} locked={paying} />}
+              {contactFields.phone && <TextField ref={setField('phone')} label="Phone" optional type="tel" inputMode="tel" autoComplete="tel" name="phone" value={form.phone} maxLength={30}
+                onChange={(v) => edit({ phone: v })} onBlur={() => flushAddress('phone')} error={fieldError('phone', contactProblems)} locked={paying} />}
             </div>
           </Step>
 

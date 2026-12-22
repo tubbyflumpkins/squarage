@@ -27,8 +27,8 @@ const isSharedDesignPath = (pathname: string | null) => /^\/custom\/[^/]+/.test(
 
 // The shelf designer is a working tool: the popup landing mid-design covers the model and the
 // controls. It waits until the customer has left the designer.
-// Checkout, its done page and an order page: a customer paying or checking an order is not offered a newsletter.
-const isCheckoutPath = (pathname: string | null) => /^\/(checkout|order)(\/|$)/.test(pathname ?? '')
+// Checkout, its done page, an order page and an office order's payment page: a customer paying or checking an order is not offered a newsletter.
+const isCheckoutPath = (pathname: string | null) => /^\/(checkout|order|pay)(\/|$)/.test(pathname ?? '')
 
 const isDesignerPath = (pathname: string | null) => (pathname ?? '').startsWith('/collections/warped/designer')
 

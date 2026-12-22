@@ -127,7 +127,7 @@ check('a link page keeps its ?option replaceState only with the switch unset (ad
 check('the GA parameters are JSON with < escaped', /replace\(\/<\/g, '\\\\u003c'\)/.test(read('components/ConsentAwareAnalytics.tsx')))
 check('FullLoadExits is mounted only in admin mode', /catalogSource\(\) === 'admin' && <FullLoadExits \/>/.test(read('components/LayoutWrapper.tsx')))
 check('the Clarity effect depends on the path only in admin mode (unset: runs on consent changes only, as at ee08c5a)', /scrubbingEnabled\(\) \? pathname : null/.test(read('components/ConsentAwareAnalytics.tsx')))
-check('Permissions-Policy: payment() everywhere, payment for Stripe only on /checkout in admin mode', /payment=\(\)'/.test(read('next.config.js')) && /source: '\/checkout\/:path\*'/.test(read('next.config.js')) && /NEXT_PUBLIC_CATALOG_SOURCE === 'admin'/.test(read('next.config.js')))
+check('Permissions-Policy: payment() everywhere, payment for Stripe only on /checkout and an office order\'s /pay/<token> in admin mode', /payment=\(\)'/.test(read('next.config.js')) && /\? \[\.\.\.\['\/checkout\/:path\*', '\/pay\/:token'\]\.map\(\(source\) => \(\{\s*source,\s*headers: \[\{\s*key: 'Permissions-Policy',/.test(read('next.config.js')) && (read('next.config.js').match(/payment=\(self /g) ?? []).length === 1 && /NEXT_PUBLIC_CATALOG_SOURCE === 'admin'/.test(read('next.config.js')))
 
 // --- the response headers of token pages (next.config.js): admin mode adds them, the switch unset leaves the config as live ---
 // The page's own <meta name="referrer"> and robots tag are streamed late by Next (after </head>); the response header is there first.

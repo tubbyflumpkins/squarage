@@ -5,8 +5,8 @@ import { notFound, redirect } from 'next/navigation'
 import { tokenPageReferrer } from '@/lib/analyticsAddress'
 import { catalogSource } from '@/lib/catalog'
 import { trustedClientIp } from '@/lib/checkoutGuard'
-import { adminReceipt, photoOrigins } from '@/lib/checkoutServer'
-import { orderNumberText } from '@/lib/orderReceipt'
+import { adminReceipt, adminStatus, photoOrigins } from '@/lib/checkoutServer'
+import { orderNumberText, receiptClearing } from '@/lib/orderReceipt'
 import OrderView from '@/components/checkout/OrderView'
 
 // An order, for later visits (the emails link here): the customer's receipt, for a website order and
@@ -42,11 +42,15 @@ export default async function OrderPage({ params }: { params: Promise<{ token: s
   const { token } = await params
   // The visitor's own address goes with the call (the trust rule of the checkout routes), for admin's per-visitor limit
   // Asked the new way (X-Store-Order-Version: 2), so an order that is not paid is answered too
-  const result = await adminReceipt(token, trustedClientIp(await headers()))
+  const ip = trustedClientIp(await headers())
+  const result = await adminReceipt(token, ip)
   // Outside any try/catch: notFound() works by throwing
   if (result.kind === 'not_found') notFound()
   if (result.kind === 'order') {
-    return <Frame><OrderView order={result.order} heading={`Order ${orderNumberText(result.order.number)}`} photoOrigins={photoOrigins()} receipt /></Frame>
+    // An order that is not paid may have a payment on its way (an office order paid from a bank account clears for
+    // days). The receipt's own read cannot say so; the plain status call can, and is asked for such an order only.
+    const clearing = result.order.state === 'unpaid' && receiptClearing(result.order, await adminStatus(token, ip))
+    return <Frame><OrderView order={result.order} heading={`Order ${orderNumberText(result.order.number)}`} photoOrigins={photoOrigins()} receipt clearing={clearing} /></Frame>
   }
   const line =
     result.kind === 'confirming' ? 'We are confirming your payment. Reload this page in a minute.'

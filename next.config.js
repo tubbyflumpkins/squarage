@@ -93,20 +93,20 @@ const nextConfig = {
       // Admin mode only, and only where the card fields are: `payment` for the site and Stripe's frames.
       // With the switch unset the header is exactly what it was. (The site sends no CSP.)
       ...(process.env.NEXT_PUBLIC_CATALOG_SOURCE === 'admin'
-        ? [{
-            source: '/checkout/:path*',
+        ? [...['/checkout/:path*', '/pay/:token'].map((source) => ({
+            source,
             headers: [{
               key: 'Permissions-Policy',
               value: 'camera=(), microphone=(), geolocation=(), payment=(self "https://js.stripe.com" "https://*.js.stripe.com" "https://hooks.stripe.com")',
             }],
-          },
-          // Admin mode only: the checkout, an order and a custom link (a token in the address, or a
+          })),
+          // Admin mode only: the checkout, an order, a custom link and an office order's payment link (a token in the address, or a
           // payment form). Their pages ask for the same in <meta> tags, but Next streams those after
           // </head>; the response header is there before any byte of the page. `origin`, never
           // `same-origin`: the next page of this site must not receive a token address. A later rule
           // wins over the `/:path*` one for the same key. `/custom/:token` and not `/custom/:path*`,
           // which would also match the plain /custom page (in the sitemap, to be indexed).
-          ...['/checkout/:path*', '/order/:path*', '/custom/:token'].map((source) => ({
+          ...['/checkout/:path*', '/order/:path*', '/custom/:token', '/pay/:token'].map((source) => ({
             source,
             headers: [
               { key: 'Referrer-Policy', value: 'origin' },

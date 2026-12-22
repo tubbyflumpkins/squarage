@@ -92,12 +92,13 @@ export function checkoutEntry(stripe: Stripe, clientSecret: string, email: strin
 
 /**
  * Puts the payment fields in `container`. The cleanup unmounts them and keeps the object.
- * `onInput` hears only whether the fields hold anything (never what): the element's own change event.
+ * `onInput` hears only whether the fields hold anything (never what) and which payment method is chosen: the element's own change event.
  */
-export function mountPayment(entry: CheckoutEntry, container: HTMLElement, onInput?: (empty: boolean) => void): () => void {
+export function mountPayment(entry: CheckoutEntry, container: HTMLElement, onInput?: (empty: boolean, method?: string) => void): () => void {
   const element: StripePaymentElement =
     entry.checkout.getPaymentElement() ?? entry.checkout.createPaymentElement({ layout: 'accordion', wallets: { link: 'never' } })
-  const heard = (event: { empty: boolean }) => onInput?.(event.empty)
+  // (`method`: the chosen payment method's type, its name only, e.g. `card` or `us_bank_account`; never a value of a field)
+  const heard = (event: { empty: boolean; value?: { type?: string } }) => onInput?.(event.empty, typeof event.value?.type === 'string' ? event.value.type : undefined)
   if (onInput) element.on('change', heard)
   element.mount(container)
   return () => {

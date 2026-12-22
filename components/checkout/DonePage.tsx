@@ -11,13 +11,15 @@
 //     here is the return from a redirect, Klarna's or a bank's.);
 //   paid or later: the order (and the same clearing, if it was not done yet);
 //   open: back to /checkout with one line; expired: a plain line with a way back; 404 or no token.
+// An office order's payment (/pay/<token>, `kind=order` in this address) may be a bank's, which clears for days:
+// the page then says so in plain words (never "is confirmed", never a purchase) and shows the order once it is paid.
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useCart } from '@/context/CartContext'
 import { STATUS_TOKEN, type Order } from '@/lib/checkout'
-import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, PAID_HERE_KEY, readPaidHere, checkoutKindOf, donePlan, doneEmptiesNow, doneView, forgetCheckoutKind, nextPollDelayMs, type CheckoutKind, type DoneView } from '@/lib/checkoutPage'
+import { CHECKOUT_KINDS_KEY, CHECKOUT_NOTICE_KEY, PAID_HERE_KEY, readPaidHere, checkoutKindOf, doneKind, donePlan, doneEmptiesNow, doneView, forgetCheckoutKind, nextPollDelayMs, type CheckoutKind, type DoneView } from '@/lib/checkoutPage'
 import { getStatus } from '@/lib/checkoutClient'
-import { doneHeading, doneTitle } from '@/lib/orderReceipt'
+import { BANK_WAIT, PAYMENT_CLEARING, doneHeading, doneTitle } from '@/lib/orderReceipt'
 import { reportPurchase } from '@/lib/purchaseClient'
 import OrderView from './OrderView'
 import { OrderSkeleton } from './skeleton'
@@ -57,17 +59,19 @@ export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonl
 
     let kind: CheckoutKind | null = null
     try { kind = checkoutKindOf(window.localStorage.getItem(CHECKOUT_KINDS_KEY), token) } catch { /* storage blocked: nothing is cleared that is not known */ }
-    const linkOrder = kind === 'link'
-    setFromLink(linkOrder)
+    kind = doneKind(kind, window.location.search) // `kind=order`: an office order's payment, with or without a mark
+    const ownLink = kind === 'link' || kind === 'order' // paid from a link of its own (a design's, or an office order's)
+    setFromLink(ownLink)
     // This tab saw the payment made (the checkout page's note for this token): "open" is then an answer kept from before
     let paidHere = false
-    try { paidHere = readPaidHere(window.sessionStorage.getItem(PAID_HERE_KEY), token) !== null } catch { /* no note */ }
+    let bankPaid = false // the note says an office order was paid from a bank account in this tab
+    try { const note = readPaidHere(window.sessionStorage.getItem(PAID_HERE_KEY), token); paidHere = note !== null; bankPaid = note?.bank === true } catch { /* no note */ }
 
     const ask = async () => {
       const answer = await getStatus(token)
       if (stopped) return
       const elapsed = Date.now() - started
-      const next = doneView(answer, elapsed, paidHere)
+      const next = doneView(answer, elapsed, paidHere, { order: kind === 'order', bank: bankPaid })
       setSeen({ kind: answer.kind, order: answer.kind === 'order' ? answer.order : undefined })
       setView(next)
       // As soon as admin says the payment was made (the order, or "being confirmed"), never on arrival and never on
@@ -93,12 +97,12 @@ export default function DonePage({ photoOrigins = [] }: { photoOrigins?: readonl
       }
       if (next.kind === 'open') {
         // A link's address is not stored (it holds the token), so a link's customer opens the link again: the page says so
-        if (linkOrder) return
+        if (ownLink) return
         try { window.sessionStorage.setItem(CHECKOUT_NOTICE_KEY, 'open') } catch { /* the notice is a courtesy */ }
         window.location.replace('/checkout')
         return
       }
-      if (next.kind === 'confirming' || next.kind === 'slow') {
+      if (next.kind === 'confirming' || next.kind === 'slow' || next.kind === 'bank') {
         // Keeps asking after the "taking longer" sentence, quietly, and turns into the confirmed page when the order exists
         const wait = nextPollDelayMs(elapsed, attempt++)
         if (wait !== null) timer = setTimeout(ask, wait)
@@ -143,6 +147,14 @@ function Body({ token, view, order, fromLink, photoOrigins, ghostLines }: { toke
       <p className="font-neue-haas text-lg text-squarage-black">
         This checkout expired. Your cart is still here. <Link href="/checkout" className="text-squarage-green underline">Go back to checkout</Link>
       </p>
+    )
+  }
+  if (view.kind === 'bank') {
+    return (
+      <div aria-live="polite" className="font-neue-haas text-lg text-squarage-black">
+        <p>{view.known ? BANK_WAIT : PAYMENT_CLEARING}</p>
+        <p className="mt-3"><a href={`/order/${token}`} className="text-squarage-green underline">View your order</a></p>
+      </div>
     )
   }
   if (view.kind === 'slow') {

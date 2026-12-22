@@ -56,6 +56,23 @@ export const ORDER_CANCELLED = 'This order was cancelled.'
 export const ORDER_REFUNDED = 'This order was refunded.'
 export const NOT_PAID_YET = 'Not paid yet.'
 export const NOT_PAID = 'Not paid'
+/**
+ * An office order paid from a bank account is not paid until the bank clears it, days later. Until then
+ * the done page and the receipt say so, and never "is confirmed", "Paid" or "Thank you".
+ * `BANK_WAIT`: this browser saw the bank payment made. `PAYMENT_CLEARING`: it only knows a payment is being
+ * confirmed (a card's is here in seconds), so the words are true of both.
+ */
+export const BANK_WAIT = 'We are waiting for your bank. This can take a few days. We will email you when it clears.'
+export const PAYMENT_CLEARING = 'We are confirming your payment. A bank payment can take a few days. We will email you when it clears.'
+
+/**
+ * Whether the receipt of an order that is not paid says a payment is clearing. The receipt's own read
+ * (asked the new way) says only `unpaid`; the plain status call says `confirming` while the order's
+ * payment is being confirmed or a bank payment is clearing. Both must say so; anything else is "Not paid yet."
+ */
+export function receiptClearing(order: { state: string } | null | undefined, plain: { kind: string } | null | undefined): boolean {
+  return order?.state === 'unpaid' && plain?.kind === 'confirming'
+}
 export const REFUNDED_IN_FULL = 'Refunded in full'
 export const UNPAID_QUESTIONS = 'Questions? Reply to your order email.'
 
@@ -183,7 +200,7 @@ export type Receipt = {
  * paid yet.", and (lib/checkout.ts) an answer whose state and payment disagree about that was refused
  * before it got here.
  */
-export function receiptOf(order: Order): Receipt | null {
+export function receiptOf(order: Order, o: { clearing?: boolean } = {}): Receipt | null {
   const payment = order.payment
   if (!payment) return null
   const cancelled = order.state === 'cancelled'
@@ -191,6 +208,8 @@ export function receiptOf(order: Order): Receipt | null {
   // A cancelled or refunded order has no tracker, whatever row came with it
   const tracker = over ? [] : trackerOf(order.steps)
   const unpaid = order.state === 'unpaid'
+  // A payment that is clearing (a bank's): not paid yet, and nothing more is due from the customer
+  const clearing = unpaid && o.clearing === true
   const notice = cancelled ? ORDER_CANCELLED
     : order.state === 'refunded' ? ORDER_REFUNDED
     // No row to draw (not sent, or not one the page could trust): the state in words, as before the row
@@ -201,8 +220,8 @@ export function receiptOf(order: Order): Receipt | null {
     placed: receiptDay(order.placedDay) === '' ? null : `Placed ${receiptDay(order.placedDay)}`,
     tracker,
     notice,
-    totalLabel: unpaid ? 'Total due' : 'Total',
-    payment: paymentLines(payment, cancelled),
+    totalLabel: unpaid && !clearing ? 'Total due' : 'Total',
+    payment: clearing ? [PAYMENT_CLEARING] : paymentLines(payment, cancelled),
     where: whereWords(order.delivery, order.shipTo),
     questions: unpaid ? UNPAID_QUESTIONS : null,
   }

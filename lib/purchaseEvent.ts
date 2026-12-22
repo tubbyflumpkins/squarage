@@ -86,7 +86,7 @@ export const CUSTOM_ORDER_NAME = 'Custom order'
  * paid is never counted, whatever its state: admin keeps the old word (paid, shipped, delivered) for an
  * order Stripe took money for that the office later marked not paid, and that is no purchase.
  */
-export function buildPurchase(order: Order | null | undefined, kind: 'cart' | 'link' | null = null): BuiltPurchase | null {
+export function buildPurchase(order: Order | null | undefined, kind: 'cart' | 'link' | 'order' | null = null): BuiltPurchase | null {
   if (!order || typeof order !== 'object' || !COUNTED.has(order.state) || !Array.isArray(order.lines)) return null
   if (order.payment?.status === 'unpaid') return null
   const number = String(order.number)
@@ -96,7 +96,7 @@ export function buildPurchase(order: Order | null | undefined, kind: 'cart' | 'l
   const lines = order.lines.map((l) => ({ item_name: l.title, item_variant: l.variantTitle ?? '', quantity: l.quantity, price: centsToDollars(l.unitCents) }))
   if (lines.some((i) => Number.isNaN(i.price))) return null
   // Google is sent the lines' names only for an order this browser knows to be a cart's (catalog names).
-  // A link's lines are typed by the studio and can hold a customer's name: one fixed name, at the subtotal.
+  // A link's lines, and an office order's, are typed by the studio and can hold a customer's name: one fixed name, at the subtotal.
   const subtotal = centsToDollars(order.subtotalCents)
   if (Number.isNaN(subtotal)) return null
   const items = kind === 'cart' ? lines : [{ item_name: CUSTOM_ORDER_NAME, item_variant: '', quantity: 1, price: subtotal }]

@@ -203,14 +203,14 @@ check('another version: allowed (as the existing helper)', same(consentFromBlob(
   check('a cart\'s order still sends its lines\' names, as before', cart !== null && same(cart.ga.items.map((i) => i.item_name), ['Oak sheets for Jane Roe', 'Delivery to 12 Elm St']) && same(buildPurchase(order(), 'cart' as never)?.ga.items.map((i) => i.item_name), ['Harper Shelf', 'Holly Stool']))
   const done = readFileSync(join(__dirname, '..', 'components/checkout/DonePage.tsx'), 'utf8')
   const client = readFileSync(join(__dirname, '..', 'lib/purchaseClient.ts'), 'utf8')
-  check('the done page hands the purchase the kind its mark says (cart, link or none), and the sender builds with it, or with the kind the checkout page\'s note says (R1)', /void reportPurchase\(token, answer\.order, kind\)/.test(done) && /export async function reportPurchase\(token: string, order: Order, kind: 'cart' \| 'link' \| null\): Promise<void>/.test(client) && /const built = buildPurchase\(order, purchaseKind\(kind, note, token\)\)/.test(client))
+  check('the done page hands the purchase the kind its mark says (cart, link or none), and the sender builds with it, or with the kind the checkout page\'s note says (R1)', /void reportPurchase\(token, answer\.order, kind\)/.test(done) && /export async function reportPurchase\(token: string, order: Order, kind: CheckoutKind \| null\): Promise<void>/.test(client) && /const built = buildPurchase\(order, purchaseKind\(kind, note, token\)\)/.test(client))
 }
 
 // --- R1: a cart's order paid by card on the checkout page. The page takes the paid lines out of the cart and the kind
 // mark with them before it leaves, so the done page finds no mark. The one exit's note says the kind in so many words,
 // and the purchase is built with the mark, else with the note's kind. "Paid here" alone is never read as a cart's ---
 {
-  type Kind = 'cart' | 'link' | null
+  type Kind = 'cart' | 'link' | 'order' | null
   const purchaseKind = (pagePure as unknown as { purchaseKind?: (mark: Kind, note: string | null | undefined, token: string) => Kind }).purchaseKind
   const exit = leaveForDone as unknown as (i: { statusToken: string; lines: number; kind: Kind; store: (k: string, v: string) => void; go: (a: string) => void }) => void
   const TOKEN = 'st_' + 'r'.repeat(40)
@@ -233,7 +233,7 @@ check('another version: allowed (as the existing helper)', same(consentFromBlob(
     const kind = purchaseKind(mark, cartExit.note, TOKEN)
     const built = buildPurchase(order(), kind)
     check('paid here (R1): the exit, then the done page\'s read: the mark is gone, the note says "cart", and Google\'s purchase carries the lines\' names', mark === null && kind === 'cart' && built !== null && same(built.ga.items.map((i) => i.item_name), ['Harper Shelf', 'Holly Stool']), JSON.stringify(built?.ga.items))
-    check('paid here (R1): the note still holds a stamp, the number of lines and the one word: never the token, and the page still goes', cartExit.note !== null && !cartExit.note.includes(TOKEN) && cartExit.note.length < 50 && same(JSON.parse(cartExit.note).slice(1), [2, 'cart']) && same(cartExit.went, [`/checkout/done?t=${TOKEN}`]) && same(readPaidHere(cartExit.note, TOKEN), { lines: 2, kind: 'cart' }))
+    check('paid here (R1): the note still holds a stamp, the number of lines and the one word: never the token, and the page still goes', cartExit.note !== null && !cartExit.note.includes(TOKEN) && cartExit.note.length < 50 && same(JSON.parse(cartExit.note).slice(1), [2, 'cart']) && same(cartExit.went, [`/checkout/done?t=${TOKEN}`]) && same(readPaidHere(cartExit.note, TOKEN), { lines: 2, kind: 'cart', bank: false }))
     const linkExit = leave('link')
     const linkKind = purchaseKind(checkoutKindOf(linkExit.marks, TOKEN), linkExit.note, TOKEN)
     const fixed = [{ item_name: 'Custom order', item_variant: '', quantity: 1, price: 360 }]
@@ -241,13 +241,13 @@ check('another version: allowed (as the existing helper)', same(consentFromBlob(
     check('paid here (R1): the mark wins over the note', purchaseKind('link', cartExit.note, TOKEN) === 'link' && purchaseKind('cart', linkExit.note, TOKEN) === 'cart')
     // a note that names no kind (the old form, an exit that knew none), a note of another token, no note, a broken one: no kind
     const old = paidHereNote(TOKEN, 2)
-    check('paid here (R1): "paid here" with no kind in the note is never read as a cart\'s: the purchase is "Custom order"', [old, JSON.stringify([JSON.parse(old)[0], 2, 'CART']), JSON.stringify([JSON.parse(old)[0], 2, 1]), JSON.stringify([JSON.parse(old)[0], 2, null]), leave(null).note, null, undefined, '', '{', '[]'].every((note) => purchaseKind(null, note, TOKEN) === null) && same(buildPurchase(typed, purchaseKind(null, old, TOKEN))?.ga.items, fixed) && same(readPaidHere(old, TOKEN), { lines: 2, kind: null }))
+    check('paid here (R1): "paid here" with no kind in the note is never read as a cart\'s: the purchase is "Custom order"', [old, JSON.stringify([JSON.parse(old)[0], 2, 'CART']), JSON.stringify([JSON.parse(old)[0], 2, 1]), JSON.stringify([JSON.parse(old)[0], 2, null]), leave(null).note, null, undefined, '', '{', '[]'].every((note) => purchaseKind(null, note, TOKEN) === null) && same(buildPurchase(typed, purchaseKind(null, old, TOKEN))?.ga.items, fixed) && same(readPaidHere(old, TOKEN), { lines: 2, kind: null, bank: false }))
     check('paid here (R1): a note is for its own token only', purchaseKind(null, cartExit.note, 'st_' + 's'.repeat(40)) === null)
   }
   const client = readFileSync(join(__dirname, '..', 'lib/purchaseClient.ts'), 'utf8')
   const page = readFileSync(join(__dirname, '..', 'components/checkout/CheckoutPage.tsx'), 'utf8')
   check('paid here (R1): the sender builds with that step: the kind handed over, else the note\'s, read from this tab\'s storage (a blocked storage is no note)', /let note: string \| null = null\s*try \{ note = window\.sessionStorage\.getItem\(PAID_HERE_KEY\) \} catch \{[^}]*\}\s*const built = buildPurchase\(order, purchaseKind\(kind, note, token\)\)/.test(client) && (client.match(/buildPurchase\(/g) ?? []).length === 1)
-  check('paid here (R1): every exit of the checkout page says its kind: the confirm\'s, a start answer of closed, the recovery', /function goDone\(statusToken: string, lines: number, kind: 'cart' \| 'link'\) \{\s*leaveForDone\(\{ statusToken, lines, kind, store:/.test(page) && (page.match(/goDone\(/g) ?? []).length === 4 && /goDone\(result\.statusToken, psRef\.current\.start\?\.lines\.length \?\? 0, asLink \? 'link' : 'cart'\)/.test(page) && /goDone\(token, psRef\.current\.start\?\.lines\.length \?\? 0, linkRef\.current \? 'link' : 'cart'\)/.test(page) && /goDone\(token, paid\.length, linkRef\.current \? 'link' : 'cart'\)/.test(page))
+  check('paid here (R1): every exit of the checkout page says its kind: the confirm\'s, a start answer of closed, an office order\'s "confirming", the recovery', /function goDone\(statusToken: string, lines: number, kind: CheckoutKind, bank = false\) \{\s*leaveForDone\(\{ statusToken, lines, kind, bank, store:/.test(page) && /const kindOfSource = \(source: Source\): CheckoutKind => \(source === null \? 'cart' : 'order' in source \? 'order' : 'link'\)/.test(page) && (page.match(/goDone\(/g) ?? []).length === 5 && /goDone\(result\.statusToken, psRef\.current\.start\?\.lines\.length \?\? 0, asLink \? 'link' : 'cart'\)/.test(page) && /goDone\(leaves\.statusToken, psRef\.current\.start\?\.lines\.length \?\? 0, kind\)/.test(page) && /goDone\(token, psRef\.current\.start\?\.lines\.length \?\? 0, kindOfSource\(linkRef\.current\)\)/.test(page) && /goDone\(token, paid\.length, kind, kind === 'order' && methodRef\.current === BANK_METHOD\)/.test(page))
 }
 
 console.log(`${checks} checks, ${failures} failed`)

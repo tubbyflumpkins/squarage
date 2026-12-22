@@ -78,10 +78,11 @@ function QuantityControls({ line, edit }: { line: DrawnLine; edit: LineEdit }) {
  * changed. With `edit` (a cart's checkout, never a link's) each catalog line has the cart's controls.
  * `updating`: an edit is being priced. `problem`: an update failed and the count was put back.
  */
-export function OrderSummary({ lines, notices, updating = false, problem = null, edit }: { lines: DrawnLine[]; notices: string[]; updating?: boolean; problem?: string | null; edit?: LineEdit }) {
+export function OrderSummary({ lines, notices, updating = false, problem = null, edit, title = 'Your order' }: { lines: DrawnLine[]; notices: string[]; updating?: boolean; problem?: string | null; edit?: LineEdit; title?: string }) {
   return (
     <section aria-labelledby="order-heading">
-      <h2 id="order-heading" className="mb-4 font-neue-haas text-xl font-bold text-squarage-black md:text-2xl">Your order</h2>
+      {/* `title`: an office order's own number ("Order #0102") in place of "Your order" */}
+      <h2 id="order-heading" className="mb-4 font-neue-haas text-xl font-bold text-squarage-black md:text-2xl">{title}</h2>
       {notices.length > 0 && (
         <div role="status" className="mb-4 rounded-xl bg-squarage-yellow/20 px-4 py-3 font-neue-haas text-base text-squarage-black">
           {notices.map((n) => <p key={n}>{n}</p>)}

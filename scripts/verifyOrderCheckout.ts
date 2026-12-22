@@ -9,6 +9,16 @@ import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import * as contract from '../lib/checkout'
 import { parseShippingAnswer, parseStartAnswer, shippingWire, startWire, type StartResult } from '../lib/checkout'
+import * as page from '../lib/checkoutPage'
+import {
+  CHECKOUT_KINDS_KEY, CHECKOUT_STORAGE_KEY, LINK_STORAGE_KEY, PAID_HERE_KEY, POLL_GIVE_UP_MS,
+  checkoutKindOf, donePlan, doneView, forgetCheckoutKind, initialState, leaveForDone, lineMoney, pageReducer, paidHereNote,
+  purchaseKind, readPaidHere, rememberCheckoutKind, sessionMatchesOrder, shortStamp, totalRows,
+  type CheckoutKind, type TotalRow,
+} from '../lib/checkoutPage'
+import * as receiptWords from '../lib/orderReceipt'
+import { buildPurchase } from '../lib/purchaseEvent'
+import { addressHoldsToken, gaPageParams, recordingBlocked, safeAnalyticsAddress, safeReferrer } from '../lib/analyticsAddress'
 
 let checks = 0
 let failures = 0
@@ -114,6 +124,175 @@ const startAnswer = {
     const client = read('lib/checkoutClient.ts')
     check('browser: the start goes to the order\'s route and is read by the order\'s parser; the shipping call carries the token in its body, never in an address', /'order' in request \? '\/api\/checkout\/order' : '\/api\/checkout'/.test(client) && /parseOrderStartAnswer\(answered\.status, answered\.json\)/.test(client) && /export async function postOrderShipping\(token: string, body: ShippingRequest\): Promise<ShippingResult> \{\s*const answered = await send\('\/api\/checkout\/order\/shipping', \{/.test(client) && /body: JSON\.stringify\(\{ token, \.\.\.body \}\)/.test(client))
   }
+}
+
+// --- the page's own steps -------------------------------------------------------------------------
+const ORDER = 'order' as CheckoutKind
+{
+  const p = page as unknown as {
+    startLeaves?: (result: StartResult, kind: CheckoutKind) => { to: 'done' | 'receipt'; statusToken: string } | null
+    receiptHref?: (statusToken: string) => string
+    contactFieldsShown?: (i: { order: boolean; delivery: 'ship' | 'pickup' }) => { name: boolean; phone: boolean }
+    rowsWithTypedTax?: (rows: readonly TotalRow[], i: { subtotalCents: number | null; taxCents: number | null | undefined }) => TotalRow[]
+    doneKind?: (mark: CheckoutKind | null, search: string) => CheckoutKind | null
+    storesRecord?: (kind: CheckoutKind) => boolean
+    PAY_LINK_NOT_AVAILABLE?: string
+    ORDER_ALREADY_PAID?: string
+    ORDER_WAIT_MS?: number
+    payTokenOf?: (value: string | null | undefined) => string | null
+  }
+  check('page: the steps exist', typeof p.startLeaves === 'function' && typeof p.receiptHref === 'function' && typeof p.contactFieldsShown === 'function' && typeof p.rowsWithTypedTax === 'function' && typeof p.doneKind === 'function' && typeof p.storesRecord === 'function' && typeof p.PAY_LINK_NOT_AVAILABLE === 'string' && typeof p.ORDER_ALREADY_PAID === 'string' && typeof p.ORDER_WAIT_MS === 'number' && typeof p.payTokenOf === 'function')
+  if (p.startLeaves && p.receiptHref && p.contactFieldsShown && p.rowsWithTypedTax && p.doneKind && p.storesRecord && p.PAY_LINK_NOT_AVAILABLE && p.ORDER_ALREADY_PAID && p.ORDER_WAIT_MS && p.payTokenOf) {
+    const c = contract as unknown as { parseOrderStartAnswer: (status: number, json: unknown) => StartResult }
+    const ok = c.parseOrderStartAnswer(200, startAnswer)
+    const pickup = c.parseOrderStartAnswer(200, { ...startAnswer, delivery: 'pickup', shipping: { mode: 'pickup' } })
+
+    // the token the page is given
+    check('token: a pay token is one of the right shape and nothing else', p.payTokenOf(PAY) === PAY && p.payTokenOf(STATUS) === null && p.payTokenOf('') === null && p.payTokenOf(null) === null && p.payTokenOf(`${PAY}?x=1`) === null)
+
+    // where a start answer sends the page
+    check('start: a paid order goes to its receipt, a full address of this site', same(p.startLeaves({ kind: 'closed', statusToken: STATUS }, ORDER), { to: 'receipt', statusToken: STATUS }) && p.receiptHref(STATUS) === `/order/${STATUS}`)
+    check('start: a payment being confirmed goes to the done page', same(p.startLeaves({ kind: 'confirming', statusToken: STATUS } as StartResult, ORDER), { to: 'done', statusToken: STATUS }))
+    check('start: a cart\'s and a link\'s "closed" still go to the done page, and "closed" with no token goes nowhere', same(p.startLeaves({ kind: 'closed', statusToken: STATUS }, 'cart'), { to: 'done', statusToken: STATUS }) && same(p.startLeaves({ kind: 'closed', statusToken: STATUS }, 'link'), { to: 'done', statusToken: STATUS }) && p.startLeaves({ kind: 'closed', statusToken: null }, ORDER) === null && p.startLeaves({ kind: 'closed', statusToken: null }, 'cart') === null)
+    check('start: every other answer stays on the page', ok.kind === 'ok' && p.startLeaves(ok, ORDER) === null && p.startLeaves({ kind: 'not_found' }, ORDER) === null && p.startLeaves({ kind: 'retry' }, ORDER) === null && p.startLeaves({ kind: 'invalid' }, ORDER) === null)
+
+    // what the answer does to the page (a link's shape: no cart, no choice)
+    const titleOf = () => null
+    const first = pageReducer(initialState('ship', true), { type: 'start', result: ok, link: true, titleOf })
+    check('page: the order shows, to be delivered, with no offers yet (the address is typed)', first.phase === 'ready' && first.link && first.delivery === 'ship' && first.shipping === 'idle' && first.offers.length === 0 && first.start?.lines.length === 1 && first.notices.length === 0)
+    const asPickup = pageReducer(initialState('ship', true), { type: 'start', result: pickup, link: true, titleOf })
+    check('page: a pickup order is a pickup, with no address step', asPickup.phase === 'ready' && asPickup.delivery === 'pickup')
+    check('page: a link that pays nothing is "not available"; a first load that cannot reach the shop is unavailable', pageReducer(initialState('ship', true), { type: 'start', result: { kind: 'not_found' }, link: true, titleOf }).phase === 'notfound' && pageReducer(initialState('ship', true), { type: 'start', result: { kind: 'retry' }, link: true, titleOf }).phase === 'unavailable')
+    check('page: "confirming" never draws a checkout (the page is leaving): no order, no client secret', (() => { const st = pageReducer(first, { type: 'start', result: { kind: 'confirming', statusToken: STATUS } as StartResult, link: true, titleOf }); return st.phase === 'closed' && st.closedToken === STATUS })())
+    check('page: the one option of the shipping answer is drawn selected', (() => { const st = pageReducer(first, { type: 'shipping', result: { kind: 'offers', options: [{ id: 'shr_1', kind: 'fixed', label: 'Shipping', amountCents: 15_000 }] as never, selectedId: 'shr_1', totals: { subtotalCents: 120_000, shippingCents: 15_000, taxCents: 11_400, totalCents: 146_400 } } }); return st.shipping === 'offers' && st.offers.length === 1 && st.selectedId === 'shr_1' })())
+    check('words: short, no dash, and never a place for a pickup', [p.PAY_LINK_NOT_AVAILABLE, p.ORDER_ALREADY_PAID].every((w) => w.length > 0 && w.length < 60 && !/[—–]/.test(w)) && !/admin/i.test(p.PAY_LINK_NOT_AVAILABLE + p.ORDER_ALREADY_PAID))
+
+    // the fields
+    check('fields: a delivered order asks for a name and no phone; a pickup asks for neither', same(p.contactFieldsShown({ order: true, delivery: 'ship' }), { name: true, phone: false }) && same(p.contactFieldsShown({ order: true, delivery: 'pickup' }), { name: false, phone: false }))
+    check('fields: a cart\'s and a link\'s checkout keep both, delivered or picked up', same(p.contactFieldsShown({ order: false, delivery: 'ship' }), { name: true, phone: true }) && same(p.contactFieldsShown({ order: false, delivery: 'pickup' }), { name: true, phone: true }))
+
+    // storage: nothing of an order's checkout is kept
+    check('storage: an order\'s checkout has no stored record (a cart\'s and a link\'s have)', p.storesRecord(ORDER) === false && p.storesRecord('cart') === true && p.storesRecord('link') === true)
+    const marks = rememberCheckoutKind(null, STATUS, ORDER)
+    check('storage: the mark is a stamp and the word "order", never the status token, never the pay token', checkoutKindOf(marks, STATUS) === ORDER && !marks.includes(STATUS) && !marks.includes(PAY) && marks === JSON.stringify([[shortStamp(STATUS), 'order']]) && checkoutKindOf(forgetCheckoutKind(marks, STATUS), STATUS) === null)
+    check('storage: a paid order empties nothing: not the cart, not a cart\'s or a link\'s record', same(donePlan(ORDER), { clearCart: false, local: [], session: [] }) && !JSON.stringify(donePlan(ORDER)).includes(CHECKOUT_STORAGE_KEY) && !JSON.stringify(donePlan(ORDER)).includes(LINK_STORAGE_KEY) && donePlan('cart').clearCart === true && CHECKOUT_KINDS_KEY.length > 0)
+
+    // the pay rule with the office's typed tax
+    const rule = (over: Record<string, unknown>) => sessionMatchesOrder({ unread: false, delivery: 'ship', link: true, subtotalCents: 120_000, sessionOptionId: 'shr_1', offers: [{ id: 'shr_1', amountCents: 15_000 }], currency: 'usd', discountCents: 0, preTaxCents: 146_400, sessionSubtotalCents: 131_400, typedTaxCents: 11_400, ...over } as never)
+    check('pay rule: a typed tax is in Stripe\'s subtotal: pre-tax = subtotal + typed tax + the option drawn', rule({}) === true)
+    check('pay rule: without the typed tax counted the same session is refused (the rule as it was)', rule({ typedTaxCents: undefined }) === false && rule({ typedTaxCents: null }) === false)
+    check('pay rule: a session that lacks the tax line, or holds another amount, is refused', rule({ preTaxCents: 135_000, sessionSubtotalCents: 120_000 }) === false && rule({ preTaxCents: 146_401 }) === false && rule({ sessionSubtotalCents: 131_399 }) === false)
+    check('pay rule: before the address there is no option: subtotal + typed tax alone', rule({ sessionOptionId: null, offers: [], preTaxCents: 131_400 }) === true && rule({ sessionOptionId: null, offers: [], preTaxCents: 120_000, sessionSubtotalCents: 120_000 }) === false)
+    check('pay rule: a pickup with a typed tax', rule({ delivery: 'pickup', sessionOptionId: null, offers: [], preTaxCents: 131_400 }) === true && rule({ delivery: 'pickup', sessionOptionId: null, offers: [], preTaxCents: 146_400 }) === false)
+    check('pay rule: a typed tax of 0 adds nothing', rule({ typedTaxCents: 0, preTaxCents: 135_000, sessionSubtotalCents: 120_000 }) === true)
+    check('pay rule: Stripe\'s own tax (null) is as a link\'s: pre-tax = subtotal + the option', rule({ typedTaxCents: null, preTaxCents: 135_000, sessionSubtotalCents: 120_000 }) === true)
+    check('pay rule: an order takes no discount, and an unread session is refused whatever else', rule({ discountCents: 100, preTaxCents: 146_300 }) === false && rule({ unread: true }) === false)
+    check('pay rule: a cart\'s and a link\'s sessions are judged as before (no typed tax given)', sessionMatchesOrder({ unread: false, delivery: 'ship', subtotalCents: 50_000, sessionOptionId: 'a', offers: [{ id: 'a', amountCents: 2_500 }], preTaxCents: 52_500, sessionSubtotalCents: 50_000 }) === true && sessionMatchesOrder({ unread: false, delivery: 'ship', subtotalCents: 50_000, sessionOptionId: 'a', offers: [{ id: 'a', amountCents: 2_500 }], preTaxCents: 52_501, sessionSubtotalCents: 50_000 }) === false)
+
+    // the rows beside the order
+    const money = (cents: number) => ({ amount: lineMoney(cents), minorUnitsAmount: cents })
+    const session = { total: { subtotal: money(131_400), shippingRate: money(15_000), taxExclusive: money(0), total: money(146_400) }, tax: { status: 'ready' } }
+    const rows = totalRows(session, 'ship', true, 'ok', true)
+    const typed = p.rowsWithTypedTax(rows, { subtotalCents: 120_000, taxCents: 11_400 })
+    const value = (list: readonly TotalRow[], label: string) => list.find((r) => r.label === label)?.value
+    check('rows: Stripe counts the typed tax in its subtotal; the page shows the lines as Subtotal and the typed amount as Tax', value(rows, 'Subtotal') === '$1,314.00' && value(typed, 'Subtotal') === '$1,200.00' && value(typed, 'Tax') === '$114.00' && value(typed, 'Shipping') === '$150.00' && value(typed, 'Total') === '$1,464.00' && typed.length === rows.length)
+    check('rows: the typed tax shows before the address is typed (it does not depend on one)', (() => { const before = p.rowsWithTypedTax(totalRows({ total: { subtotal: money(131_400), shippingRate: money(0), taxExclusive: money(0), total: money(131_400) } }, 'ship', false, 'ok', false), { subtotalCents: 120_000, taxCents: 11_400 }); return value(before, 'Tax') === '$114.00' && value(before, 'Shipping') === 'Enter your address' && value(before, 'Subtotal') === '$1,200.00' })())
+    check('rows: Stripe\'s own tax (null), and a cart\'s or link\'s rows (none given), are left exactly as they are', same(p.rowsWithTypedTax(rows, { subtotalCents: 120_000, taxCents: null }), rows) && same(p.rowsWithTypedTax(rows, { subtotalCents: 120_000, taxCents: undefined }), rows) && same(p.rowsWithTypedTax(rows, { subtotalCents: null, taxCents: 11_400 }), rows))
+
+    // --- the way to the done page, and what it shows ---
+    const stored: Record<string, string> = {}
+    let went = ''
+    leaveForDone({ statusToken: STATUS, lines: 1, kind: ORDER, store: (k, v) => { stored[k] = v }, go: (a) => { went = a } })
+    check('done: an order leaves for the done page with the plain word kind=order', went === `/checkout/done?t=${STATUS}&kind=order`)
+    check('done: its note is a stamp, a number and the word "order": never a token', stored[PAID_HERE_KEY] === JSON.stringify([shortStamp(STATUS), 1, 'order']) && !stored[PAID_HERE_KEY].includes(STATUS) && same(readPaidHere(stored[PAID_HERE_KEY], STATUS), { lines: 1, kind: 'order', bank: false }))
+    went = ''
+    leaveForDone({ statusToken: STATUS, lines: 2, kind: 'cart', store: () => {}, go: (a) => { went = a } })
+    const cartWent = went
+    leaveForDone({ statusToken: STATUS, lines: 2, kind: 'link', store: () => {}, go: (a) => { went = a } })
+    check('done: a cart\'s and a link\'s exits are the addresses they were', cartWent === `/checkout/done?t=${STATUS}` && went === `/checkout/done?t=${STATUS}` && paidHereNote(STATUS, 2, 'cart') === JSON.stringify([shortStamp(STATUS), 2, 'cart']) && paidHereNote(STATUS, 2) === JSON.stringify([shortStamp(STATUS), 2]))
+    leaveForDone({ statusToken: STATUS, lines: 1, kind: ORDER, bank: true, store: (k: string, v: string) => { stored[k] = v }, go: () => {} })
+    check('done: a bank payment made on the page says so in the note, as one word', stored[PAID_HERE_KEY] === JSON.stringify([shortStamp(STATUS), 1, 'order', 'bank']) && same(readPaidHere(stored[PAID_HERE_KEY], STATUS), { lines: 1, kind: 'order', bank: true }) && same(readPaidHere(JSON.stringify([shortStamp(STATUS), 1, 'cart', 'bank']), STATUS), { lines: 1, kind: 'cart', bank: false }))
+    check('done: the address word alone makes it an order\'s (no mark is needed); any other word is nothing', p.doneKind(null, `?t=${STATUS}&kind=order`) === ORDER && p.doneKind(null, `?t=${STATUS}`) === null && p.doneKind(null, `?t=${STATUS}&kind=cart`) === null && p.doneKind(null, `?t=${STATUS}&kind=link`) === null && p.doneKind(null, `?t=${STATUS}&kind=ORDER`) === null)
+    check('done: the word never makes a cart\'s order of anything, and "order" wins over a mark (the cart is then left alone)', p.doneKind('cart', `?t=${STATUS}`) === 'cart' && p.doneKind('link', `?t=${STATUS}`) === 'link' && p.doneKind('cart', `?t=${STATUS}&kind=order`) === ORDER && p.doneKind(ORDER, `?t=${STATUS}`) === ORDER)
+    check('done: the purchase of an order paid here is an order\'s by its note too', purchaseKind(null, JSON.stringify([shortStamp(STATUS), 1, 'order']), STATUS) === ORDER)
+
+    const view = (kind: string | null, ms: number, paidHere = false, o: { order?: boolean; bank?: boolean } = { order: true }) => (doneView as unknown as (a: { kind: string } | null, ms: number, paidHere: boolean, o: { order?: boolean; bank?: boolean }) => { kind: string; known?: boolean })(kind === null ? null : { kind }, ms, paidHere, o)
+    check('done: an order that is paid shows as paid at once', view('order', 0).kind === 'paid')
+    check('done: "confirming" waits a short while, then says the bank may take days (never the cart\'s two minutes of silence)', view('confirming', 0).kind === 'confirming' && view('confirming', p.ORDER_WAIT_MS - 1).kind === 'confirming' && same(view('confirming', p.ORDER_WAIT_MS), { kind: 'bank', known: false }) && same(view('confirming', POLL_GIVE_UP_MS + 1), { kind: 'bank', known: false }) && p.ORDER_WAIT_MS <= 15_000 && p.ORDER_WAIT_MS >= 5_000)
+    check('done: a bank payment this tab made says so at once, also when the ask fails or admin still says "open"', same(view('confirming', 0, true, { order: true, bank: true }), { kind: 'bank', known: true }) && same(view('retry', 0, true, { order: true, bank: true }), { kind: 'bank', known: true }) && same(view('open', 0, true, { order: true, bank: true }), { kind: 'bank', known: true }) && same(view(null, 0, true, { order: true, bank: true }), { kind: 'bank', known: true }))
+    check('done: a bank payment that cleared, or an order that is gone, is what admin says', view('order', 0, true, { order: true, bank: true }).kind === 'paid' && view('not_found', 0, true, { order: true, bank: true }).kind === 'missing' && view('expired', 0, true, { order: true, bank: true }).kind === 'expired')
+    check('done: an order not paid (no payment seen here) says so; one paid here is not believed "open"', view('open', 0).kind === 'open' && view('open', 0, true).kind === 'confirming' && view('not_found', 0).kind === 'missing' && view('expired', 0).kind === 'expired')
+    check('done: a cart\'s and a link\'s waits are as they were', same(doneView({ kind: 'confirming' }, POLL_GIVE_UP_MS - 1), { kind: 'confirming' }) && same(doneView({ kind: 'confirming' }, POLL_GIVE_UP_MS), { kind: 'slow' }) && same(doneView({ kind: 'confirming' }, 60_000, true), { kind: 'confirming' }) && same(doneView({ kind: 'open' }, 0), { kind: 'open' }))
+  }
+}
+
+// --- the words for a payment that is clearing, the receipt, the purchase ---
+{
+  const w = receiptWords as unknown as {
+    BANK_WAIT?: string
+    PAYMENT_CLEARING?: string
+    receiptClearing?: (order: { state: string } | null | undefined, plain: { kind: string } | null | undefined) => boolean
+    receiptOf: (order: never, o?: { clearing?: boolean }) => { totalLabel: string; payment: string[]; questions: string | null } | null
+    NOT_PAID_YET: string
+  }
+  check('words: the two sentences exist', typeof w.BANK_WAIT === 'string' && typeof w.PAYMENT_CLEARING === 'string' && typeof w.receiptClearing === 'function')
+  if (w.BANK_WAIT && w.PAYMENT_CLEARING && w.receiptClearing) {
+    check('words: short sentences, no dash, never "confirmed", "paid" or "thank you"', [w.BANK_WAIT, w.PAYMENT_CLEARING].every((t) => !/[—–;]/.test(t) && !/is confirmed|\bpaid\b|thank you/i.test(t) && t.split('. ').every((sentence) => sentence.split(' ').length <= 12)) && /bank/i.test(w.BANK_WAIT) && /bank/i.test(w.PAYMENT_CLEARING) && /email/i.test(w.BANK_WAIT) && /email/i.test(w.PAYMENT_CLEARING))
+    check('receipt: an order not paid whose plain status is "confirming" is clearing; every other pair is not', w.receiptClearing({ state: 'unpaid' }, { kind: 'confirming' }) === true && w.receiptClearing({ state: 'unpaid' }, { kind: 'open' }) === false && w.receiptClearing({ state: 'unpaid' }, { kind: 'not_found' }) === false && w.receiptClearing({ state: 'unpaid' }, { kind: 'retry' }) === false && w.receiptClearing({ state: 'unpaid' }, null) === false && w.receiptClearing({ state: 'paid' }, { kind: 'confirming' }) === false && w.receiptClearing({ state: 'cancelled' }, { kind: 'confirming' }) === false && w.receiptClearing(null, { kind: 'confirming' }) === false)
+    const unpaid = { state: 'unpaid', number: 102, lines: [], subtotalCents: 120_000, discountCents: 0, shippingCents: 15_000, taxCents: 11_400, totalCents: 146_400, delivery: 'shipping', shipTo: null, shipments: [], placedDay: '2026-12-20', payment: { status: 'unpaid', day: null, how: null, refundedCents: 0 }, steps: null }
+    const plain = w.receiptOf(unpaid as never)
+    const clearing = w.receiptOf(unpaid as never, { clearing: true })
+    check('receipt: not paid reads "Not paid yet." and "Total due", as before', plain !== null && same(plain.payment, [w.NOT_PAID_YET]) && plain.totalLabel === 'Total due')
+    check('receipt: a clearing payment says so in the payment\'s place, is never "Not paid yet.", never "Paid", and nothing is "due"', clearing !== null && same(clearing.payment, [w.PAYMENT_CLEARING]) && clearing.totalLabel === 'Total' && !clearing.payment.join(' ').includes(w.NOT_PAID_YET) && !/\bPaid\b/.test(clearing.payment.join(' ')))
+    check('receipt: "clearing" changes nothing for an order that is paid', same(w.receiptOf({ ...unpaid, state: 'paid', payment: { status: 'paid', day: '2026-12-20', how: 'online', refundedCents: 0 } } as never, { clearing: true }), w.receiptOf({ ...unpaid, state: 'paid', payment: { status: 'paid', day: '2026-12-20', how: 'online', refundedCents: 0 } } as never)))
+    const orderPage = read('app/order/[token]/page.tsx')
+    check('receipt page: the plain status is asked only for an order that is not paid, and only decides the clearing words', /const clearing = result\.order\.state === 'unpaid' && receiptClearing\(result\.order, await adminStatus\(token, ip\)\)/.test(orderPage) && /<OrderView order=\{result\.order\}[^>]*clearing=\{clearing\}/.test(orderPage))
+
+    const paid = { state: 'paid', number: 102, lines: [{ variantId: null, title: 'Walnut shelf, 72 in', variantTitle: '', quantity: 2, unitCents: 60_000, lineCents: 120_000, imageSrc: null }], subtotalCents: 120_000, discountCents: 0, shippingCents: 15_000, taxCents: 11_400, totalCents: 146_400, delivery: 'shipping', shipTo: null, shipments: [], placedDay: null, payment: null, steps: null }
+    const built = buildPurchase(paid as never, ORDER as never)
+    check('purchase: an order\'s is one item, "Custom order", never its typed lines', built !== null && built.ga.items.length === 1 && built.ga.items[0].item_name === 'Custom order' && !JSON.stringify(built).includes('Walnut'))
+    check('purchase: an order that is not paid is no purchase', buildPurchase({ ...paid, state: 'unpaid', payment: { status: 'unpaid', day: null, how: null, refundedCents: 0 } } as never, ORDER as never) === null)
+  }
+}
+
+// --- the done page and the checkout page, as written ---
+{
+  const done = read('components/checkout/DonePage.tsx')
+  check('done page: the kind is the mark or the address word (doneKind), read once', /kind = doneKind\(kind, window\.location\.search\)/.test(done))
+  check('done page: a Purchase only for an order admin says is paid, shipped or delivered', /if \(!reported\.current && answer\.kind === 'order' && \['paid', 'shipped', 'delivered'\]\.includes\(answer\.order\.state\)\)/.test(done))
+  check('done page: the bank words are drawn for the bank view, and an order\'s unfinished payment sends no one to /checkout', /view\.kind === 'bank'/.test(done) && /view\.known \? BANK_WAIT : PAYMENT_CLEARING/.test(done) && /if \(ownLink\) return/.test(done))
+  check('done page: it keeps asking while the bank view shows', /next\.kind === 'confirming' \|\| next\.kind === 'slow' \|\| next\.kind === 'bank'/.test(done))
+  const pageSrc = read('components/checkout/CheckoutPage.tsx')
+  check('checkout page: the pay token is a prop, never read from or written to storage, never logged', /payToken = null/.test(pageSrc) && !/setItem\([^)]*payToken/.test(pageSrc) && !/console\.[a-z]+\([^)]*payToken/.test(pageSrc))
+  check('checkout page: an order stores no record and removes none (a link\'s record is not its)', (pageSrc.match(/if \(!storesRecord\(kindOfSource\(linkRef\.current\)\)\) return/g) ?? []).length === 2 && /const linkRef = useRef<Source>\(payToken \? \{ order: payToken \} : null\)/.test(pageSrc))
+  check('checkout page: an order never asks for the cart, the catalog or the link in the address, and a token of another shape calls nothing', /if \(source && 'order' in source\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(payTokenOf\(source\.order\) === null\) \{ dispatch\(\{ type: 'start', result: \{ kind: 'not_found' \}, titleOf: \(\) => null, link: true \}\); return \}\s*const first = await buildStart\('ship'\)[\s\S]{0,200}?return\s*\}\s*try \{\s*if \(window\.sessionStorage\.getItem\(CHECKOUT_NOTICE_KEY\)/.test(pageSrc))
+  check('checkout page: the address goes to the order\'s own route with the token in the body', /postOrderShipping\(order, shippingBody\(f\)\)/.test(pageSrc))
+  check('checkout page: the pay rule is given the typed tax, live and drawn', (pageSrc.match(/typedTaxCents: /g) ?? []).length >= 2)
+}
+
+// --- the route /pay/<token>, its privacy, and the switch ---
+{
+  check('route: /pay/[token] has a page and a layout', there('app/pay/[token]/page.tsx') && there('app/pay/[token]/layout.tsx'))
+  if (there('app/pay/[token]/page.tsx') && there('app/pay/[token]/layout.tsx')) {
+    const payPage = read('app/pay/[token]/page.tsx')
+    const layout = read('app/pay/[token]/layout.tsx')
+    check('route: with the switch unset the page is what /checkout is: a redirect to /products, before anything else', /export default async function Page\([^)]*\)[^{]*\{\s*if \(catalogSource\(\) !== 'admin'\) redirect\('\/products'\)/.test(payPage))
+    check('route: the page reads the token, calls nothing itself and hands it to the checkout page in memory', /<CheckoutPage payToken=\{token\} linkPage \/>/.test(payPage) && !/fetch\(|adminOrderStart|console\./.test(payPage))
+    check('route: noindex, the token page\'s referrer, no canonical with a token', /robots: \{ index: false, follow: false \}/.test(layout) && /referrer: tokenPageReferrer\(\)/.test(layout) && !/canonical/.test(layout))
+  }
+  check('sitemap: no /pay address', !/\/pay/.test(read('app/sitemap.ts')))
+  const config = read('next.config.js')
+  check('headers: /pay/<token> has the token pages\' Referrer-Policy and X-Robots-Tag, and Stripe\'s payment permission, admin mode only', /\['\/checkout\/:path\*', '\/order\/:path\*', '\/custom\/:token', '\/pay\/:token'\]\.map/.test(config) && /\['\/checkout\/:path\*', '\/pay\/:token'\]\.map\(\(source\) => \(\{\s*source,\s*headers: \[\{\s*key: 'Permissions-Policy'/.test(config))
+  check('headers: both lists are inside the admin-mode branch', config.indexOf("process.env.NEXT_PUBLIC_CATALOG_SOURCE === 'admin'") < config.indexOf("'/pay/:token'") && config.lastIndexOf("'/pay/:token'") < config.indexOf(': []),'))
+
+  // the analytics address
+  const here = `https://www.squarage.com/pay/${PAY}`
+  check('analytics: /pay/<token> leaves as /pay/[link], path or full address', safeAnalyticsAddress(`/pay/${PAY}`, true) === '/pay/[link]' && safeAnalyticsAddress(here, true) === 'https://www.squarage.com/pay/[link]' && safeAnalyticsAddress(`${here}?utm_source=x`, true) === 'https://www.squarage.com/pay/[link]' && safeAnalyticsAddress(`${here}/`, true) === 'https://www.squarage.com/pay/[link]' && safeAnalyticsAddress(`${here}#x`, true) === 'https://www.squarage.com/pay/[link]')
+  check('analytics: the token is in nothing a tool receives: the page view, the referrer, Google\'s parameters', addressHoldsToken(here, true) && safeReferrer(here, true) === 'https://www.squarage.com/pay/[link]' && !JSON.stringify(gaPageParams(here, here, true)).includes(PAY) && gaPageParams(here, '', true).page_path === '/pay/[link]')
+  check('analytics: the done page\'s address loses its token and its word', safeAnalyticsAddress(`/checkout/done?t=${STATUS}&kind=order`, true) === '/checkout/done')
+  check('analytics: no recording and no browser pixel on /pay, token or not', recordingBlocked(here, true) && recordingBlocked('/pay', true) && recordingBlocked('/pay/', true) && !recordingBlocked('/payment-plans', true) && !recordingBlocked('/products/pay', true))
+  check('switch unset: the address, the referrer and the recording rule are untouched', safeAnalyticsAddress(here, false) === here && safeReferrer(here, false) === here && recordingBlocked(here, false) === false && same(gaPageParams(here, here, false), {}))
+  check('popup: no newsletter over a payment page', /\^\\\/\(checkout\|order\|pay\)\(\\\/\|\$\)/.test(read('context/EmailCaptureContext.tsx')))
 }
 
 console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)

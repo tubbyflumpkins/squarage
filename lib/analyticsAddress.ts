@@ -9,6 +9,7 @@
 //   /checkout/done?t=<token>           ->  /checkout/done
 //   /order/<token>                     ->  /order/[order]
 //   /custom/<token> (and ?option=)     ->  /custom/[link]
+//   /pay/<token>                       ->  /pay/[link]       (an office order's payment link)
 //
 // Every other address comes back exactly as it was given. All of it applies in admin mode only. A full address keeps its origin; a path
 // stays a path.
@@ -35,6 +36,7 @@ function scrubbed(pathname: string, search: URLSearchParams): string | null {
   if (path === '/checkout/done') return search.size === 0 ? null : '/checkout/done'
   if (/^\/order\/[^/]+/.test(path)) return `/order/${ORDER_PLACEHOLDER}`
   if (/^\/custom\/[^/]+/.test(path)) return `/custom/${LINK_PLACEHOLDER}`
+  if (/^\/pay\/[^/]+/.test(path)) return `/pay/${LINK_PLACEHOLDER}`
   return null
 }
 
@@ -76,7 +78,7 @@ export function safeReferrer(referrer: string, enabled: boolean = scrubbingEnabl
 
 /**
  * Pages where Clarity is never loaded and the Meta browser pixel never loads: a token page, and
- * every checkout and order page whether or not it holds a token (no session recording of a payment
+ * every checkout, order and payment-link page whether or not it holds a token (no session recording of a payment
  * form or an order, and no pixel beside the customer's name, email, phone and address fields).
  * Admin mode only: false everywhere with the switch unset.
  */
@@ -85,7 +87,7 @@ export function recordingBlocked(address: string, enabled: boolean = scrubbingEn
   if (addressHoldsToken(address, true)) return true
   try {
     const path = new URL(address, BASE).pathname
-    return /^\/(checkout|order)(\/|$)/.test(path)
+    return /^\/(checkout|order|pay)(\/|$)/.test(path)
   } catch {
     return true
   }

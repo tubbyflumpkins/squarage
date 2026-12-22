@@ -123,7 +123,7 @@ check('where it goes is said one way on every page: no pickup place and no "Ship
   // The old drawing, element for element, is the page's at 6872618 (the base of this work) but for the number's form and the one line's source
   const view = read('components/checkout/OrderView.tsx')
   check('the short drawing (the done page, and an old answer on the order page) is whole, in its order: heading, one line, lines, amounts, where it goes in the receipt\'s words, tracking, the link', /<h2 className="font-neue-haas text-2xl font-bold text-squarage-black md:text-3xl">\{heading\}<\/h2>\s*\{\/\*[^*]*\*\/\}\s*<p className="mt-2 font-neue-haas text-lg text-squarage-black\/80">\{underHeading\(order\)\}<\/p>[\s\S]*<OrderLines lines=\{order\.lines\} photoOrigins=\{photoOrigins\} className="mt-8" \/>\s*<Amounts order=\{order\} totalLabel="Total" \/>\s*\{\/\*[^*]*\*\/\}\s*<p className="mt-6 font-neue-haas text-base text-squarage-black\/80">\{whereWords\(order\.delivery, order\.shipTo\)\}<\/p>\s*<Shipments shipments=\{order\.shipments\} className="mt-4" \/>[\s\S]*View this order any time/.test(view))
-  check('the receipt is drawn only when asked for AND the answer has its keys', /const drawn = receipt \? receiptOf\(order\) : null\n  if \(drawn\) return <ReceiptView/.test(view) && /receipt \/>/.test(read('app/order/[token]/page.tsx')) && !/\breceipt\b/.test(read('components/checkout/DonePage.tsx').replace(/\/\/.*$/gm, '')))
+  check('the receipt is drawn only when asked for AND the answer has its keys', /const drawn = receipt \? receiptOf\(order, \{ clearing \}\) : null\n  if \(drawn\) return <ReceiptView/.test(view) && /receipt clearing=\{clearing\} \/>/.test(read('app/order/[token]/page.tsx')) && !/\breceipt\b/.test(read('components/checkout/DonePage.tsx').replace(/\/\/.*$/gm, '')))
 }
 
 // --- the done page ---
@@ -144,7 +144,7 @@ check('done: an order that is not paid has no such line, and its state in words 
   // The done page against the page at 6872618, read from this repository's history. Where there is no history
   // (a copy without .git, a shallow clone) the comparison cannot be made, and says so: SKIPPED, never a pass.
   {
-    const name = 'done: its asking, emptying and notes are the lines of before (only the title\'s line, the heading\'s line, one import and the purchase call\'s kind changed)'
+    const name = 'done: its asking, emptying and notes are the lines of before (only the title\'s line, the heading\'s line, the imports, the purchase call\'s kind, and an office order\'s lines: its kind, its bank wait)'
     let base: string | null = null
     try { base = execFileSync('git', ['show', '6872618:components/checkout/DonePage.tsx'], { cwd: join(__dirname, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { base = null }
     if (base === null) {
@@ -153,9 +153,14 @@ check('done: an order that is not paid has no such line, and its state in words 
     } else {
       // The lines that may differ: the import, the title (the h1), the heading handed to the order view, and the
       // purchase call (it now hands over the kind the page's mark says: a link's order sends no typed line names)
-      const strip = (src: string) => src.split('\n').filter((l) => !/doneHeading|Your order #\$\{order\.number\}|<h1 className="mb-8 |void reportPurchase\(/.test(l)).join('\n')
-      const dropped = (src: string) => src.split('\n').length - strip(src).split('\n').length
-      check(name, base.length > 1000 && strip(base) === strip(done) && dropped(base) === 3 && dropped(done) === 4 && /^\s*void reportPurchase\(token, answer\.order\)$/m.test(base) && /^\s*void reportPurchase\(token, answer\.order, kind\)$/m.test(done))
+      // An office order paid on the site (/pay) added, and only these: the kind read from the address (`doneKind`), a link
+      // of its own that is not the cart's (`ownLink`, the old `linkOrder`), the note's bank word, the view's two new
+      // inputs, the asking that goes on while the bank view shows, two lines of the head comment, and the bank view's own block.
+      const bankBlock = /  if \(view\.kind === 'bank'\) \{\n    return \(\n      <div aria-live="polite" className="font-neue-haas text-lg text-squarage-black">\n        <p>\{view\.known \? BANK_WAIT : PAYMENT_CLEARING\}<\/p>\n        <p className="mt-3"><a href=\{`\/order\/\$\{token\}`\} className="text-squarage-green underline">View your order<\/a><\/p>\n      <\/div>\n    \)\n  \}\n/
+      const moved = /doneHeading|Your order #\$\{order\.number\}|<h1 className="mb-8 |void reportPurchase\(|from '@\/lib\/checkoutPage'|const (linkOrder|ownLink) = |^\s*setFromLink\(|PAID_HERE_KEY\), token\)|const next = doneView\(|if \((linkOrder|ownLink)\) return|next\.kind === 'confirming' \|\| next\.kind === 'slow'|^\/\/ An office order's payment \(|^\/\/ the page then says so in plain words|^\s*kind = doneKind\(kind, window\.location\.search\)|^\s*let bankPaid = false/
+      const strip = (src: string) => src.replace(bankBlock, '').split('\n').filter((l) => !moved.test(l)).join('\n')
+      const dropped = (src: string) => src.replace(bankBlock, '').split('\n').length - strip(src).split('\n').length
+      check(name, base.length > 1000 && bankBlock.test(done) && !bankBlock.test(base) && strip(base) === strip(done) && dropped(base) === 10 && dropped(done) === 15 && /^\s*void reportPurchase\(token, answer\.order\)$/m.test(base) && /^\s*void reportPurchase\(token, answer\.order, kind\)$/m.test(done))
     }
   }
   check('done: the title is "Thank you" while the page waits and for an order that stands, "Your order" for any other order', doneTitle(undefined) === 'Thank you' && doneTitle(null) === 'Thank you' && (['paid', 'shipped', 'delivered'] as const).every((state) => doneTitle({ state }) === 'Thank you') && (['cancelled', 'refunded', 'unpaid'] as const).every((state) => doneTitle({ state }) === 'Your order'))

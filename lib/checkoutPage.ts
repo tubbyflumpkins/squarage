@@ -7,6 +7,7 @@
 import {
   LINK_OPTION_MAX,
   LINK_TOKEN,
+  PAY_TOKEN,
   US_STATES,
   type Delivery,
   type LineChange,
@@ -120,14 +121,19 @@ export function serializeStoredLinkCheckout(stored: StoredCheckout, stamp: strin
   return JSON.stringify({ checkoutId: stored.checkoutId, email: stored.email, expiresAt: stored.expiresAt, link: stamp })
 }
 
-export type CheckoutKind = 'cart' | 'link'
+/**
+ * Whose checkout a page is: a cart's, a custom link's, or an office order's (the /pay page: an order typed
+ * in the office, paid on the site). An order's is "not a cart's" in every way a link's is, and keeps less.
+ */
+export type CheckoutKind = 'cart' | 'link' | 'order'
+const isKind = (v: unknown): v is CheckoutKind => v === 'cart' || v === 'link' || v === 'order'
 export const MAX_KIND_MARKS = 20
 
 const readKinds = (raw: string | null | undefined): [string, CheckoutKind][] => {
   try {
     const parsed = JSON.parse(raw ?? '[]')
     if (!Array.isArray(parsed)) return []
-    return parsed.filter((e): e is [string, CheckoutKind] => Array.isArray(e) && typeof e[0] === 'string' && e[0].length <= 20 && (e[1] === 'cart' || e[1] === 'link'))
+    return parsed.filter((e): e is [string, CheckoutKind] => Array.isArray(e) && typeof e[0] === 'string' && e[0].length <= 20 && isKind(e[1]))
   } catch {
     return []
   }
@@ -158,7 +164,57 @@ export function forgetCheckoutKind(raw: string | null | undefined, statusToken: 
 export function donePlan(kind: CheckoutKind | null): { clearCart: boolean; local: string[]; session: string[] } {
   if (kind === 'cart') return { clearCart: true, local: [CHECKOUT_STORAGE_KEY], session: [INITIATED_KEY, DELIVERY_CHOICE_KEY] }
   if (kind === 'link') return { clearCart: false, local: [LINK_STORAGE_KEY], session: [LINK_INITIATED_KEY] }
+  // An office order's payment, or one with no mark: nothing of this browser's is its
   return { clearCart: false, local: [], session: [] }
+}
+
+/**
+ * Whose order the done page shows: `kind=order` in its address (the return address admin gives an office
+ * order's session, and this site's own exit from /pay) makes it an order's with no mark at all, and wins
+ * over a mark: the cart is then left alone. Any other word is nothing, and the mark decides as before.
+ */
+export function doneKind(mark: CheckoutKind | null, search: string): CheckoutKind | null {
+  try {
+    if (new URLSearchParams(search).get('kind') === 'order') return 'order'
+  } catch {
+    // an address that cannot be read says nothing
+  }
+  return mark
+}
+
+/** Whether a checkout of this kind keeps a record in this browser. An office order's keeps none: its token is the key, and it is never stored. */
+export const storesRecord = (kind: CheckoutKind): boolean => kind !== 'order'
+
+/** An office order's pay token as the page takes it from its address: the token, or null for anything else. */
+export function payTokenOf(value: string | null | undefined): string | null {
+  return typeof value === 'string' && PAY_TOKEN.test(value) ? value : null
+}
+
+export const PAY_LINK_NOT_AVAILABLE = 'This payment link is not available.'
+export const ORDER_ALREADY_PAID = 'This order is already paid.'
+
+/** The receipt of an order: a page of this site, opened with a full page load. */
+export const receiptHref = (statusToken: string): string => `/order/${encodeURIComponent(statusToken)}`
+
+/**
+ * Where a start answer sends the page, or null when it stays. "Closed" with a status token: a cart's and a
+ * link's go to the done page (as before); an office order's goes to its receipt (the order is paid, perhaps
+ * long ago, perhaps refunded: the receipt says which). "Confirming" is an office order's alone: a payment is
+ * being confirmed, or a bank payment is clearing, and the done page says so.
+ */
+export function startLeaves(result: StartResult, kind: CheckoutKind): { to: 'done' | 'receipt'; statusToken: string } | null {
+  if (result.kind === 'confirming') return { to: 'done', statusToken: result.statusToken }
+  if (result.kind === 'closed' && result.statusToken) return { to: kind === 'order' ? 'receipt' : 'done', statusToken: result.statusToken }
+  return null
+}
+
+/**
+ * The Contact step's fields besides the email. An office order asks only for what its payment needs: a name
+ * with a delivery's address, nothing for a pickup, and never a phone (admin keeps none for it).
+ */
+export function contactFieldsShown(i: { order: boolean; delivery: Delivery }): { name: boolean; phone: boolean } {
+  if (!i.order) return { name: true, phone: true }
+  return { name: i.delivery === 'ship', phone: false }
 }
 
 /**
@@ -551,6 +607,8 @@ export function pageReducer(state: PageState, event: PageEvent): PageState {
         }
       }
       if (result.kind === 'closed') return { ...state, link, phase: 'closed', closedToken: result.statusToken }
+      // An office order whose payment is being confirmed: the page leaves for the done page (startLeaves) and draws no checkout
+      if (result.kind === 'confirming') return { ...state, link, phase: 'closed', closedToken: result.statusToken, start: null, clientSecret: null }
       // A link that cannot be paid, or has nothing to pay, is "not available"; a cart with nothing is empty
       if (result.kind === 'not_found' || (link && result.kind === 'empty')) return { ...state, link, phase: 'notfound', start: null, clientSecret: null }
       if (result.kind === 'empty') return { ...state, link, phase: 'empty', start: null, clientSecret: null }
@@ -869,6 +927,8 @@ export type Captured = { order: ShownOrder | null; secret: string | null } & Cha
  */
 export function payGate(captured: Captured, result: StartResult, after: ChargeFacts): PayGate {
   if (result.kind === 'closed') return { do: 'closed', statusToken: result.statusToken }
+  // An office order paid meanwhile (another tab, a bank payment clearing): nothing is confirmed, the page leaves
+  if (result.kind === 'confirming') return { do: 'closed', statusToken: result.statusToken }
   if (result.kind === 'empty') return { do: 'empty' }
   // A link revoked while its customer was paying: the page shows that, and nothing is confirmed
   if (result.kind === 'not_found') return { do: 'stop', message: LINK_NOT_AVAILABLE, apply: true }
@@ -1073,13 +1133,15 @@ export function cartAfterPaid(stored: readonly CartRef[], paid: readonly { varia
  * page's mark is gone (`purchaseKind`).
  */
 export const PAID_HERE_KEY = 'squarage_paid_here'
-export const paidHereNote = (statusToken: string, lines: number, kind: CheckoutKind | null = null): string =>
-  JSON.stringify(kind === 'cart' || kind === 'link' ? [shortStamp(statusToken), lines, kind] : [shortStamp(statusToken), lines])
-export function readPaidHere(raw: string | null | undefined, statusToken: string): { lines: number; kind: CheckoutKind | null } | null {
+export const paidHereNote = (statusToken: string, lines: number, kind: CheckoutKind | null = null, bank = false): string =>
+  // `bank`: an office order paid from a bank account on the page (the one word; a cart's and a link's sessions offer no bank debit)
+  JSON.stringify(isKind(kind) ? [shortStamp(statusToken), lines, kind, ...(bank && kind === 'order' ? ['bank'] : [])] : [shortStamp(statusToken), lines])
+export function readPaidHere(raw: string | null | undefined, statusToken: string): { lines: number; kind: CheckoutKind | null; bank: boolean } | null {
   try {
     const parsed = JSON.parse(raw ?? 'null')
     if (!Array.isArray(parsed) || parsed[0] !== shortStamp(statusToken)) return null
-    return { lines: Number.isInteger(parsed[1]) && parsed[1] > 0 && parsed[1] <= 50 ? parsed[1] : 0, kind: parsed[2] === 'cart' || parsed[2] === 'link' ? parsed[2] : null }
+    const kind = isKind(parsed[2]) ? parsed[2] : null
+    return { lines: Number.isInteger(parsed[1]) && parsed[1] > 0 && parsed[1] <= 50 ? parsed[1] : 0, kind, bank: kind === 'order' && parsed[3] === 'bank' }
   } catch {
     return null
   }
@@ -1107,13 +1169,14 @@ export function pressMessageStands(message: string | null, now: { ok: true } | {
  * recovery's status): the note first (with whose checkout it was), then the address. With storage blocked
  * the page still goes.
  */
-export function leaveForDone(i: { statusToken: string; lines: number; kind?: CheckoutKind | null; store: (key: string, value: string) => void; go: (address: string) => void }): void {
+export function leaveForDone(i: { statusToken: string; lines: number; kind?: CheckoutKind | null; bank?: boolean; store: (key: string, value: string) => void; go: (address: string) => void }): void {
   try {
-    i.store(PAID_HERE_KEY, paidHereNote(i.statusToken, i.lines, i.kind ?? null))
+    i.store(PAID_HERE_KEY, paidHereNote(i.statusToken, i.lines, i.kind ?? null, i.bank === true))
   } catch {
     // storage blocked: the done page asks as it did before the note
   }
-  i.go(`/checkout/done?t=${encodeURIComponent(i.statusToken)}`)
+  // An office order's exit carries the plain word admin's own return address carries (`doneKind`)
+  i.go(`/checkout/done?t=${encodeURIComponent(i.statusToken)}${i.kind === 'order' ? '&kind=order' : ''}`)
 }
 
 /**
@@ -1692,6 +1755,12 @@ export function sessionMatchesOrder(i: {
   sessionSubtotalCents?: number | null
   /** A custom link's checkout: it takes no discount code. Left out: a cart's. */
   link?: boolean
+  /**
+   * An office order whose tax the office typed (the start answer's `taxCents` when it is a number): admin
+   * charges it as a line of the session, so Stripe's subtotal, and its amount before its own tax, hold it.
+   * null or left out: none (a cart's, a link's, and an order Stripe works the tax out for).
+   */
+  typedTaxCents?: number | null
 }): boolean {
   if (i.unread) return false
   const discount = i.discountCents === undefined ? 0 : i.discountCents
@@ -1704,9 +1773,10 @@ export function sessionMatchesOrder(i: {
   if (discount < 0 || discount > i.subtotalCents) return false
   const sessionSubtotal = i.sessionSubtotalCents ?? null
   if (discount > 0 && sessionSubtotal === null) return false
-  // The session's subtotal is the page's
-  if (sessionSubtotal !== null && sessionSubtotal !== i.subtotalCents) return false
-  const goods = i.subtotalCents - discount
+  const typedTax = typeof i.typedTaxCents === 'number' ? i.typedTaxCents : 0
+  // The session's subtotal is the page's (with an office order's typed tax, which is one of its lines)
+  if (sessionSubtotal !== null && sessionSubtotal !== i.subtotalCents + typedTax) return false
+  const goods = i.subtotalCents + typedTax - discount
   if (i.delivery === 'pickup') return i.preTaxCents === goods
   if (i.sessionOptionId === null) return i.preTaxCents === goods
   const drawn = i.offers.find((o) => o.id === i.sessionOptionId)
@@ -2035,6 +2105,18 @@ function baseTotalRows(session: SessionTotals, delivery: Delivery, shippingChose
   ]
 }
 
+/**
+ * An office order whose tax the office typed: Stripe holds that amount as a line ("Sales tax"), so its own
+ * Subtotal counts it and its own Tax is nothing. The page shows what the customer was quoted: the lines as
+ * Subtotal and the typed amount as Tax, both from admin's answer; Shipping and Total stay Stripe's. The typed
+ * tax needs no address, so it shows at once. With `taxCents` null or left out the rows are untouched.
+ */
+export function rowsWithTypedTax(rows: readonly TotalRow[], i: { subtotalCents: number | null; taxCents: number | null | undefined }): TotalRow[] {
+  const { subtotalCents, taxCents } = i
+  if (typeof taxCents !== 'number' || subtotalCents === null) return [...rows]
+  return rows.map((row) => (row.label === 'Subtotal' ? { ...row, value: lineMoney(subtotalCents) } : row.label === 'Tax' ? { ...row, value: lineMoney(taxCents) } : row))
+}
+
 /** "Free" or the price, formatted from whole cents for an offer (Stripe formats its own session figures). */
 export function offerPrice(cents: number): string {
   if (cents === 0) return 'Free'
@@ -2077,9 +2159,14 @@ export function nextPollDelayMs(elapsedMs: number, attempt: number): number | nu
 export const STILL_WORKING_MS = 4000
 export const STILL_WORKING = 'Still working.'
 
+/** How long an office order's done page says "Confirming your payment..." before it says a bank payment can take days. */
+export const ORDER_WAIT_MS = 10_000
+
 export type DoneView =
   | { kind: 'confirming' }
   | { kind: 'slow' }
+  /** An office order's payment that is not paid yet. `known`: this tab saw it made from a bank account. */
+  | { kind: 'bank'; known: boolean }
   | { kind: 'paid' }
   | { kind: 'open' }
   | { kind: 'expired' }
@@ -2090,12 +2177,17 @@ export type DoneView =
  * answer: the loop goes on. `paidHere`: this tab saw the payment made, so "open" can only be an answer
  * admin kept from a moment before (it keeps Stripe's word about five seconds): the page keeps asking.
  */
-export function doneView(answer: { kind: string } | null, elapsedMs: number, paidHere = false): DoneView {
+export function doneView(answer: { kind: string } | null, elapsedMs: number, paidHere = false, source: { order?: boolean; bank?: boolean } = {}): DoneView {
   const k = answer?.kind
   if (k === 'order') return { kind: 'paid' }
   if (k === 'open' && !paidHere) return { kind: 'open' }
   if (k === 'expired') return { kind: 'expired' }
   if (k === 'not_found') return { kind: 'missing' }
+  // An office order may be paid from a bank account, which clears for days: the page says so instead of
+  // waiting in silence. At once when this tab saw such a payment made; else after a short wait (a card's
+  // order is here in a second or two), in words that are true of a card's slow confirmation as well.
+  if (source.order && paidHere && source.bank) return { kind: 'bank', known: true }
+  if (source.order && elapsedMs >= ORDER_WAIT_MS) return { kind: 'bank', known: false }
   return elapsedMs >= POLL_GIVE_UP_MS ? { kind: 'slow' } : { kind: 'confirming' }
 }
 

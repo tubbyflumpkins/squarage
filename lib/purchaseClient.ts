@@ -15,7 +15,7 @@
 // repeats Google Analytics. Marketing rejected: no Meta call. Analytics rejected: no GA event.
 import { CONSENT_STORAGE_KEY } from '@/lib/cookieCategories'
 import { buildPurchase, consentFromBlob, metaMarkable, purchaseMarkKey, purchasePageParams, purchasePlan, type PurchaseChannel } from '@/lib/purchaseEvent'
-import { PAID_HERE_KEY, purchaseKind } from '@/lib/checkoutPage'
+import { PAID_HERE_KEY, purchaseKind, type CheckoutKind } from '@/lib/checkoutPage'
 import type { Order } from '@/lib/checkout'
 
 const GTAG_TRIES = 6
@@ -56,7 +56,7 @@ async function sendMeta(token: string): Promise<boolean> {
   }
 }
 
-export async function reportPurchase(token: string, order: Order, kind: 'cart' | 'link' | null): Promise<void> {
+export async function reportPurchase(token: string, order: Order, kind: CheckoutKind | null): Promise<void> {
   if (typeof window === 'undefined') return
   // (the note of the checkout page, this tab's: read here, where the purchase is built, and never sent anywhere)
   let note: string | null = null
