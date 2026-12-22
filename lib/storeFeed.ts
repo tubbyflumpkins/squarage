@@ -133,7 +133,10 @@ export function legacyAltText(image: FeedImage): string {
     .join(' ')
 }
 
-export function adaptProduct(product: FeedProduct): ProductRecord {
+/** A photo's address as the pages may hold it. The feed's own when none is given (lib/sitePhoto.ts has the site's). */
+export type PhotoSrc = (src: string) => string
+
+export function adaptProduct(product: FeedProduct, photoSrc: PhotoSrc = (src) => src): ProductRecord {
   const imagesById = new Map(product.images.map((image) => [image.id, image]))
   return {
     id: product.id,
@@ -157,12 +160,12 @@ export function adaptProduct(product: FeedProduct): ProductRecord {
         price: { amount: (variant.priceCents / 100).toFixed(2), currencyCode: 'USD' },
         compareAtPrice: null,
         selectedOptions: variant.selectedOptions.map((o) => ({ name: o.name, value: o.value })),
-        image: image ? { id: image.id, src: image.src, altText: legacyAltText(image) } : null,
+        image: image ? { id: image.id, src: photoSrc(image.src), altText: legacyAltText(image) } : null,
       }
     }),
     images: product.images.map((image) => ({
       id: image.id,
-      src: image.src,
+      src: photoSrc(image.src),
       altText: legacyAltText(image),
       width: image.width,
       height: image.height,
@@ -175,9 +178,9 @@ export function adaptProduct(product: FeedProduct): ProductRecord {
   }
 }
 
-export function adaptFeed(feed: StoreFeed): Catalog {
+export function adaptFeed(feed: StoreFeed, photoSrc?: PhotoSrc): Catalog {
   return {
-    products: feed.products.map(adaptProduct),
+    products: feed.products.map((product) => adaptProduct(product, photoSrc)),
     collections: feed.collections.map((c) => ({ handle: c.handle, title: c.title, productHandles: [...c.productHandles] })),
   }
 }

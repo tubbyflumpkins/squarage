@@ -19,6 +19,7 @@ import {
   type StartData,
   type StartResult,
 } from '@/lib/checkout'
+import { isSitePhoto } from '@/lib/sitePhoto'
 
 export const CHECKOUT_STORAGE_KEY = 'squarage_checkout_v1'
 /** sessionStorage: the done page leaves one line for /checkout to show once (the payment did not finish). */
@@ -335,6 +336,8 @@ export function linePicture(line: { variantId: string | null; imageSrc: string |
   const src = line.imageSrc
   if (!src) return null
   if (line.variantId) return { src, how: 'product' }
+  // A photo of admin's, which the site shows from its own path (lib/sitePhoto.ts)
+  if (isSitePhoto(src)) return { src, how: 'product' }
   const origin = originOf(src)
   if (origin !== '' && photoOrigins.includes(origin)) return { src, how: 'product' }
   return /^(https:\/\/|\/(?!\/))/i.test(src) ? { src, how: 'plain' } : null

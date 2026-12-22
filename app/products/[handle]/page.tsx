@@ -10,6 +10,7 @@ import { SerializedProduct } from '@/lib/productTypes'
 import { MATEO_UNIFIED_HANDLE, MATEO_PRODUCT_HANDLES, mateoStyleForHandle, mateoUnifiedUrl } from '@/lib/mateoProducts'
 import { poseVariantOrder, type PoseVariantId } from '@/lib/posePresets'
 import { cache } from 'react'
+import { absoluteSitePhoto } from '@/lib/sitePhoto'
 
 // This route stays fully dynamic (SSR per request): MateoProductPage reads
 // useSearchParams() for the Posé ?style= deep links, which bails out of
@@ -153,7 +154,7 @@ export default async function ProductPageRoute({ params, searchParams }: Product
     const productSchema = generateProductSchema({
       name: serializedProduct.title,
       description: serializedProduct.description || `Handcrafted ${serializedProduct.title} from Squarage Studio`,
-      image: serializedProduct.images[0]?.src || '/images/logo_main.png',
+      image: absoluteSitePhoto(serializedProduct.images[0]?.src || '/images/logo_main.png'),
       price: serializedProduct.variants[0]?.price?.amount || '0',
       currency: 'USD',
       availability: serializedProduct.availableForSale ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
@@ -213,7 +214,7 @@ async function renderMateoUnifiedPage(sp: { [key: string]: string | string[] | u
   const productSchema = generateProductSchema({
     name: schemaProduct.title,
     description: schemaProduct.description || `Handcrafted ${schemaProduct.title} from Squarage Studio`,
-    image: schemaProduct.images[0]?.src || '/images/logo_main.png',
+    image: absoluteSitePhoto(schemaProduct.images[0]?.src || '/images/logo_main.png'),
     price: schemaProduct.variants[0]?.price?.amount || '0',
     currency: 'USD',
     availability: schemaProduct.availableForSale ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',

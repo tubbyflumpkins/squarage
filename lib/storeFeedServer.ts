@@ -9,6 +9,7 @@
 import 'server-only'
 import { unstable_cache } from 'next/cache'
 import { adaptFeed, feedProblem, type Catalog } from '@/lib/storeFeed'
+import { sitePhotoAddress } from '@/lib/sitePhoto'
 
 export const STORE_FEED_TAG = 'store-feed'
 const TIMEOUT_MS = 8_000
@@ -40,7 +41,8 @@ async function fetchAdaptedFeed(): Promise<Catalog> {
     const problem = feedProblem(feed)
     if (problem) throw new Error(`refused the feed: ${problem}`)
 
-    const catalog = adaptFeed(feed as Parameters<typeof adaptFeed>[0])
+    // A photo on admin's own origin is shown from this site (/media/<id>): no page holds admin's address
+    const catalog = adaptFeed(feed as Parameters<typeof adaptFeed>[0], (src) => sitePhotoAddress(src, origin))
     lastFailure = null
     lastGood = catalog
     return catalog
@@ -53,7 +55,7 @@ async function fetchAdaptedFeed(): Promise<Catalog> {
 }
 
 // A thrown error is not cached by unstable_cache; the hold above stands in for that.
-const cachedFeed = unstable_cache(fetchAdaptedFeed, ['store-feed-v1', process.env.ADMIN_STORE_URL ?? ''], {
+const cachedFeed = unstable_cache(fetchAdaptedFeed, ['store-feed-v2', process.env.ADMIN_STORE_URL ?? ''], {
   revalidate: 60,
   tags: [STORE_FEED_TAG],
 })

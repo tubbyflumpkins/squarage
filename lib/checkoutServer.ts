@@ -25,7 +25,7 @@ import {
   type StartResult,
   type StatusResult,
 } from '@/lib/checkout'
-import { photoOriginsFrom } from '@/lib/checkoutPage'
+import { linesOnSite, pagePhotoOrigins } from '@/lib/sitePhoto'
 
 const TIMEOUT_MS = 8_000
 /**
@@ -97,7 +97,7 @@ export async function adminStart(body: Record<string, unknown>, clientIp: string
   if (!called) return { kind: 'retry' }
   const result = parseStartAnswer(called.status, called.json)
   unparsed('start', called, result.kind)
-  return result
+  return photoOnSite(result)
 }
 
 export async function adminShipping(checkoutId: string, body: Record<string, unknown>, clientIp: string | null): Promise<ShippingResult> {
@@ -119,7 +119,7 @@ export async function adminOrderStart(token: string, clientIp: string | null): P
   if (!called) return { kind: 'retry' }
   const result = parseOrderStartAnswer(called.status, called.json)
   unparsed('order start', called, result.kind)
-  return result
+  return photoOnSite(result)
 }
 
 /** The order's address: admin writes it and the order's one delivery option to the Stripe session. */
@@ -157,14 +157,25 @@ async function readOrder(token: string, clientIp: string | null, asksUnpaid: boo
   // server (HTML: the route is not there, or the server is mid-restart) is no answer at all.
   const result = called.status === 404 && !called.isJson ? ({ kind: 'retry' } as const) : parseStatusAnswer(called.status, called.json, asksUnpaid)
   unparsed('status', called, result.kind)
+  return photoOnSite(result)
+}
+
+/**
+ * The lines of a start answer or of an order answer, with their photos as a page may hold them: a photo on
+ * admin's own origin becomes this site's /media/<id> (lib/sitePhoto.ts) before any page or route has the answer.
+ */
+function photoOnSite<T extends StartResult | StatusResult>(result: T): T {
+  const origin = process.env.ADMIN_STORE_URL
+  if (result.kind === 'ok') return { ...result, data: { ...result.data, lines: linesOnSite(result.data.lines, origin) } }
+  if (result.kind === 'order') return { ...result, order: { ...result.order, lines: linesOnSite(result.order.lines, origin) } }
   return result
 }
 
 /**
- * The origins admin's product photos come from (the same two values next.config.js allows for
- * next/image). The done page and the order page take them as a prop, to know a product photo on an
- * order's line. Nothing secret: every product photo on the site already shows its origin.
+ * The photo origins a page is told about, to know a product photo on an order's line (the done page and the
+ * order page take them as a prop): the photo store's own, when there is one. Never admin's: a browser is not
+ * told that origin, and admin's photos reach a page as /media/<id>.
  */
 export function photoOrigins(): string[] {
-  return photoOriginsFrom([process.env.ADMIN_STORE_URL, process.env.ADMIN_PHOTO_ORIGIN])
+  return pagePhotoOrigins(process.env.ADMIN_STORE_URL, process.env.ADMIN_PHOTO_ORIGIN)
 }
