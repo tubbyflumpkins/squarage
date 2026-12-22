@@ -65,14 +65,6 @@ export const NOT_PAID = 'Not paid'
 export const BANK_WAIT = 'We are waiting for your bank. This can take a few days. We will email you when it clears.'
 export const PAYMENT_CLEARING = 'We are confirming your payment. A bank payment can take a few days. We will email you when it clears.'
 
-/**
- * Whether the receipt of an order that is not paid says a payment is clearing. The receipt's own read
- * (asked the new way) says only `unpaid`; the plain status call says `confirming` while the order's
- * payment is being confirmed or a bank payment is clearing. Both must say so; anything else is "Not paid yet."
- */
-export function receiptClearing(order: { state: string } | null | undefined, plain: { kind: string } | null | undefined): boolean {
-  return order?.state === 'unpaid' && plain?.kind === 'confirming'
-}
 export const REFUNDED_IN_FULL = 'Refunded in full'
 export const UNPAID_QUESTIONS = 'Questions? Reply to your order email.'
 
@@ -200,7 +192,7 @@ export type Receipt = {
  * paid yet.", and (lib/checkout.ts) an answer whose state and payment disagree about that was refused
  * before it got here.
  */
-export function receiptOf(order: Order, o: { clearing?: boolean } = {}): Receipt | null {
+export function receiptOf(order: Order): Receipt | null {
   const payment = order.payment
   if (!payment) return null
   const cancelled = order.state === 'cancelled'
@@ -208,8 +200,8 @@ export function receiptOf(order: Order, o: { clearing?: boolean } = {}): Receipt
   // A cancelled or refunded order has no tracker, whatever row came with it
   const tracker = over ? [] : trackerOf(order.steps)
   const unpaid = order.state === 'unpaid'
-  // A payment that is clearing (a bank's): not paid yet, and nothing more is due from the customer
-  const clearing = unpaid && o.clearing === true
+  // A payment that is clearing (a bank's, admin's own word in this answer): not paid yet, and nothing more is due
+  const clearing = unpaid && order.clearing === true
   const notice = cancelled ? ORDER_CANCELLED
     : order.state === 'refunded' ? ORDER_REFUNDED
     // No row to draw (not sent, or not one the page could trust): the state in words, as before the row
@@ -221,7 +213,8 @@ export function receiptOf(order: Order, o: { clearing?: boolean } = {}): Receipt
     tracker,
     notice,
     totalLabel: unpaid && !clearing ? 'Total due' : 'Total',
-    payment: clearing ? [PAYMENT_CLEARING] : paymentLines(payment, cancelled),
+    // (a line of the receipt is short: one sentence each)
+    payment: clearing ? PAYMENT_CLEARING.split(/(?<=\.) /) : paymentLines(payment, cancelled),
     where: whereWords(order.delivery, order.shipTo),
     questions: unpaid ? UNPAID_QUESTIONS : null,
   }

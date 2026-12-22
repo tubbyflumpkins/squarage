@@ -16,9 +16,8 @@ import { OrderLines } from './parts'
  *   tracker, the tracking, the lines, the amounts, the payment, where it goes. Its words are
  *   lib/orderReceipt.ts's.
  */
-export default function OrderView({ order, orderHref, heading, photoOrigins = [], receipt = false, clearing = false }: { order: Order; orderHref?: string; heading: string; photoOrigins?: readonly string[]; receipt?: boolean; clearing?: boolean }) {
-  // `clearing` (the order page only): a payment for this unpaid order is on its way, and the receipt says so
-  const drawn = receipt ? receiptOf(order, { clearing }) : null
+export default function OrderView({ order, orderHref, heading, photoOrigins = [], receipt = false }: { order: Order; orderHref?: string; heading: string; photoOrigins?: readonly string[]; receipt?: boolean }) {
+  const drawn = receipt ? receiptOf(order) : null
   if (drawn) return <ReceiptView order={order} receipt={drawn} heading={heading} photoOrigins={photoOrigins} />
   return (
     <div>

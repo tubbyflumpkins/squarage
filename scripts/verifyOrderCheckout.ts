@@ -19,7 +19,8 @@ import {
 import * as receiptWords from '../lib/orderReceipt'
 import { MOCK_ORDERS, MOCK_PLAIN_STATE, mockOrderAnswer, mockOrderToken } from './fixtures/mockOrders'
 import { MOCK_PAY, MOCK_TYPED_TAX, mockPayShipping, mockPayStart, mockPayToken } from './fixtures/mockPayLinks'
-import { ORDER_VERSION, parseStatusAnswer } from '../lib/checkout'
+import { ORDER_VERSION, parseStatusAnswer, statusWire } from '../lib/checkout'
+import * as admin from './fixtures/adminAnswers'
 import { buildPurchase } from '../lib/purchaseEvent'
 import { addressHoldsToken, gaPageParams, recordingBlocked, safeAnalyticsAddress, safeReferrer } from '../lib/analyticsAddress'
 
@@ -234,22 +235,31 @@ const ORDER = 'order' as CheckoutKind
   const w = receiptWords as unknown as {
     BANK_WAIT?: string
     PAYMENT_CLEARING?: string
-    receiptClearing?: (order: { state: string } | null | undefined, plain: { kind: string } | null | undefined) => boolean
-    receiptOf: (order: never, o?: { clearing?: boolean }) => { totalLabel: string; payment: string[]; questions: string | null } | null
+    receiptOf: (order: never) => { totalLabel: string; payment: string[]; questions: string | null } | null
     NOT_PAID_YET: string
   }
-  check('words: the two sentences exist', typeof w.BANK_WAIT === 'string' && typeof w.PAYMENT_CLEARING === 'string' && typeof w.receiptClearing === 'function')
-  if (w.BANK_WAIT && w.PAYMENT_CLEARING && w.receiptClearing) {
+  check('words: the two sentences exist, and the receipt no longer works a clearing payment out from a second call', typeof w.BANK_WAIT === 'string' && typeof w.PAYMENT_CLEARING === 'string' && !('receiptClearing' in w))
+  if (w.BANK_WAIT && w.PAYMENT_CLEARING) {
     check('words: short sentences, no dash, never "confirmed", "paid" or "thank you"', [w.BANK_WAIT, w.PAYMENT_CLEARING].every((t) => !/[—–;]/.test(t) && !/is confirmed|\bpaid\b|thank you/i.test(t) && t.split('. ').every((sentence) => sentence.split(' ').length <= 12)) && /bank/i.test(w.BANK_WAIT) && /bank/i.test(w.PAYMENT_CLEARING) && /email/i.test(w.BANK_WAIT) && /email/i.test(w.PAYMENT_CLEARING))
-    check('receipt: an order not paid whose plain status is "confirming" is clearing; every other pair is not', w.receiptClearing({ state: 'unpaid' }, { kind: 'confirming' }) === true && w.receiptClearing({ state: 'unpaid' }, { kind: 'open' }) === false && w.receiptClearing({ state: 'unpaid' }, { kind: 'not_found' }) === false && w.receiptClearing({ state: 'unpaid' }, { kind: 'retry' }) === false && w.receiptClearing({ state: 'unpaid' }, null) === false && w.receiptClearing({ state: 'paid' }, { kind: 'confirming' }) === false && w.receiptClearing({ state: 'cancelled' }, { kind: 'confirming' }) === false && w.receiptClearing(null, { kind: 'confirming' }) === false)
+    {
+      // admin's own word, in the answer the receipt already holds (asked the new way): `clearing: true`, additive
+      const sent = { ...admin.ADMIN_RECEIPT_UNPAID }
+      const read1 = (body: unknown, asks = true) => parseStatusAnswer(200, body, asks)
+      const yes = read1({ ...sent, clearing: true })
+      check('contract: an order not paid that says `clearing: true` is read as clearing', yes.kind === 'order' && yes.order.state === 'unpaid' && (yes.order as { clearing?: unknown }).clearing === true)
+      check('contract: without the key (an older admin) the order reads exactly as before', same(read1(sent), read1({ ...sent, clearing: undefined })) && (() => { const r = read1(sent); return r.kind === 'order' && !('clearing' in r.order) })())
+      check('contract: only `true` is clearing: false, null, a word or a number is not, and never refuses the order', [false, null, 'true', 1, {}].every((v) => same(read1({ ...sent, clearing: v }), read1(sent))))
+      check('contract: an order that is paid is never clearing, whatever the key says, asked either way', [admin.ADMIN_RECEIPT_ONLINE, admin.ADMIN_RECEIPT_CASH].every((body) => [true, false].every((asks) => { const r = parseStatusAnswer(200, { ...body, clearing: true }, asks); return r.kind === 'order' && !('clearing' in r.order) && same(r, parseStatusAnswer(200, body, asks)) })) && same(parseStatusAnswer(200, { ...admin.ADMIN_RECEIPT_HELD_NOT_ASKED, clearing: true }), parseStatusAnswer(200, admin.ADMIN_RECEIPT_HELD_NOT_ASKED)))
+      check('contract: a caller that did not ask still reads such an order as not found, and the browser\'s wire never carries the key', same(read1({ ...sent, clearing: true }, false), { kind: 'not_found' }) && !JSON.stringify(statusWire(parseStatusAnswer(200, { ...admin.ADMIN_RECEIPT_HELD_NOT_ASKED, clearing: true })).body).includes('clearing'))
+    }
     const unpaid = { state: 'unpaid', number: 102, lines: [], subtotalCents: 120_000, discountCents: 0, shippingCents: 15_000, taxCents: 11_400, totalCents: 146_400, delivery: 'shipping', shipTo: null, shipments: [], placedDay: '2026-12-20', payment: { status: 'unpaid', day: null, how: null, refundedCents: 0 }, steps: null }
     const plain = w.receiptOf(unpaid as never)
-    const clearing = w.receiptOf(unpaid as never, { clearing: true })
+    const clearing = w.receiptOf({ ...unpaid, clearing: true } as never)
     check('receipt: not paid reads "Not paid yet." and "Total due", as before', plain !== null && same(plain.payment, [w.NOT_PAID_YET]) && plain.totalLabel === 'Total due')
-    check('receipt: a clearing payment says so in the payment\'s place, is never "Not paid yet.", never "Paid", and nothing is "due"', clearing !== null && same(clearing.payment, [w.PAYMENT_CLEARING]) && clearing.totalLabel === 'Total' && !clearing.payment.join(' ').includes(w.NOT_PAID_YET) && !/\bPaid\b/.test(clearing.payment.join(' ')))
-    check('receipt: "clearing" changes nothing for an order that is paid', same(w.receiptOf({ ...unpaid, state: 'paid', payment: { status: 'paid', day: '2026-12-20', how: 'online', refundedCents: 0 } } as never, { clearing: true }), w.receiptOf({ ...unpaid, state: 'paid', payment: { status: 'paid', day: '2026-12-20', how: 'online', refundedCents: 0 } } as never)))
+    check('receipt: a clearing payment says so in the payment\'s place, is never "Not paid yet.", never "Paid", and nothing is "due"', clearing !== null && clearing.payment.length === 3 && clearing.payment.join(' ') === w.PAYMENT_CLEARING && clearing.payment.every((line) => line.length <= 40 && line.endsWith('.')) && clearing.totalLabel === 'Total' && !clearing.payment.join(' ').includes(w.NOT_PAID_YET) && !/\bPaid\b/.test(clearing.payment.join(' ')))
+    check('receipt: "clearing" changes nothing for an order that is paid', same(w.receiptOf({ ...unpaid, clearing: true, state: 'paid', payment: { status: 'paid', day: '2026-12-20', how: 'online', refundedCents: 0 } } as never), w.receiptOf({ ...unpaid, state: 'paid', payment: { status: 'paid', day: '2026-12-20', how: 'online', refundedCents: 0 } } as never)))
     const orderPage = read('app/order/[token]/page.tsx')
-    check('receipt page: the plain status is asked only for an order that is not paid, and only decides the clearing words', /const clearing = result\.order\.state === 'unpaid' && receiptClearing\(result\.order, await adminStatus\(token, ip\)\)/.test(orderPage) && /<OrderView order=\{result\.order\}[^>]*clearing=\{clearing\}/.test(orderPage))
+    check('receipt page: one call to admin, the receipt\'s own, and the view reads the order it is given', !/adminStatus|receiptClearing|clearing/.test(orderPage) && /const result = await adminReceipt\(token, trustedClientIp\(await headers\(\)\)\)/.test(orderPage) && /const drawn = receipt \? receiptOf\(order\) : null/.test(read('components/checkout/OrderView.tsx')) && !/clearing/.test(read('components/checkout/OrderView.tsx')))
 
     const paid = { state: 'paid', number: 102, lines: [{ variantId: null, title: 'Walnut shelf, 72 in', variantTitle: '', quantity: 2, unitCents: 60_000, lineCents: 120_000, imageSrc: null }], subtotalCents: 120_000, discountCents: 0, shippingCents: 15_000, taxCents: 11_400, totalCents: 146_400, delivery: 'shipping', shipTo: null, shipments: [], placedDay: null, payment: null, steps: null }
     const built = buildPurchase(paid as never, ORDER as never)
@@ -305,7 +315,7 @@ const ORDER = 'order' as CheckoutKind
     parseOrderStartAnswer: (status: number, json: unknown) => StartResult
     parseOrderShippingAnswer: (status: number, json: unknown) => ReturnType<typeof parseShippingAnswer>
   }
-  const w = receiptWords as unknown as { receiptClearing: (order: { state: string } | null, plain: { kind: string } | null) => boolean }
+  const w = receiptWords as unknown as { PAYMENT_CLEARING: string; NOT_PAID_YET: string; receiptOf: (order: never) => { totalLabel: string; payment: string[] } | null }
   const names = Object.keys(MOCK_PAY)
   check('mock: every pay token is of the real shape and its own', names.every((n) => c.PAY_TOKEN.test(mockPayToken(n))) && new Set(names.map(mockPayToken)).size === names.length && names.length >= 6)
   const address = { line1: '1 Test St', city: 'Los Angeles', state: 'CA', postal_code: '90012', country: 'US' }
@@ -343,14 +353,15 @@ const ORDER = 'order' as CheckoutKind
   check('mock: the option\'s id changes with each call', (mockPayShipping({ token: mockPayToken('ship'), name: 'Test Person', address }).body as { selectedId: string }).selectedId.startsWith('shr_'))
   check('mock: nothing of a customer in a start answer, whatever was sent before', names.filter((n) => MOCK_PAY[n].open).every((n) => { const b = mockPayStart(mockPayToken(n)).body as { shipTo: unknown; contact: { name: unknown; phone: unknown }; options: unknown[]; selectedId: unknown }; return b.shipTo === null && b.contact.name === null && b.contact.phone === null && b.options.length === 0 && b.selectedId === null }))
   {
-    // the clearing order: the receipt's two reads, and the words they give
+    // the clearing order: the receipt's one read says so, and a caller that did not ask is told "confirming"
     const token = mockOrderToken('pay-clearing')
     const asked = mockOrderAnswer(token, ORDER_VERSION)
     const plain = mockOrderAnswer(token, undefined)
     const order = parseStatusAnswer(asked.status, asked.body, true)
     const plainRead = parseStatusAnswer(plain.status, plain.body)
-    check('mock: a clearing bank payment is "unpaid" asked the new way and "confirming" otherwise, and the receipt then says it is clearing', order.kind === 'order' && order.order.state === 'unpaid' && plainRead.kind === 'confirming' && w.receiptClearing(order.kind === 'order' ? order.order : null, plainRead) === true && MOCK_PLAIN_STATE['pay-clearing'] === 'confirming')
-    check('mock: an order with an open link is not "clearing"', (() => { const t = mockOrderToken('pay-ship'); const a = mockOrderAnswer(t, ORDER_VERSION); const o = parseStatusAnswer(a.status, a.body, true); const p2 = mockOrderAnswer(t, undefined); return o.kind === 'order' && w.receiptClearing(o.order, parseStatusAnswer(p2.status, p2.body)) === false })())
+    const drawn = order.kind === 'order' ? w.receiptOf(order.order as never) : null
+    check('mock: a clearing bank payment is "unpaid" with `clearing: true` asked the new way and "confirming" otherwise, and the receipt says it is clearing', order.kind === 'order' && order.order.state === 'unpaid' && (asked.body as { clearing?: unknown }).clearing === true && plainRead.kind === 'confirming' && drawn !== null && drawn.payment.join(' ') === w.PAYMENT_CLEARING && drawn.totalLabel === 'Total' && MOCK_PLAIN_STATE['pay-clearing'] === 'confirming')
+    check('mock: an order with an open link is not "clearing", and no other mock order says the word', (() => { const t = mockOrderToken('pay-ship'); const a = mockOrderAnswer(t, ORDER_VERSION); const o = parseStatusAnswer(a.status, a.body, true); const d = o.kind === 'order' ? w.receiptOf(o.order as never) : null; return d !== null && same(d.payment, [w.NOT_PAID_YET]) && d.totalLabel === 'Total due' })() && same(Object.keys(MOCK_ORDERS).filter((n) => 'clearing' in MOCK_ORDERS[n]), ['pay-clearing']))
     check('mock: the typed tax is the fixture\'s, and the start route of the mock reads the source, never logs a token', MOCK_TYPED_TAX === 25_175 && /source\?\.kind === 'order' \? mockPayStart\(source\.token\)/.test(read('scripts/mockStoreFeed.ts')) && !/console\.log\([^)]*token\b(?!>)/.test(read('scripts/mockStoreFeed.ts').replace(/<token>/g, '')))
   }
 }

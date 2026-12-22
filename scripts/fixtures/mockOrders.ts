@@ -71,8 +71,9 @@ export const MOCK_ORDERS: Record<string, Record<string, unknown>> = {
   'pay-stripe-tax': payOrder(202, { delivery: 'shipping', shipTo: null, shippingCents: 18_000, taxCents: 0 }),
   'pay-local': payOrder(203, { delivery: 'local_delivery', shipTo: null, shippingCents: 0, taxCents: 25_175 }),
   'pay-pickup': payOrder(204, { delivery: 'pickup', shipTo: null, shippingCents: 0, taxCents: 25_175 }),
-  // Paid from a bank account, which is clearing: still `unpaid` with the header, `confirming` without
-  'pay-clearing': payOrder(205, { delivery: 'pickup', shipTo: null, shippingCents: 0, taxCents: 25_175 }),
+  // Paid from a bank account, which is clearing: still `unpaid` with the header, where admin adds `clearing: true`;
+  // `confirming` without
+  'pay-clearing': { ...payOrder(205, { delivery: 'pickup', shipTo: null, shippingCents: 0, taxCents: 25_175 }), clearing: true },
   // The three checkout states (no order)
   open: admin.ADMIN_STATUS_OPEN,
   confirming: admin.ADMIN_STATUS_CONFIRMING,

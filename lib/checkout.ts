@@ -406,8 +406,15 @@ const orderSchema = z.object({
   placedDay: z.unknown().transform(dayOrNull),
   payment: paymentSchema.nullish().transform((v) => v ?? null),
   steps: z.unknown().transform(readOrderSteps),
+  // Read below: kept only as `true`, and only for an order that is not paid
+  clearing: z.unknown(),
 })
-export type Order = Omit<z.infer<typeof orderSchema>, 'lines'> & { lines: FrozenLine[] }
+/**
+ * `clearing` (admin's addition for an office order paid on the site): there only, as `true`, on an order that
+ * is not paid while a bank payment for it is clearing. Admin says it to the caller that asked the new way; an
+ * older admin never says it, and anything but `true` is "not said".
+ */
+export type Order = Omit<z.infer<typeof orderSchema>, 'lines' | 'clearing'> & { lines: FrozenLine[]; clearing?: true }
 
 /**
  * Whether the state and the payment say the same thing about the money. They are two keys of one answer,
@@ -453,7 +460,8 @@ export function parseStatusAnswer(status: number, json: unknown, asksUnpaid = fa
   if (!parsed.success) return { kind: 'retry' }
   if (!orderMoneyAgrees(parsed.data.state, parsed.data.payment, asksUnpaid)) return { kind: 'retry' }
   if (parsed.data.state === 'unpaid' && !asksUnpaid) return { kind: 'not_found' }
-  return { kind: 'order', order: { ...parsed.data, lines: parsed.data.lines.map(withLineTotal) } }
+  const { clearing, ...data } = parsed.data
+  return { kind: 'order', order: { ...data, lines: data.lines.map(withLineTotal), ...(clearing === true && data.state === 'unpaid' ? { clearing: true as const } : {}) } }
 }
 
 /** What a route sends to the browser for a parsed answer: the same wire shape admin uses, only the keys the contract names. */
