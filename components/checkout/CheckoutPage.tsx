@@ -491,11 +491,12 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false }: 
 
     // The same once-per-checkout event as a cart's. On a link's page the address holds a token, so the browser
     // pixel is off there (lib/metaPixel.ts) and the relay carries a scrubbed address: nothing new is sent.
-    const stamp = shortStamp(d.checkoutId)
+    // An office order (/pay/<token>) has no checkout id and sends no such event: it is a bill, not a visit to the shop.
+    const stamp = d.checkoutId === null ? null : shortStamp(d.checkoutId)
     const markKey = storageKeysFor(asLink).initiated
     let marked = false
     try { marked = window.sessionStorage.getItem(markKey) === stamp } catch { /* no mark: fire once per page load */ }
-    if (!arrivalTracked && !marked && d.lines.length > 0) {
+    if (stamp !== null && !arrivalTracked && !marked && d.lines.length > 0) {
       arrivalTracked = true
       try { window.sessionStorage.setItem(markKey, stamp) } catch { /* the module flag still holds for this load */ }
       trackMetaEvent('InitiateCheckout', {

@@ -5,6 +5,7 @@
 // Two start calls are never in flight at once: one at module level, so React's strict mode (which
 // runs effects twice) and a quick double click share one call or take turns.
 import {
+  parseOrderStartAnswer,
   parseShippingAnswer,
   parseStartAnswer,
   parseStatusAnswer,
@@ -19,10 +20,11 @@ type StartCommon = {
   delivery: 'ship' | 'pickup'
   contact?: { name?: string; email?: string; phone?: string }
 }
-/** A cart's start (its lines) or a custom link's (its token and option number): exactly one. */
+/** A cart's start (its lines), a custom link's (its token and option number) or an office order's (its pay token alone): exactly one. */
 export type StartRequest =
   | (StartCommon & { lines: { variantId: string; quantity: number; unitCents?: number }[]; link?: undefined })
   | (StartCommon & { link: { token: string; option: number }; lines?: undefined })
+  | { order: { token: string } }
 
 /**
  * How long the browser waits for one of this site's routes before it gives the call up as not reached.
@@ -64,12 +66,15 @@ export async function postStart(request: StartRequest): Promise<StartResult> {
   while (inFlight && inFlight.key !== key) await inFlight.promise.catch(() => undefined)
   if (inFlight) return inFlight.promise
   const promise = (async (): Promise<StartResult> => {
-    const answered = await send('/api/checkout', {
+    // An office order has its own route and its own answer; its token goes in the body, never in an address
+    const order = 'order' in request ? request.order : null
+    const answered = await send('order' in request ? '/api/checkout/order' : '/api/checkout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(request),
+      body: JSON.stringify(order ?? request),
     }, START_SEND_LIMIT_MS)
-    return answered ? parseStartAnswer(answered.status, answered.json) : { kind: 'retry' }
+    if (!answered) return { kind: 'retry' }
+    return order ? parseOrderStartAnswer(answered.status, answered.json) : parseStartAnswer(answered.status, answered.json)
   })()
   const mine = { key, promise }
   inFlight = mine
@@ -85,6 +90,16 @@ export async function postShipping(checkoutId: string, body: ShippingRequest): P
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+  }, SHIPPING_SEND_LIMIT_MS)
+  return answered ? parseShippingAnswer(answered.status, answered.json) : { kind: 'retry' }
+}
+
+/** An office order's address: the same body as a checkout's, with the pay token in it, and the same answer. */
+export async function postOrderShipping(token: string, body: ShippingRequest): Promise<ShippingResult> {
+  const answered = await send('/api/checkout/order/shipping', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, ...body }),
   }, SHIPPING_SEND_LIMIT_MS)
   return answered ? parseShippingAnswer(answered.status, answered.json) : { kind: 'retry' }
 }

@@ -9,12 +9,18 @@
 import 'server-only'
 import {
   CHECKOUT_ID,
+  PAY_TOKEN,
   ORDER_VERSION,
   ORDER_VERSION_HEADER,
   STATUS_TOKEN,
+  adminOrderShippingBody,
+  adminOrderStartBody,
+  parseOrderShippingAnswer,
+  parseOrderStartAnswer,
   parseShippingAnswer,
   parseStartAnswer,
   parseStatusAnswer,
+  type OrderShippingRequest,
   type ShippingResult,
   type StartResult,
   type StatusResult,
@@ -100,6 +106,28 @@ export async function adminShipping(checkoutId: string, body: Record<string, unk
   if (!called) return { kind: 'retry' }
   const result = parseShippingAnswer(called.status, called.json)
   unparsed('shipping', called, result.kind)
+  return result
+}
+
+/**
+ * An office order paid on the site (/pay/<token>): admin's one start address, asked with the order
+ * source. The pay token is the key of both calls and is never in an address or a log line.
+ */
+export async function adminOrderStart(token: string, clientIp: string | null): Promise<StartResult> {
+  if (!PAY_TOKEN.test(token)) return { kind: 'not_found' }
+  const called = await call('/api/store/checkout', { method: 'POST', body: adminOrderStartBody(token), clientIp, timeoutMs: START_TIMEOUT_MS }, 'order start')
+  if (!called) return { kind: 'retry' }
+  const result = parseOrderStartAnswer(called.status, called.json)
+  unparsed('order start', called, result.kind)
+  return result
+}
+
+/** The order's address: admin writes it and the order's one delivery option to the Stripe session. */
+export async function adminOrderShipping(request: OrderShippingRequest, clientIp: string | null): Promise<ShippingResult> {
+  const called = await call('/api/store/checkout/order/shipping', { method: 'POST', body: adminOrderShippingBody(request), clientIp, timeoutMs: SHIPPING_TIMEOUT_MS }, 'order shipping')
+  if (!called) return { kind: 'retry' }
+  const result = parseOrderShippingAnswer(called.status, called.json)
+  unparsed('order shipping', called, result.kind)
   return result
 }
 

@@ -35,6 +35,10 @@ export const MAX_BODY_BYTES = 8 * 1024
 export const STATUS_TOKEN = /^[A-Za-z0-9_-]{32}$/
 /** A custom link's token as labs mints it (and lib/sharedDesignServer.ts reads it). A bearer: checked before admin is called, never logged. */
 export const LINK_TOKEN = /^[A-Za-z0-9_-]{22}$/
+/** An office order's pay token (/pay/<token>): admin's own shape, a bearer like a link's. */
+export const PAY_TOKEN = /^[A-Za-z0-9_-]{22}$/
+/** The most lines an office order can have and still be paid by link (admin refuses more). */
+export const MAX_PAY_LINES = 100
 /** A link's option number, as the link page's address carries it (labs numbers from 1 and never renumbers). */
 export const LINK_OPTION_MAX = 1000
 export const CHECKOUT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -118,7 +122,20 @@ const startSchema = z.object({
   options: z.array(offerSchema).max(5).default([]),
   selectedId: z.string().nullish().transform((v) => v ?? null),
 })
-export type StartData = Omit<z.infer<typeof startSchema>, 'lines' | 'expiresAt'> & { lines: FrozenLine[]; expiresAt: number }
+/**
+ * What the page holds of a start answer. Three keys are an office order's alone (`parseOrderStartAnswer`):
+ * `number` (the order's), `taxCents` (null: Stripe works the tax out; a number: the office typed it and it is
+ * already in Stripe's subtotal, as a line named "Sales tax") and the delivery's `label`. An order has no
+ * checkout id: its pay token is the key of every call.
+ */
+export type StartData = Omit<z.infer<typeof startSchema>, 'lines' | 'expiresAt' | 'checkoutId' | 'shipping'> & {
+  checkoutId: string | null
+  lines: FrozenLine[]
+  expiresAt: number
+  shipping: z.infer<typeof startSchema>['shipping'] & { label?: string }
+  number?: number
+  taxCents?: number | null
+}
 
 /** An expiry as epoch milliseconds, from an ISO string, epoch seconds or epoch milliseconds. */
 export function expiryMs(value: string | number): number {
@@ -130,6 +147,8 @@ export function expiryMs(value: string | number): number {
 export type StartResult =
   | { kind: 'ok'; data: StartData }
   | { kind: 'closed'; statusToken: string | null }
+  /** An office order's alone: its payment is being confirmed (a bank payment clears for days). The done page says the rest. */
+  | { kind: 'confirming'; statusToken: string }
   | { kind: 'empty' }
   | { kind: 'invalid' }
   /** A link's 404: unknown, revoked or unpayable link, or an option that does not exist. One answer for all. */
@@ -159,6 +178,59 @@ export function parseStartAnswer(status: number, json: unknown): StartResult {
   if (status === 422 && problem === 'empty') return { kind: 'empty' }
   if (status === 422 && problem === 'invalid') return { kind: 'invalid' }
   // Only admin's own JSON 404 says "not available" (a page-not-found from the server is no answer at all)
+  if (status === 404 && problem === 'not_found') return { kind: 'not_found' }
+  return { kind: 'retry' }
+}
+
+// --- an office order paid on the site (/pay/<token>) ----------------------------------------------
+// Admin's same start address, asked with `source: { kind: 'order', token }`, and the order's own
+// shipping address. The answers differ from a checkout's (no checkout id, the typed tax, two shapes of
+// delivery, the `confirming` refusal), so they have their own parsers and nothing above changes.
+
+const orderLineSchema = lineSchema.extend({
+  // An office order's line is typed text: never a catalog row, never a photo, whatever was sent
+  variantId: z.unknown().transform(() => null),
+  imageSrc: z.unknown().transform(() => null),
+})
+const oneLine = z.string().trim().min(1).max(40).regex(/^[^\n\r]*$/)
+const orderStartSchema = z.object({
+  statusToken: z.string().regex(STATUS_TOKEN),
+  clientSecret: z.string().min(1).max(1000),
+  publishableKey: z.string().min(1).max(300),
+  expiresAt: z.union([z.string(), z.number()]),
+  number: z.number().int().min(0),
+  delivery: z.enum(['ship', 'pickup']),
+  lines: z.array(orderLineSchema).min(1).max(MAX_PAY_LINES),
+  subtotalCents: cents,
+  // The key must be there: null and a number are two different ways to pay
+  taxCents: z.union([cents, z.null()]),
+  shipping: z.union([
+    z.object({ mode: z.literal('fixed'), amountCents: cents, label: oneLine }),
+    z.object({ mode: z.literal('pickup') }),
+  ]),
+})
+
+/** Admin's start answer for an office order's pay token. Never throws. */
+export function parseOrderStartAnswer(status: number, json: unknown): StartResult {
+  if (status === 200) {
+    const parsed = orderStartSchema.safeParse(json)
+    if (!parsed.success) return { kind: 'retry' }
+    const { lines, expiresAt, ...rest } = parsed.data
+    const at = expiryMs(expiresAt)
+    if (!Number.isFinite(at)) return { kind: 'retry' }
+    // The order's delivery and the session's shape are one fact said twice
+    if ((rest.delivery === 'pickup') !== (rest.shipping.mode === 'pickup')) return { kind: 'retry' }
+    // Nothing of a customer is read, whatever was sent: a pay link can be forwarded, and the address is typed again
+    return { kind: 'ok', data: { checkoutId: null, ...rest, lines: lines.map(withLineTotal), expiresAt: at, changes: [], shipTo: null, contact: undefined, options: [], selectedId: null } }
+  }
+  const problem = problemOf(json)
+  if (status === 409 && (problem === 'closed' || problem === 'confirming')) {
+    const token = (json as { statusToken?: unknown }).statusToken
+    const known = typeof token === 'string' && STATUS_TOKEN.test(token) ? token : null
+    if (problem === 'closed') return { kind: 'closed', statusToken: known }
+    return known ? { kind: 'confirming', statusToken: known } : { kind: 'retry' }
+  }
+  if (status === 422 && problem === 'invalid') return { kind: 'invalid' }
   if (status === 404 && problem === 'not_found') return { kind: 'not_found' }
   return { kind: 'retry' }
 }
@@ -199,6 +271,36 @@ export function parseShippingAnswer(status: number, json: unknown): ShippingResu
     return { kind: 'address', fields: names.length > 0 ? names : ['address'] }
   }
   if (status === 409 && (problem === 'expired' || problem === 'closed' || problem === 'pickup')) return { kind: problem }
+  return { kind: 'retry' }
+}
+
+const orderOffersAnswer = z.object({
+  options: z.array(offerSchema).length(1),
+  selectedId: z.string().min(1),
+  totals: totalsSchema,
+})
+
+/**
+ * Admin's answer to an office order's address, in the words of a checkout's (`ShippingResult`), so the
+ * page acts on it the same way. Exactly one option, the order's typed amount: an answer with none, with
+ * two, with another kind, or with "no rates" is no answer. `closed` and `confirming` are both "ask what
+ * became of the order" (the page asks the status call; the token is not sent on). A link that stopped
+ * paying (404) is `expired`: the page starts again and the start call says so. Never throws.
+ */
+export function parseOrderShippingAnswer(status: number, json: unknown): ShippingResult {
+  const problem = problemOf(json)
+  if (status === 200) {
+    if (problem !== null) return { kind: 'retry' }
+    const parsed = orderOffersAnswer.safeParse(json)
+    if (!parsed.success) return { kind: 'retry' }
+    const [only] = parsed.data.options
+    if ((only.kind !== 'fixed' && only.kind !== 'local_delivery') || parsed.data.selectedId !== only.id) return { kind: 'retry' }
+    return { kind: 'offers', ...parsed.data }
+  }
+  if (status === 422 && problem === 'address') return parseShippingAnswer(status, json)
+  if (status === 409 && (problem === 'expired' || problem === 'pickup')) return { kind: problem }
+  if (status === 409 && (problem === 'closed' || problem === 'confirming')) return { kind: 'closed' }
+  if (status === 404 && problem === 'not_found') return { kind: 'expired' }
   return { kind: 'retry' }
 }
 
@@ -359,6 +461,7 @@ export function startWire(result: StartResult): { status: number; body: unknown 
   switch (result.kind) {
     case 'ok': return { status: 200, body: { ...result.data } }
     case 'closed': return { status: 409, body: { problem: 'closed', ...(result.statusToken ? { statusToken: result.statusToken } : {}) } }
+    case 'confirming': return { status: 409, body: { problem: 'confirming', statusToken: result.statusToken } }
     case 'empty': return { status: 422, body: { problem: 'empty' } }
     case 'invalid': return { status: 422, body: { problem: 'invalid' } }
     case 'not_found': return { status: 404, body: { problem: 'not_found' } }
@@ -449,3 +552,19 @@ export const shippingRequestSchema = z.object({
   }),
 })
 export type ShippingRequest = z.infer<typeof shippingRequestSchema>
+
+/** An office order's start, from the browser: the pay token and nothing else (no delivery, no contact, never a price). */
+export const orderStartRequestSchema = z.object({ token: z.string().regex(PAY_TOKEN) }).strict()
+
+/** What admin's start call takes for an office order: the source alone. */
+export function adminOrderStartBody(token: string): Record<string, unknown> {
+  return { source: { kind: 'order', token } }
+}
+
+/** An office order's address, from the browser: a checkout's own, with the pay token in the body (never in an address). */
+export const orderShippingRequestSchema = shippingRequestSchema.extend({ token: z.string().regex(PAY_TOKEN) })
+export type OrderShippingRequest = z.infer<typeof orderShippingRequestSchema>
+
+export function adminOrderShippingBody(request: OrderShippingRequest): Record<string, unknown> {
+  return { token: request.token, name: request.name, ...(request.phone ? { phone: request.phone } : {}), address: request.address }
+}
