@@ -154,6 +154,7 @@ import {
   receiptHref,
   contactFieldsShown,
   rowsWithPickupCharge,
+  orderRestartNotice,
   rowsWithTypedTax,
   pickupChargeCents,
   PAY_LINK_NOT_AVAILABLE,
@@ -878,11 +879,15 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
         // means a new object; the effect below posts the address on it, inside the wrapper, once it
         // is ready. Nothing is posted here on a session that has no object yet.
         const built = await buildStart(psRef.current.delivery)
+        const drawn = psRef.current.start
         const again = await inTurn(() => postStart(built.request), () => START_RETRY) // no wrapper: this session can no longer be updated
         const ok = applyStart(again, built.sent)
         postedKeyRef.current = null
         setPostedKey(null)
         if (!ok) { dispatch({ type: 'shipping', result: { kind: 'retry' } }); return }
+        // An office order the office changed meanwhile: other lines or another total are on the page now, and it says so
+        const changed = orderRestartNotice(kindOfSource(linkRef.current), drawn, again)
+        if (changed) setPayError(changed)
         if (secretChanged(before, again.kind === 'ok' ? again.data.clientSecret : null)) return
         force = true // the same session came back: post the address on it again
         continue

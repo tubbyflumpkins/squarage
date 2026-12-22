@@ -1055,6 +1055,23 @@ export async function confirmOrAsk<R>(i: {
   return { threw: false, result, then: 'use' }
 }
 
+/** What an office order's start answer shows its customer: the lines, the typed tax, and how it is delivered and for how much. */
+const orderFace = (d: StartData): string => JSON.stringify([
+  d.lines.map((l) => `${l.title}|${l.quantity}|${l.unitCents}`).sort(),
+  d.subtotalCents, d.taxCents ?? null, d.delivery, d.shipping.mode, d.shipping.amountCents ?? null, d.shipping.label ?? null,
+])
+
+/**
+ * An office order's address call answered "expired" and the start made again brought the order as it is now.
+ * Either the session had only run out (the same order: nothing to say), or the office changed the order
+ * meanwhile (its lines, its tax, its delivery amount): the page then draws other figures, and says so in the
+ * words Pay uses. Said only when true, and never for a cart or a link (their start answers name their changes).
+ */
+export function orderRestartNotice(kind: CheckoutKind, drawn: StartData | null, again: StartResult): string | null {
+  if (kind !== 'order' || !drawn || again.kind !== 'ok') return null
+  return orderFace(drawn) === orderFace(again.data) ? null : ORDER_CHANGED
+}
+
 /** A Pay press swallowed while the order was being updated counts for this long. */
 export const PRESS_WINDOW_MS = 15_000
 

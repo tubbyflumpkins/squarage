@@ -429,6 +429,30 @@ const ORDER = 'order' as CheckoutKind
   const afterExpired = pageReducer(pageReducer(offered, { type: 'shipping', result: { kind: 'expired' } as never }), { type: 'start', result: changedAnswer, link: true, titleOf })
   check('expired: the new start shows the order as it is now (lines, subtotal, tax, delivery amount), with no offer of before, and Pay off until the address is sent again', afterExpired.phase === 'ready' && afterExpired.start?.lines[0].title === 'Shelf, 80 in' && afterExpired.start?.subtotalCents === 150_000 && afterExpired.start?.taxCents === 14_250 && afterExpired.start?.shipping.amountCents === 20_000 && afterExpired.clientSecret === 'cs_test_madeup_secret_other' && afterExpired.offers.length === 0 && afterExpired.shipping === 'idle' && p.payView({ ...ready, shipping: afterExpired.shipping }).enabled === false)
   check('expired: the page forgets the address it posted, so the new session gets it again', /if \(act\.do === 'restart' \|\| stale\) \{[\s\S]{0,700}?const ok = applyStart\(again, built\.sent\)\n\s*postedKeyRef\.current = null\n\s*setPostedKey\(null\)/.test(read('components/checkout/CheckoutPage.tsx')))
+  // The order the office changed is not drawn anew without a word. A session that only ran out brings the same order: nothing is said
+  {
+    const notice = (page as unknown as { orderRestartNotice?: (kind: string, drawn: unknown, again: StartResult) => string | null }).orderRestartNotice
+    const data = (r: StartResult) => (r.kind === 'ok' ? r.data : null)
+    const first = c.parseOrderStartAnswer(200, startAnswer)
+    const again = (over: Record<string, unknown>) => c.parseOrderStartAnswer(200, { ...startAnswer, clientSecret: 'cs_test_madeup_secret_other', ...over })
+    check('expired: the step exists', typeof notice === 'function')
+    if (notice) {
+      check('expired: an order the office changed is said to have changed, in the words Pay uses', notice('order', data(first), changedAnswer) === page.ORDER_CHANGED && !/card/.test(page.ORDER_CHANGED))
+      check('expired: each thing the office can change is seen alone: a line, the typed tax, the delivery amount, a pickup made of a delivery', [
+        again({ lines: [{ ...line, quantity: 2, lineCents: 240_000 }], subtotalCents: 240_000 }),
+        again({ lines: [{ ...line, title: 'Shelf, 80 in' }] }),
+        again({ taxCents: 12_000 }),
+        again({ taxCents: null }),
+        again({ shipping: { mode: 'fixed', amountCents: 20_000, label: 'Shipping' } }),
+        again({ shipping: { mode: 'fixed', amountCents: 15_000, label: 'Local delivery' } }),
+        again({ delivery: 'pickup', shipping: { mode: 'pickup', amountCents: 15_000 } }),
+      ].every((r) => r.kind === 'ok' && notice('order', data(first), r) === page.ORDER_CHANGED))
+      check('expired: a session that only ran out (the same order on a new session) says nothing', again({}).kind === 'ok' && notice('order', data(first), again({})) === null && notice('order', data(first), again({ expiresAt: '2031-01-01T00:00:00.000Z', statusToken: STATUS })) === null)
+      check('expired: never for a cart or a link, never with nothing drawn, never for an answer that is not an order to draw', notice('cart', data(first), changedAnswer) === null && notice('link', data(first), changedAnswer) === null && notice('order', null, changedAnswer) === null && ([{ kind: 'retry' }, { kind: 'not_found' }, { kind: 'closed', statusToken: STATUS }, { kind: 'confirming', statusToken: STATUS }] as StartResult[]).every((r) => notice('order', data(first), r) === null))
+    }
+    const src = read('components/checkout/CheckoutPage.tsx')
+    check('expired: the page reads what it drew before the start, and says so once the new order is on the page', /if \(act\.do === 'restart' \|\| stale\) \{[\s\S]{0,500}?const drawn = psRef\.current\.start\n[\s\S]{0,400}?const ok = applyStart\(again, built\.sent\)\n[\s\S]{0,300}?if \(!ok\) \{ dispatch\(\{ type: 'shipping', result: \{ kind: 'retry' \} \}\); return \}\n\s*(?:\/\/[^\n]*\n\s*)*const changed = orderRestartNotice\(kindOfSource\(linkRef\.current\), drawn, again\)\n\s*if \(changed\) setPayError\(changed\)\n\s*if \(secretChanged\(/.test(src))
+  }
 }
 
 console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
