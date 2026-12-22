@@ -81,3 +81,33 @@ export function pagePhotoOrigins(adminOrigin: string | null | undefined, photoOr
   const store = originOf(photoOrigin)
   return store !== null && store !== originOf(adminOrigin) ? [store] : []
 }
+
+/**
+ * How many ids a minute, per visitor, admin is asked for when the catalog does not name them. A photo is kept
+ * by the edge once it was served; an id that names no photo never is, so each one is a call to admin, and admin
+ * counts the site's calls as one caller's (1200 a minute, every customer's photos together).
+ */
+export const MEDIA_UNKNOWN_PER_MINUTE = 20
+
+/** Every photo id of this site's that a value names: each `/media/<id>` in it (the adapted catalog). Lower case. */
+export function sitePhotoIds(value: unknown): Set<string> {
+  const text = JSON.stringify(value) ?? ''
+  const ids = new Set<string>()
+  for (const found of text.matchAll(/\/media\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![0-9a-z-])/gi)) ids.add(found[1].toLowerCase())
+  return ids
+}
+
+/**
+ * What /media/<id> does with an id, before admin is asked.
+ * - An id of another shape is not a photo: `not_found`, nothing asked, no count spent.
+ * - An id the catalog names: `ask`, no count spent.
+ * - Any other id may still be a photo (an order's line, a catalog a minute old), so admin is asked, but only
+ *   `MEDIA_UNKNOWN_PER_MINUTE` times a minute for one visitor (`allowUnknown` takes one of them); then `slow`.
+ * `known` null: the catalog could not be read. Every id is then asked for, as before, so a photo is never
+ * refused because the catalog was.
+ */
+export function mediaStep(id: string, known: ReadonlySet<string> | null, allowUnknown: () => boolean): 'ask' | 'not_found' | 'slow' {
+  if (!PHOTO_ID.test(id)) return 'not_found'
+  if (known === null || known.has(id.toLowerCase())) return 'ask'
+  return allowUnknown() ? 'ask' : 'slow'
+}

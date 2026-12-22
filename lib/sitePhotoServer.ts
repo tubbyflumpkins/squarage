@@ -2,7 +2,8 @@
 // site; this asks admin's photo route, which needs no secret (it serves only photos of products that are
 // on the website). Nothing of the request goes along: no cookie, no header. Nothing of the address is logged.
 import 'server-only'
-import { adminPhotoAddress, mediaCacheControl } from '@/lib/sitePhoto'
+import { adminPhotoAddress, mediaCacheControl, sitePhotoIds } from '@/lib/sitePhoto'
+import { getAdminCatalog } from '@/lib/storeFeedServer'
 
 const TIMEOUT_MS = 10_000
 const refused = (status: number, extra: Record<string, string> = {}) =>
@@ -35,5 +36,23 @@ export async function sitePhotoResponse(id: string): Promise<Response> {
     // The error's class only: a message can quote the address it tried
     console.error(`[media] the call failed (${error instanceof Error ? error.name : 'unknown'})`)
     return refused(503)
+  }
+}
+
+// Per server instance: the photo ids the catalog names, for a minute (the catalog itself is kept that long)
+const KNOWN_FOR_MS = 60_000
+let known: { at: number; ids: ReadonlySet<string> } | null = null
+
+/**
+ * The ids of the photos the catalog names (lib/sitePhoto.ts `mediaStep`), from the cached catalog: admin is not
+ * called for this. Null when the catalog cannot be read and never was on this instance: no photo is refused for that.
+ */
+export async function catalogPhotoIds(): Promise<ReadonlySet<string> | null> {
+  if (known && Date.now() - known.at < KNOWN_FOR_MS) return known.ids
+  try {
+    known = { at: Date.now(), ids: sitePhotoIds(await getAdminCatalog()) }
+    return known.ids
+  } catch {
+    return known ? known.ids : null
   }
 }

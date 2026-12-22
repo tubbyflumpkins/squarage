@@ -97,6 +97,37 @@ const ID2 = '11111111-2222-4333-8444-555555555555'
   check('route: only an image is passed on, with admin\'s cache header by the site\'s rule, and never a cookie or a header of the request', /mediaCacheControl\(/.test(server) && /\^image\\\//.test(server) && /'X-Content-Type-Options': 'nosniff'/.test(server) && !/request\.headers|cookie/i.test(code(server)))
   check('route: a refusal is never stored, and nothing of the address is logged', /'Cache-Control': 'no-store'/.test(server) && !/console\.(log|error|warn)\([^)]*(address|id\b|origin)/.test(code(server)))
   check('route: not in the sitemap, and not hidden from crawlers (a product\'s share image lives there)', !/media/.test(read('app/sitemap.ts')) && !/\/media/.test(read('app/robots.ts')))
+  // An id that names no photo is never kept by the edge: each one is a call to admin, whose limit counts the site
+  // as one caller, everyone's photos together. So an id the catalog does not name is asked for a few times a minute.
+  {
+    const m = sitePhoto as unknown as {
+      MEDIA_UNKNOWN_PER_MINUTE?: number
+      sitePhotoIds?: (value: unknown) => Set<string>
+      mediaStep?: (id: string, known: ReadonlySet<string> | null, allowUnknown: () => boolean) => 'ask' | 'not_found' | 'slow'
+    }
+    check('unknown ids: the steps exist, and the limit is a small part of admin\'s 1200 a minute', typeof m.mediaStep === 'function' && typeof m.sitePhotoIds === 'function' && typeof m.MEDIA_UNKNOWN_PER_MINUTE === 'number' && m.MEDIA_UNKNOWN_PER_MINUTE >= 5 && m.MEDIA_UNKNOWN_PER_MINUTE <= 30)
+    if (m.mediaStep && m.sitePhotoIds && typeof m.MEDIA_UNKNOWN_PER_MINUTE === 'number') {
+      const step = m.mediaStep
+      const feed: StoreFeed = JSON.parse(readFileSync(join(__dirname, 'fixtures/storeFeed.sample.json'), 'utf8'))
+      const catalog = adaptFeed(feedOnPhotoRoute(feed, ADMIN).feed, (src) => sitePhoto.sitePhotoAddress(src, ADMIN))
+      const known = m.sitePhotoIds(catalog)
+      const named = [...new Set(catalog.products.flatMap((pr) => [...pr.images.map((i) => i.src), ...pr.variants.flatMap((v) => (v.image ? [v.image.src] : []))]))]
+      check('unknown ids: the catalog\'s own photos are all known, by their ids alone', known.size > 5 && named.length === known.size && named.every((src) => known.has(src.slice('/media/'.length))) && m.sitePhotoIds({ a: [`/media/${ID.toUpperCase()}`, '/media/abc', `x/media/${ID2}y`] }).has(ID) && m.sitePhotoIds(null).size === 0 && m.sitePhotoIds({ a: 'nothing' }).size === 0)
+      // one visitor, one minute: a limiter that lets `limit` calls through
+      const visitor = (limit: number) => { let n = 0; return { allow: () => n++ < limit, asked: () => n } }
+      const flood = visitor(m.MEDIA_UNKNOWN_PER_MINUTE)
+      const random = (n: number) => `ffffffff-0000-4000-8000-${String(n).padStart(12, '0')}`
+      const answers = Array.from({ length: 1000 }, (_, n) => step(random(n), known, flood.allow))
+      check('unknown ids: a flood of ids that name no photo reaches admin only a few times, then is told to slow down', answers.filter((a) => a === 'ask').length === m.MEDIA_UNKNOWN_PER_MINUTE && answers.slice(m.MEDIA_UNKNOWN_PER_MINUTE).every((a) => a === 'slow'))
+      const calm = visitor(m.MEDIA_UNKNOWN_PER_MINUTE)
+      check('unknown ids: a photo the catalog names is always asked for and costs no count, the flood or not', [...known].every((id) => step(id, known, calm.allow) === 'ask' && step(id.toUpperCase(), known, calm.allow) === 'ask' && step(id, known, flood.allow) === 'ask') && calm.asked() === 0)
+      check('unknown ids: an id of another shape is not a photo: admin is not asked and no count is spent', ['abc', '', `${ID}/x`, `${ID}?a=1`, '../x'].every((id) => step(id, known, calm.allow) === 'not_found' && step(id, null, calm.allow) === 'not_found') && calm.asked() === 0)
+      check('unknown ids: an id the catalog does not name may still be a photo (an order\'s line, a catalog a minute old): asked, within the count', step(ID, known, calm.allow) === 'ask' && calm.asked() === 1)
+      check('unknown ids: with no catalog to read every id is asked for, as before, and no count is spent', (() => { const v = visitor(0); return step(ID, null, v.allow) === 'ask' && v.asked() === 0 })())
+    }
+    check('unknown ids: the route takes the step before admin is asked, with the visitor\'s own count, and a refusal is never stored', /const step = mediaStep\(id, await catalogPhotoIds\(\), \(\) => rateLimit\(`checkout:media-unknown:\$\{gate\.ip \?\? 'local'\}`, MEDIA_UNKNOWN_PER_MINUTE\)\)\n  if \(step === 'slow'\) return new Response\(null, \{ status: 429, headers: \{ 'Cache-Control': 'no-store', 'Retry-After': '60' \} \}\)\n  if \(step === 'not_found'\) return new Response\(null, \{ status: 404, headers: \{ 'Cache-Control': 'no-store' \} \}\)\n  return sitePhotoResponse\(id\)/.test(route))
+    check('unknown ids: the known ids are the cached catalog\'s, read at most once a minute, and a catalog that cannot be read stops no photo', /sitePhotoIds\(await getAdminCatalog\(\)\)/.test(server) && /KNOWN_FOR_MS = 60_000/.test(server) && /catch \{\n\s*return known \? known\.ids : null/.test(server))
+  }
   const productPage = read('app/products/[handle]/page.tsx')
   check('structured data: both product schemas write a site photo as a full www address', (productPage.match(/image: absoluteSitePhoto\(/g) ?? []).length === 2 && !/image: (serializedProduct|schemaProduct)\.images\[0\]\?\.src \|\|/.test(productPage))
 }
