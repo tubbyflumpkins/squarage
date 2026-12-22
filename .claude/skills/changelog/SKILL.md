@@ -13,6 +13,8 @@ On `storefront` (not shipped). Admin mode only.
 - `/pay/<token>` has the checkout's error page. An order the office changed while the page was open says "Your order changed."
 - The done page offers "View your order" only for a bank payment made in that tab.
 - `/media/<id>`: an id the catalog does not name is asked for 20 times a minute per visitor.
+- A photo has one address (`/media/<id>`, lower case, no query). A pickup's page asks for the email alone, and a changed order reads one way.
+- A pickup whose typed amount admin charges as a line of the session (`shipping.asLine`, with Stripe working the tax out) can be paid: the pay rule and the Subtotal row read it.
 
 ## 2026-12-22 — Admin's host never reaches a browser
 
