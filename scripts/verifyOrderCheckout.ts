@@ -453,7 +453,7 @@ const ORDER = 'order' as CheckoutKind
       check('expired: never for a cart or a link, never with nothing drawn, never for an answer that is not an order to draw', notice('cart', data(first), changedAnswer) === null && notice('link', data(first), changedAnswer) === null && notice('order', null, changedAnswer) === null && ([{ kind: 'retry' }, { kind: 'not_found' }, { kind: 'closed', statusToken: STATUS }, { kind: 'confirming', statusToken: STATUS }] as StartResult[]).every((r) => notice('order', data(first), r) === null))
     }
     const src = read('components/checkout/CheckoutPage.tsx')
-    check('expired: the page reads what it drew before the start, and says so once the new order is on the page', /if \(act\.do === 'restart' \|\| stale\) \{[\s\S]{0,500}?const drawn = psRef\.current\.start\n[\s\S]{0,400}?const ok = applyStart\(again, built\.sent\)\n[\s\S]{0,300}?if \(!ok\) \{ dispatch\(\{ type: 'shipping', result: \{ kind: 'retry' \} \}\); return \}\n\s*(?:\/\/[^\n]*\n\s*)*const changed = orderRestartNotice\(kindOfSource\(linkRef\.current\), drawn, again\)\n\s*if \(changed\) setPayError\(changed\)\n\s*if \(secretChanged\(/.test(src))
+    check('expired: the page reads what it drew before the start, and says so once the new order is on the page', /if \(act\.do === 'restart' \|\| stale\) \{[\s\S]{0,500}?const drawn = psRef\.current\.start\n[\s\S]{0,400}?const ok = applyStart\(again, built\.sent\)\n[\s\S]{0,300}?if \(!ok\) \{ dispatch\(\{ type: 'shipping', result: \{ kind: 'retry' \} \}\); return asked \}\n\s*(?:\/\/[^\n]*\n\s*)*const changed = orderRestartNotice\(kindOfSource\(linkRef\.current\), drawn, again\)\n\s*if \(changed\) setPayError\(changed\)\n\s*if \(secretChanged\(/.test(src))
   }
 }
 

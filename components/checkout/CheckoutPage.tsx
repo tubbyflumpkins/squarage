@@ -90,6 +90,10 @@ import {
   parseStoredCheckout,
   parseStoredLinkCheckout,
   canPostAddress,
+  createAddressAsks,
+  type AddressAsks,
+  ADDRESS_PAUSE_MS,
+  noRatesFace,
   priceHints,
   shownPrices,
   settledState,
@@ -175,7 +179,6 @@ import { StateSelect, Step, TextField, focusRing } from './fields'
 import { OrderSummary, TotalsBlock, DeliveryChoice, DiscountBox } from './parts'
 import { CheckoutSkeleton, GhostPayment } from './skeleton'
 
-const DEBOUNCE_MS = 600
 /** A start call after a lost session may repeat this many times before the page gives up and says so. */
 const MAX_RESTARTS = 2
 // What a call that never came back counts as: not reached (the page's retry rules take it from there)
@@ -236,9 +239,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
   const [ghostLines, setGhostLines] = useState(2) // how many lines the loading placeholder draws (the cart's count, once read)
   const addressOwed = useRef(false) // a forced address post that waited for another update of the session
   const addressWaiting = useRef(false) // an address post waited for a call that is not the cart sync (an email, a delivery choice, a start)
-  const forceOwed = useRef(false) // a forced address post asked for while another post was out
-  const addressRunning = useRef(false) // an address post is out, its tail (a restart, the kept choice) included
-  const addressAgain = useRef(false) // a post was asked for while one was running: made when that one has returned
+  const asks = useRef<AddressAsks | null>(null) // the one gate every address ask goes through (createAddressAsks)
+  const editedAt = useRef(0) // when the address was last edited: it is not asked while it is being typed
+  const addressBox = useRef<HTMLFieldSetElement | null>(null)
+  const droppedForNoRates = useRef(false) // the form was dropped on a "no rates" answer: known here before the page has drawn it
   const postAddressRef = useRef<(force?: boolean) => Promise<void>>(async () => {})
   const emailSent = useRef<{ key: string; n: number }>({ key: '', n: 0 }) // the page's own sends of one email to one card form
   const paidOut = useRef(false) // the order is paid and its lines are out of the cart: the page is leaving and follows the cart no more
@@ -504,6 +508,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
     if (secretChanged(before, d.clientSecret)) {
       if (before) dropEntry(before)
       actionsRef.current = null
+      droppedForNoRates.current = false // a new session: its form loads, and the load posts the address
       entryRef.current = null
       setActionsReady(false)
       setSession(null)
@@ -753,6 +758,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
       loadFailures.current = 0
       setPaymentFailed(false)
       actionsRef.current = loaded.actions
+      droppedForNoRates.current = false
       if (existed) {
         // A kept object (Back by client navigation) may be older than the session: one no-op server
         // update through Stripe's wrapper makes the SDK read the session again before Pay can show.
@@ -806,26 +812,29 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
     return done
   }
 
-  const postAddressRun = useCallback(async (force = false) => {
+  // The post itself. It answers with the address it asked last (null: it asked nothing), so that what called it
+  // can ask again for an address the customer changed while it was out (createAddressAsks, askAfterAnswer).
+  const postAddressRun = useCallback(async (force = false): Promise<string | null> => {
     const id = checkoutIdRef.current
     // An office order has no checkout id: its pay token is the key, sent in the body of its own route
     const source = linkRef.current
     const order = source && 'order' in source ? source.order : null
     // Posts through the card form's object, or straight to admin when the page dropped the form itself (no rates, form failed)
-    if ((!id && !order) || !canPostAddress({ hasActions: actionsRef.current !== null, hasCheckoutId: true, delivery: psRef.current.delivery, shipping: psRef.current.shipping, paymentFailed: paymentFailedRef.current, phase: psRef.current.phase })) return
-    // A post is out: a forced one is not lost, it is made when that post ends (the review's B8)
-    if (shippingBusy.current) { forceOwed.current = forceOwed.current || force; return }
+    // (psRef is what the page last drew: right after a "no rates" answer it still reads `working`, so the dropped form is told by its own ref)
+    if ((!id && !order) || !canPostAddress({ hasActions: actionsRef.current !== null, hasCheckoutId: true, delivery: psRef.current.delivery, shipping: psRef.current.shipping, paymentFailed: paymentFailedRef.current, phase: psRef.current.phase, droppedForNoRates: droppedForNoRates.current })) return null
     // One update of the session at a time: while the order's new lines are being sent, the address waits (the update posts it when it ends)
-    if (syncing.current) { addressOwed.current = addressOwed.current || force; return }
+    if (syncing.current) { addressOwed.current = addressOwed.current || force; return null }
     // The same for any other call that changes the session (an email, a delivery choice, a start): it is posted when they end
-    if (sessionOut.current > 0) { addressOwed.current = addressOwed.current || force; addressWaiting.current = true; return }
-    if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null } // a newer post replaces a waiting retry
+    if (sessionOut.current > 0) { addressOwed.current = addressOwed.current || force; addressWaiting.current = true; return null }
+    let asked: string | null = null
     for (let round = 0; round < 3; round++) {
       const f = formRef.current
-      if (!addressComplete(f)) return
+      if (!addressComplete(f)) return asked
       const key = addressKey(f)
-      if (!force && key === postedKeyRef.current) return
+      if (!force && key === postedKeyRef.current) return asked
+      if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null } // a newer post replaces a waiting retry
       force = false
+      asked = key
       shippingBusy.current = true
       setBusy(true)
       dispatch({ type: 'working' })
@@ -849,7 +858,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
         const wait = SHIPPING_RETRY_DELAYS[shippingRetries.current++]
         if (retryTimer.current) clearTimeout(retryTimer.current)
         retryTimer.current = setTimeout(() => void postAddressRef.current(true), wait)
-        return
+        return asked
       }
       if (act.do !== 'retry') shippingRetries.current = 0
       dispatch({ type: 'shipping', result })
@@ -863,18 +872,19 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
       choiceWanted.current = null
       // No rate after an edit of a priced order: the words name the quantity. They stay until a rate is found or the address changes
       if (result.kind === 'no_rates' && ratesWatch.current) setNoRatesByEdit(true)
-      if (result.kind === 'offers') setNoRatesByEdit(false)
+      if (result.kind === 'offers') { setNoRatesByEdit(false); droppedForNoRates.current = false }
       if (result.kind !== 'retry') ratesWatch.current = false
       if (wanted && result.kind === 'offers') await keepChoiceRef.current(wanted, result.options, result.selectedId)
       if (result.kind === 'no_rates' && secretChanged(before, result.clientSecret)) {
         if (before) dropEntry(before)
         actionsRef.current = null
+        droppedForNoRates.current = true // no form is shown until an address prices: the next one is posted straight to admin
         entryRef.current = null
         setActionsReady(false)
         setSession(null)
         setEmailSynced(null)
         postedKeyRef.current = key // priced; the new session has no address, and cannot be paid anyway
-        return
+        return asked
       }
       if (act.do === 'restart' || stale) {
         // The session can no longer be updated: start again (same checkout id). A new client secret
@@ -886,34 +896,52 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
         const ok = applyStart(again, built.sent)
         postedKeyRef.current = null
         setPostedKey(null)
-        if (!ok) { dispatch({ type: 'shipping', result: { kind: 'retry' } }); return }
+        if (!ok) { dispatch({ type: 'shipping', result: { kind: 'retry' } }); return asked }
         // An office order the office changed meanwhile: other lines or another total are on the page now, and it says so
         const changed = orderRestartNotice(kindOfSource(linkRef.current), drawn, again)
         if (changed) setPayError(changed)
-        if (secretChanged(before, again.kind === 'ok' ? again.data.clientSecret : null)) return
+        if (secretChanged(before, again.kind === 'ok' ? again.data.clientSecret : null)) return asked
         force = true // the same session came back: post the address on it again
         continue
       }
-      if (act.do === 'closed') { await recover(); return }
-      if (act.do === 'startAgain') { const built = await buildStart(psRef.current.delivery); applyStart((await throughSession(() => postStart(built.request), START_RETRY)).value, built.sent); return }
-      if (addressKey(formRef.current) === key) return // nothing changed while we waited
+      if (act.do === 'closed') { await recover(); return asked }
+      if (act.do === 'startAgain') { const built = await buildStart(psRef.current.delivery); applyStart((await throughSession(() => postStart(built.request), START_RETRY)).value, built.sent); return asked }
+      // An address changed while we waited is not posted from here: the gate reads the form when this returns, and asks it when it is not mid-edit
+      return asked
     }
+    return asked
     // (inTurn and throughSession read refs and the reducer's dispatch only: any render's copy does the same)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applyStart, buildStart, recover])
-  // One address post at a time, its tail included (a restart, the kept choice): a post asked for meanwhile, forced
-  // or not, is made when this one has RETURNED, never beside it (B8, N6). Unforced, it posts only a form that changed.
+  const postAddressRunRef = useRef(postAddressRun)
+  postAddressRunRef.current = postAddressRun
+  // The one address timer: an edit's pause, a field just left, the gate's own wait. A newer call replaces a waiting one.
+  const askLater = (ms: number, call: () => void) => {
+    if (addressTimer.current) clearTimeout(addressTimer.current)
+    addressTimer.current = setTimeout(() => { addressTimer.current = null; call() }, ms)
+  }
+  // Every ask for the address goes through one gate (createAddressAsks, lib/checkoutPage.ts). One post at a time, its
+  // tail included (a restart, the kept choice): a forced ask made meanwhile is kept and made when that one has RETURNED,
+  // never beside it (B8, N6). Never an address that is being typed: the customer has left its fields (name and phone
+  // are sent with it, so they count), or has paused about a second. And when a post has returned the form is read
+  // again: an address changed while it was out is asked then, with no touch. Unforced, it posts only a form that changed.
   const postAddress = useCallback(async (force = false) => {
-    if (addressRunning.current) { addressAgain.current = true; forceOwed.current = forceOwed.current || force; return }
-    addressRunning.current = true
-    try { await postAddressRun(force) } finally { addressRunning.current = false }
-    if (addressAgain.current || forceOwed.current) {
-      const forced = forceOwed.current
-      addressAgain.current = false
-      forceOwed.current = false
-      await postAddressRef.current(forced)
+    if (!asks.current) {
+      asks.current = createAddressAsks({
+        run: (forced) => postAddressRunRef.current(forced),
+        formKey: () => (addressComplete(formRef.current) ? addressKey(formRef.current) : null),
+        focused: () => {
+          const at = document.activeElement
+          return at !== null && (at === fieldRefs.current.name || at === fieldRefs.current.phone || addressBox.current?.contains(at) === true)
+        },
+        sinceEditMs: () => Date.now() - editedAt.current,
+        later: askLater,
+      })
     }
-  }, [postAddressRun])
+    await asks.current.ask(force)
+    // (the gate reads refs only: any render's copy does the same)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   postAddressRef.current = postAddress
 
   // After the form object loads: put a stored or typed address on the session (reload, new secret)
@@ -963,9 +991,11 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actionsReady, secret, sessionEmail, emailSynced, emailRefused, email, busy, paying, emailTick])
 
-  // Typing an address: priced after the last keystroke (about 600 ms), or at once on blur. Never per keystroke.
+  // Typing an address: asked when the customer has left its fields, or has paused about a second in one
+  // (ADDRESS_PAUSE_MS). Never per keystroke, and never half of a change (a new city with the old ZIP).
   const addressChanged = (next: AddressForm) => {
     formRef.current = next
+    editedAt.current = Date.now()
     setForm(next)
     setPayError(null) // the customer acted: a notice has said its piece
     setChoiceNotice(null)
@@ -977,15 +1007,14 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
     if (addressTimer.current) clearTimeout(addressTimer.current)
     addressTimer.current = null
     if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null }
-    if (addressComplete(next) && addressKey(next) !== postedKeyRef.current) {
-      addressTimer.current = setTimeout(() => void postAddress(), DEBOUNCE_MS)
-    }
+    // (also for the address already priced: a forced ask that waited for the typing to stop is made then; unforced, nothing is posted)
+    if (addressComplete(next)) askLater(ADDRESS_PAUSE_MS, () => void postAddress())
   }
   const flushAddress = (key?: FieldKey) => {
     if (key) setTouched((t) => new Set(t).add(key))
-    if (addressTimer.current) { clearTimeout(addressTimer.current); addressTimer.current = null }
     persist()
-    void postAddress()
+    // On the next tick, when the focus is where it went: another field of the address (the gate waits), or out of it (asked now)
+    askLater(0, () => void postAddress())
   }
   const edit = (patch: Partial<AddressForm>) => {
     // Editing name or phone changes what the address says too
@@ -1657,6 +1686,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
   // Only the session's own choice is drawn selected: an option admin named but the session does not hold is applied below, never just drawn
   const chosenId = drawnId
   const showChoice = delivery === 'ship' && ps.shipping === 'offers' && !offersStale && ps.offers.length > 0
+  const noRates = noRatesFace({ shipping: ps.shipping, formKey: addressComplete(form) ? addressKey(form) : null, postedKey })
   const reasonId = 'pay-reason'
   // The discount code box: a cart's checkout only, never a link's. Drawn above the totals (twice, like them: one per layout).
   const codeBox = discountBoxShown({ link: linkView !== null || ps.link }) ? (
@@ -1726,7 +1756,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
 
           {delivery === 'ship' && (
             <Step title="Address" id="step-address">
-              <fieldset className="min-w-0">
+              <fieldset ref={addressBox} className="min-w-0">
                 <legend className="sr-only">Shipping address</legend>
                 {blockRefused && <p role="alert" className="mb-4 font-neue-haas text-base text-squarage-red">{ADDRESS_REFUSED}</p>}
                 <div className="grid gap-4 md:grid-cols-6">
@@ -1777,7 +1807,13 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
             </Step>
           )}
 
-          {delivery === 'ship' && ps.shipping === 'no_rates' && (
+          {/* "No rates" is said for the address in the form only: one changed since is being asked, and its answer wins */}
+          {delivery === 'ship' && noRates === 'finding' && (
+            <Step title="Delivery choice" id="step-choice">
+              <p aria-live="polite" className="font-neue-haas text-base text-squarage-black/70">Finding delivery options...</p>
+            </Step>
+          )}
+          {delivery === 'ship' && noRates === 'said' && (
             <Step title="Delivery choice" id="step-choice">
               <p role="alert" className="font-neue-haas text-base text-squarage-black">
                 {noRatesByEdit ? NO_RATES_FOR_QUANTITY[0] : <>We couldn&apos;t price shipping to this address.{' '}</>}
