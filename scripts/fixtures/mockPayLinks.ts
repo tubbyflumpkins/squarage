@@ -15,7 +15,7 @@ export const MOCK_TYPED_TAX = 25_175
 
 type Shape =
   | { open: true; number: number; delivery: 'ship'; taxCents: number | null; amountCents: number; label: 'Shipping' | 'Local delivery' }
-  | { open: true; number: number; delivery: 'pickup'; taxCents: number | null }
+  | { open: true; number: number; delivery: 'pickup'; taxCents: number | null; amountCents: number }
   | { open: false; problem: 'closed' | 'confirming'; order: string }
 
 /** name -> the shape. An open one's status token is the mock order `pay-<name>` (scripts/fixtures/mockOrders.ts). */
@@ -27,7 +27,9 @@ export const MOCK_PAY: Record<string, Shape> = {
   // A local delivery at no charge
   local: { open: true, number: 203, delivery: 'ship', taxCents: MOCK_TYPED_TAX, amountCents: 0, label: 'Local delivery' },
   // A pickup: no address, nothing to choose
-  pickup: { open: true, number: 204, delivery: 'pickup', taxCents: MOCK_TYPED_TAX },
+  pickup: { open: true, number: 204, delivery: 'pickup', taxCents: MOCK_TYPED_TAX, amountCents: 0 },
+  // A pickup the office typed a charge for: the session's one "Pickup" option at that amount
+  'pickup-fee': { open: true, number: 206, delivery: 'pickup', taxCents: MOCK_TYPED_TAX, amountCents: 2_500 },
   // Paid already: 409 closed with the order's status token (the page goes to the receipt)
   paid: { open: false, problem: 'closed', order: 'office' },
   // A bank payment is clearing: 409 confirming (the page goes to the done page)
@@ -57,7 +59,7 @@ export function mockPayStart(token: unknown): { status: number; body: unknown } 
       lines: LINES,
       subtotalCents: SUBTOTAL,
       taxCents: shape.taxCents,
-      shipping: shape.delivery === 'ship' ? { mode: 'fixed', amountCents: shape.amountCents, label: shape.label } : { mode: 'pickup' },
+      shipping: shape.delivery === 'ship' ? { mode: 'fixed', amountCents: shape.amountCents, label: shape.label } : { mode: 'pickup', amountCents: shape.amountCents },
       // Always empty for an office order, also after an address was sent
       changes: [], shipTo: null, contact: { name: null, phone: null }, options: [], selectedId: null,
     },

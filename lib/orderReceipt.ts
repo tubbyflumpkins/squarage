@@ -16,14 +16,15 @@ import { lineMoney, orderStateWords } from '@/lib/checkoutPage'
  *
  * "Free" is a promise, so it is not made for an order that is not paid yet: an office order can be
  * shown before its shipping is typed, and the bill will change. While the state is `unpaid` and the
- * shipping is 0, a delivery has no Shipping row at all (a pickup still reads "Free pickup").
+ * shipping is 0, a delivery has no Shipping row at all (a pickup still reads "Free pickup"). A pickup the
+ * office typed an amount for shows the amount.
  */
 export function amountRows(order: Pick<Order, 'state' | 'subtotalCents' | 'discountCents' | 'shippingCents' | 'taxCents' | 'delivery'>): [string, string][] {
   const shippingNotTyped = order.state === 'unpaid' && order.delivery !== 'pickup' && order.shippingCents === 0
   return [
     ['Subtotal', lineMoney(order.subtotalCents)],
     ...(order.discountCents > 0 ? ([['Discount', `-${lineMoney(order.discountCents)}`]] as [string, string][]) : []),
-    ...(shippingNotTyped ? [] : ([['Shipping', order.delivery === 'pickup' ? 'Free pickup' : order.shippingCents === 0 ? 'Free' : lineMoney(order.shippingCents)]] as [string, string][])),
+    ...(shippingNotTyped ? [] : ([['Shipping', order.delivery === 'pickup' && order.shippingCents === 0 ? 'Free pickup' : order.shippingCents === 0 ? 'Free' : lineMoney(order.shippingCents)]] as [string, string][])),
     ['Tax', lineMoney(order.taxCents)],
   ]
 }

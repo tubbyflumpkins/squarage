@@ -1761,6 +1761,11 @@ export function sessionMatchesOrder(i: {
    * null or left out: none (a cart's, a link's, and an order Stripe works the tax out for).
    */
   typedTaxCents?: number | null
+  /**
+   * An office order's pickup at a charge the office typed (`pickupChargeCents`): the session holds it as its one
+   * "Pickup" option. Left out or 0: a pickup costs nothing (a cart's, a link's, and most orders').
+   */
+  pickupCents?: number
 }): boolean {
   if (i.unread) return false
   const discount = i.discountCents === undefined ? 0 : i.discountCents
@@ -1777,7 +1782,7 @@ export function sessionMatchesOrder(i: {
   // The session's subtotal is the page's (with an office order's typed tax, which is one of its lines)
   if (sessionSubtotal !== null && sessionSubtotal !== i.subtotalCents + typedTax) return false
   const goods = i.subtotalCents + typedTax - discount
-  if (i.delivery === 'pickup') return i.preTaxCents === goods
+  if (i.delivery === 'pickup') return i.preTaxCents === goods + (i.pickupCents ?? 0)
   if (i.sessionOptionId === null) return i.preTaxCents === goods
   const drawn = i.offers.find((o) => o.id === i.sessionOptionId)
   if (!drawn) return true
@@ -2115,6 +2120,22 @@ export function rowsWithTypedTax(rows: readonly TotalRow[], i: { subtotalCents: 
   const { subtotalCents, taxCents } = i
   if (typeof taxCents !== 'number' || subtotalCents === null) return [...rows]
   return rows.map((row) => (row.label === 'Subtotal' ? { ...row, value: lineMoney(subtotalCents) } : row.label === 'Tax' ? { ...row, value: lineMoney(taxCents) } : row))
+}
+
+/**
+ * What an office order's pickup costs: the order's typed delivery amount, which admin sends with the pickup shape
+ * and charges as the session's one "Pickup" option. 0 for everything else: a cart's pickup and a link's are free,
+ * and a delivery's amount is its option's.
+ */
+export function pickupChargeCents(start: Pick<StartData, 'shipping'> | null | undefined, kind: CheckoutKind): number {
+  if (kind !== 'order' || !start || start.shipping.mode !== 'pickup') return 0
+  return start.shipping.amountCents ?? 0
+}
+
+/** The rows of a pickup that has a charge: the Shipping row shows it. With no charge the rows are untouched ("Free pickup"). */
+export function rowsWithPickupCharge(rows: readonly TotalRow[], cents: number): TotalRow[] {
+  if (cents <= 0) return [...rows]
+  return rows.map((row) => (row.label === 'Shipping' && row.value === 'Free pickup' ? { ...row, value: lineMoney(cents) } : row))
 }
 
 /** "Free" or the price, formatted from whole cents for an offer (Stripe formats its own session figures). */

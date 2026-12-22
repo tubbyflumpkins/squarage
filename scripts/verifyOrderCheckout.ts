@@ -366,5 +366,68 @@ const ORDER = 'order' as CheckoutKind
   }
 }
 
+// --- the contract as admin built it (its amendment of 2026-12-21): five points ---
+{
+  const c = contract as unknown as { parseOrderStartAnswer: (status: number, json: unknown) => StartResult; parseOrderShippingAnswer: (status: number, json: unknown) => ReturnType<typeof parseShippingAnswer> }
+  const p = page as unknown as {
+    payView: (i: Record<string, unknown>) => { enabled: boolean; reason: string | null }
+    afterShipping: (r: { kind: string }) => { do: string }
+    pickupChargeCents?: (start: unknown, kind: CheckoutKind) => number
+    rowsWithPickupCharge?: (rows: readonly TotalRow[], cents: number) => TotalRow[]
+  }
+  const w = receiptWords as unknown as { amountRows: (order: Record<string, unknown>) => [string, string][] }
+  const pickupAnswer = (shipping: unknown) => c.parseOrderStartAnswer(200, { ...startAnswer, delivery: 'pickup', shipping })
+  const titleOf = () => null
+
+  // (1) a pickup's answer carries the order's typed amount
+  const charged = pickupAnswer({ mode: 'pickup', amountCents: 2_500 })
+  check('pickup: the answer\'s amount is read (the order\'s typed delivery amount)', charged.kind === 'ok' && same(charged.data.shipping, { mode: 'pickup', amountCents: 2_500 }))
+  check('pickup: 0, and an answer without the key, are a pickup at no charge', [{ mode: 'pickup', amountCents: 0 }, { mode: 'pickup' }].every((sh) => { const r = pickupAnswer(sh); return r.kind === 'ok' && same(r.data.shipping, { mode: 'pickup', amountCents: 0 }) }))
+  check('pickup: an amount that is no amount refuses the answer', [-1, 12.5, '2500', null].every((v) => pickupAnswer({ mode: 'pickup', amountCents: v }).kind === 'retry'))
+  check('pickup: the page\'s steps for a charged pickup exist', typeof p.pickupChargeCents === 'function' && typeof p.rowsWithPickupCharge === 'function')
+  if (p.pickupChargeCents && p.rowsWithPickupCharge && charged.kind === 'ok') {
+    const free = pickupAnswer({ mode: 'pickup', amountCents: 0 })
+    const ship = c.parseOrderStartAnswer(200, startAnswer)
+    check('pickup: the charge is an office order\'s pickup\'s alone: never a cart\'s or a link\'s, never a delivery\'s', p.pickupChargeCents(charged.data, 'order') === 2_500 && p.pickupChargeCents(charged.data, 'cart') === 0 && p.pickupChargeCents(charged.data, 'link') === 0 && free.kind === 'ok' && p.pickupChargeCents(free.data, 'order') === 0 && ship.kind === 'ok' && p.pickupChargeCents(ship.data, 'order') === 0 && p.pickupChargeCents(null, 'order') === 0)
+    // Stripe's figures for such a session: the lines, the typed tax line, and the "Pickup" option at its amount
+    const facts = { unread: false, delivery: 'pickup' as const, link: true, subtotalCents: 120_000, typedTaxCents: 11_400, pickupCents: 2_500, sessionOptionId: 'shr_pickup', offers: [], currency: 'usd', discountCents: 0, sessionSubtotalCents: 131_400, preTaxCents: 133_900 }
+    check('pay rule: a charged pickup is payable when the card form holds subtotal + typed tax + the pickup\'s amount', sessionMatchesOrder(facts as never) === true)
+    check('pay rule: and not when the form holds the order without the charge, or a cent more', sessionMatchesOrder({ ...facts, preTaxCents: 131_400 } as never) === false && sessionMatchesOrder({ ...facts, preTaxCents: 133_901 } as never) === false)
+    check('pay rule: a pickup at no charge, a cart\'s pickup and a link\'s are judged as before', sessionMatchesOrder({ ...facts, pickupCents: 0, preTaxCents: 131_400 } as never) === true && sessionMatchesOrder({ ...facts, pickupCents: undefined, preTaxCents: 131_400 } as never) === true && sessionMatchesOrder({ ...facts, pickupCents: undefined, preTaxCents: 133_900 } as never) === false)
+    const money = (cents: number) => ({ amount: lineMoney(cents), minorUnitsAmount: cents })
+    const rows = totalRows({ total: { subtotal: money(131_400), shippingRate: money(2_500), taxExclusive: money(0), total: money(133_900) }, tax: { status: 'ready' } } as never, 'pickup', false, 'ok', true)
+    const value = (list: readonly TotalRow[], label: string) => list.find((r) => r.label === label)?.value
+    check('rows: a charged pickup shows its amount, never "Free pickup"; a pickup at no charge reads as before', value(rows, 'Shipping') === 'Free pickup' && value(p.rowsWithPickupCharge(rows, 2_500), 'Shipping') === '$25.00' && same(p.rowsWithPickupCharge(rows, 0), rows) && same(p.rowsWithPickupCharge(rows, 2_500).filter((r) => r.label !== 'Shipping'), rows.filter((r) => r.label !== 'Shipping')))
+    const pageSrc = read('components/checkout/CheckoutPage.tsx')
+    check('checkout page: the pay rule is given the pickup\'s charge, live and drawn, and the rows show it', (pageSrc.match(/pickupCents: pickupChargeCents\(/g) ?? []).length === 2 && /rowsWithPickupCharge\(/.test(pageSrc))
+  }
+  const receiptRow = (order: Record<string, unknown>) => w.amountRows({ state: 'unpaid', subtotalCents: 120_000, discountCents: 0, taxCents: 0, ...order }).find(([label]) => label === 'Shipping')?.[1]
+  check('receipt: a pickup with a typed amount shows the amount; "Free pickup" only when it is free', receiptRow({ delivery: 'pickup', shippingCents: 2_500 }) === '$25.00' && receiptRow({ delivery: 'pickup', shippingCents: 2_500, state: 'paid' }) === '$25.00' && receiptRow({ delivery: 'pickup', shippingCents: 0 }) === 'Free pickup' && receiptRow({ delivery: 'pickup', shippingCents: 0, state: 'paid' }) === 'Free pickup')
+  check('mock: a pickup\'s answer carries its amount, and one mock order is a pickup with a charge', (() => { const a = mockPayStart(mockPayToken('pickup')).body as { shipping: unknown }; const b = c.parseOrderStartAnswer(200, mockPayStart(mockPayToken('pickup-fee')).body); return same(a.shipping, { mode: 'pickup', amountCents: 0 }) && b.kind === 'ok' && b.data.shipping.mode === 'pickup' && (b.data.shipping.amountCents ?? 0) > 0 })())
+
+  // (2) Pay only after the page's own shipping call answered 200 in this page load
+  const started = pageReducer(initialState('ship', true), { type: 'start', result: c.parseOrderStartAnswer(200, startAnswer), link: true, titleOf })
+  const ready = { delivery: 'ship', ready: true, canConfirm: true, shippingChosen: true, contactOk: true, emailOnSession: true, addressOk: true, offersStale: false, busy: false, total: '$1,464.00', settled: 'ok', order: 'ok', sessionMatches: true }
+  check('reload: a start answer never brings offers, whatever admin sent (the page asks for the address again)', started.shipping === 'idle' && started.offers.length === 0 && (() => { const r = c.parseOrderStartAnswer(200, { ...startAnswer, options: [{ id: 'shr_old', kind: 'fixed', label: 'Shipping', amountCents: 15_000 }], selectedId: 'shr_old', shipTo: { city: 'Austin', state: 'TX' } }); return r.kind === 'ok' && r.data.options.length === 0 && r.data.selectedId === null && r.data.shipTo === null })())
+  check('reload: Pay is off while this page load has no answer of its own, even when the card form says it can confirm', p.payView({ ...ready, shipping: started.shipping }).enabled === false && ['idle', 'working', 'failed', 'refused'].every((sh) => p.payView({ ...ready, shipping: sh }).enabled === false))
+  const offered = pageReducer(started, { type: 'shipping', result: c.parseOrderShippingAnswer(200, { options: [{ id: 'shr_now', kind: 'fixed', label: 'Shipping', amountCents: 15_000 }], selectedId: 'shr_now', totals: { subtotalCents: 120_000, discountCents: 0, shippingCents: 15_000, taxCents: 11_400, totalCents: 146_400 } }) as never })
+  check('reload: the page\'s own call answered: its one option shows, and Pay can come on', offered.shipping === 'offers' && offered.offers.length === 1 && p.payView({ ...ready, shipping: offered.shipping }).enabled === true)
+  check('reload: an option the session holds from an earlier load (or another tab) is not one the page drew: nothing is chosen', (() => { const src = read('components/checkout/CheckoutPage.tsx'); return /const drawnId = drawnOptionId\(session\?\.shipping\?\.shippingOption\.id, ps\.offers\)\n\s*const shippingChosen = drawnId !== null/.test(src) })() && p.payView({ ...ready, shipping: 'offers', shippingChosen: false }).enabled === false)
+
+  // (3) and (4) the site's /pay/<anything> is the site's own page: never sent on to admin
+  const config = read('next.config.js')
+  const payPage = read('app/pay/[token]/page.tsx')
+  check('own page: no rewrite or redirect of the site names /pay (the only rewrite is the policies\')', (config.match(/destination:/g) ?? []).length === 1 && /\{ source: '\/policies\/:file', destination: '\/api\/policy\/:file' \}/.test(config) && !/redirects/.test(config) && !existsSync(join(root, 'middleware.ts')) && !existsSync(join(root, 'middleware.js')) && !existsSync(join(root, 'vercel.json')))
+  check('own page: the page file redirects nowhere but /products (switch unset), names no host, and calls nothing on the server', (payPage.match(/redirect\(/g) ?? []).length === 1 && /redirect\('\/products'\)/.test(payPage) && !/https?:\/\/|ADMIN_STORE_URL|NEXT_PUBLIC_ADMIN_API_URL|fetch\(|rewrite/.test(payPage))
+  check('own page: a token of another shape is never sent to admin: the page calls nothing, and the route refuses it', /payTokenOf\(source\.order\) === null/.test(read('components/checkout/CheckoutPage.tsx')) && (contract as unknown as { orderStartRequestSchema: { safeParse: (v: unknown) => { success: boolean } } }).orderStartRequestSchema.safeParse({ token: '../../admin' }).success === false && /bad shape|not_found/.test(read('lib/checkoutServer.ts')))
+
+  // (5) the shipping call's "expired" (the session ran out, or the office changed the order): start again, show the order anew
+  check('expired: the address call\'s 409 "expired" starts again', c.parseOrderShippingAnswer(409, { problem: 'expired' }).kind === 'expired' && p.afterShipping({ kind: 'expired' }).do === 'restart')
+  const changedAnswer = c.parseOrderStartAnswer(200, { ...startAnswer, clientSecret: 'cs_test_madeup_secret_other', lines: [{ ...line, title: 'Shelf, 80 in', unitCents: 150_000, lineCents: 150_000 }], subtotalCents: 150_000, taxCents: 14_250, shipping: { mode: 'fixed', amountCents: 20_000, label: 'Shipping' } })
+  const afterExpired = pageReducer(pageReducer(offered, { type: 'shipping', result: { kind: 'expired' } as never }), { type: 'start', result: changedAnswer, link: true, titleOf })
+  check('expired: the new start shows the order as it is now (lines, subtotal, tax, delivery amount), with no offer of before, and Pay off until the address is sent again', afterExpired.phase === 'ready' && afterExpired.start?.lines[0].title === 'Shelf, 80 in' && afterExpired.start?.subtotalCents === 150_000 && afterExpired.start?.taxCents === 14_250 && afterExpired.start?.shipping.amountCents === 20_000 && afterExpired.clientSecret === 'cs_test_madeup_secret_other' && afterExpired.offers.length === 0 && afterExpired.shipping === 'idle' && p.payView({ ...ready, shipping: afterExpired.shipping }).enabled === false)
+  check('expired: the page forgets the address it posted, so the new session gets it again', /if \(act\.do === 'restart' \|\| stale\) \{[\s\S]{0,700}?const ok = applyStart\(again, built\.sent\)\n\s*postedKeyRef\.current = null\n\s*setPostedKey\(null\)/.test(read('components/checkout/CheckoutPage.tsx')))
+}
+
 console.log(failures === 0 ? `OK: ${checks} checks passed` : `${failures} of ${checks} checks failed`)
 process.exit(failures === 0 ? 0 : 1)

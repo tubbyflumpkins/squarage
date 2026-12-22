@@ -206,7 +206,8 @@ const orderStartSchema = z.object({
   taxCents: z.union([cents, z.null()]),
   shipping: z.union([
     z.object({ mode: z.literal('fixed'), amountCents: cents, label: oneLine }),
-    z.object({ mode: z.literal('pickup') }),
+    // A pickup's amount is the order's typed delivery amount: 0 unless the office typed one
+    z.object({ mode: z.literal('pickup'), amountCents: cents.default(0) }),
   ]),
 })
 
