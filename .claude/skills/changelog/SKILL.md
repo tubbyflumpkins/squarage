@@ -5,13 +5,14 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
-## 2026-12-22 — Checkout: a changed address is always asked, and half of one is not
+## 2026-12-22 — Checkout: a changed address is always asked
 
 On `storefront` (not shipped). Admin mode only. Seen on Production the morning the site went live on admin and Stripe.
 
 - **The bug**: Austin priced, then the address changed to Los Angeles field by field. Each field left posted the address as it stood (`Los Angeles, CA 78701`), admin answered "no rates" and ended the session, and the page said "We couldn't price shipping to this address." with the form and Pay gone. The finished address, left while that post was out, was never asked until a field was touched again.
 - **Where it was lost**: the queued ask ran in the same breath as the answer, before the page had drawn it. The guard (`canPostAddress`) read the drawn state, still `working`, with the form already dropped, and turned the ask away. Nothing else asks after "no rates": no form loads until an address prices.
-- **The fix**: every ask goes through `createAddressAsks`. The form is read again after every answer. The dropped form is told by its own ref. An address is asked only when its fields are left or the customer has paused about a second (it was 600 ms after a keystroke, or any field left). The State list never starts that pause: nothing is asked while it has the focus. The "no rates" sentence is said for the address in the form only.
+- **The fix**: every ask goes through `createAddressAsks`. The form is read again after every answer. The dropped form is told by its own ref. An address is asked only when its fields are left or the customer has paused about a second (it was 600 ms after a keystroke, or any field left). An open State list starts no pause; a state chosen on it does. Half of a change can still go out after a pause (admin then ends the session); it is recovered by itself, never left.
+- An edit back to the priced address while a retry waited left the page on "Finding delivery options..." for ever. The edit now owes its ask. A press on Pay makes an ask the gate still holds. The "no rates" sentence is said for the address in the form only.
 - Checks: the asks in their real order in `scripts/verifyCheckoutPage.ts` (ask A, change to B while A is out, A answers "no rates", priced, a failure or a replaced session, B is asked once).
 
 ## 2026-12-22 — Review round: pay on site and admin's host
