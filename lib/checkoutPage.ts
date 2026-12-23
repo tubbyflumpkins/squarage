@@ -693,10 +693,12 @@ export function askAfterAnswer(i: { asked: string | null; formKey: string | null
 }
 
 export type AddressAsks = {
-  /** Asks for the form's address. */
-  ask: (force?: boolean) => Promise<void>
+  /** Asks for the form's address. `now`: the customer has finished it (a press on Pay), so it does not wait for the fields to be left. */
+  ask: (force?: boolean, now?: boolean) => Promise<void>
   /** A forced ask is owed: one the page dropped before it was made (a waiting retry that an edit replaced). */
   owe: () => void
+  /** A forced ask is kept and not made yet, for an address that is complete. */
+  owed: () => boolean
 }
 
 /**
@@ -727,9 +729,9 @@ export function createAddressAsks(o: {
 }): AddressAsks {
   let running = false
   let forceOwed = false
-  const ask = async (force = false): Promise<void> => {
+  const ask = async (force = false, now = false): Promise<void> => {
     if (running) { forceOwed = forceOwed || force; return }
-    const wait = addressWait({ focused: o.focused(), onState: o.onState(), stateChanged: o.stateChanged(), sinceEditMs: o.sinceEditMs() })
+    const wait = now ? 0 : addressWait({ focused: o.focused(), onState: o.onState(), stateChanged: o.stateChanged(), sinceEditMs: o.sinceEditMs() })
     // (held on the State list: no timer; a choice on it or its leaving asks)
     if (wait === 'held') { forceOwed = forceOwed || force; return }
     if (wait > 0) { forceOwed = forceOwed || force; o.later(wait, () => void ask()); return }
@@ -740,7 +742,7 @@ export function createAddressAsks(o: {
     try { asked = await o.run(forced) } finally { running = false }
     if (askAfterAnswer({ asked, formKey: o.formKey(), forceOwed })) await ask()
   }
-  return { ask, owe: () => { forceOwed = true } }
+  return { ask, owe: () => { forceOwed = true }, owed: () => forceOwed && o.formKey() !== null }
 }
 
 /**

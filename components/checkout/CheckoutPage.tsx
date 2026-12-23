@@ -1246,6 +1246,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
 
   const pay = async () => {
     if (payingRef.current) return // a double click cannot confirm twice
+    // A forced ask the gate still holds (it met the customer in a field) is made now: the press says the address is
+    // finished. Pay is refused while it is out (updateOut), like any other call that changes the session.
+    if (psRef.current.delivery === 'ship' && addressGate().owed()) void addressGate().ask(false, true)
     const first = firstLook()
     if (!first.ok) {
       // A press while the page is still updating does nothing; remember it, so a change that lands next is announced

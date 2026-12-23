@@ -787,6 +787,7 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('wiring: an edit waits for the pause, a field left asks on the next tick, and nothing posts straight from a keystroke or a blur', /editedAt\.current = Date\.now\(\)/.test(src) && /if \(addressComplete\(next\)\) askLater\(ADDRESS_PAUSE_MS, \(\) => void postAddress\(\)\)/.test(src) && /persist\(\)\s*\/\/[^\n]*\n\s*askLater\(0, \(\) => void postAddress\(\)\)\s*\}/.test(src) && !/DEBOUNCE_MS/.test(src) && /sinceEditMs: \(\) => Date\.now\(\) - editedAt\.current,\s*later: askLater,/.test(src))
   check('wiring: the State list is told to the gate by the focus (open or not) and by a choice made on it since it got the focus; leaving it starts the pause and asks like any field', /onState: \(\) => document\.activeElement === fieldRefs\.current\.state,\s*stateChanged: \(\) => stateChosen\.current,\s*sinceEditMs:/.test(src) && /<div className="md:col-span-2" onFocus=\{\(\) => \{ stateChosen\.current = false \}\}>\s*<StateSelect ref=\{setField\('state'\) as never\} value=\{form\.state\}\s*onChange=\{\(v\) => \{ stateChosen\.current = document\.activeElement === fieldRefs\.current\.state; edit\(\{ state: v \}\);/.test(src) && /onBlur=\{\(\) => \{ editedAt\.current = Date\.now\(\); flushAddress\('state'\) \}\}/.test(src) && (src.match(/stateChosen\.current = /g) ?? []).length === 2)
   check('wiring (U-1): an edit that drops a waiting retry owes its ask to the gate, and a retry that fires is no longer waiting', /if \(retryTimer\.current\) \{ clearTimeout\(retryTimer\.current\); retryTimer\.current = null; addressGate\(\)\.owe\(\) \}/.test(src) && /retryTimer\.current = setTimeout\(\(\) => \{ retryTimer\.current = null; void postAddressRef\.current\(true\) \}, wait\)/.test(src) && (src.match(/addressGate\(\)\.owe\(\)/g) ?? []).length === 1)
+  check('wiring (M-3): a press on Pay makes a forced ask the gate still holds, before its first look, for a delivery only', /if \(psRef\.current\.delivery === 'ship' && addressGate\(\)\.owed\(\)\) void addressGate\(\)\.ask\(false, true\)\s*const first = firstLook\(\)/.test(src) && (src.match(/\.ask\(false, true\)/g) ?? []).length === 1)
   check('wiring: the fields of the address are its own box, the name and the phone (they are sent with it)', /return at !== null && \(at === fieldRefs\.current\.name \|\| at === fieldRefs\.current\.phone \|\| addressBox\.current\?\.contains\(at\) === true\)/.test(src) && /<fieldset ref=\{addressBox\} className="min-w-0">/.test(src))
   check('wiring: the "no rates" sentence is drawn for the address in the form only; for one changed since, the page says it is looking', /const noRates = noRatesFace\(\{ shipping: ps\.shipping, formKey: addressComplete\(form\) \? addressKey\(form\) : null, postedKey \}\)/.test(src) && /\{delivery === 'ship' && noRates === 'said' && \(\s*<Step title="Delivery choice" id="step-choice">\s*<p role="alert"/.test(src) && /\{delivery === 'ship' && noRates === 'finding' && \(\s*<Step title="Delivery choice" id="step-choice">\s*<p aria-live="polite"[^>]*>Finding delivery options\.\.\.<\/p>/.test(src) && (src.match(/We couldn&apos;t price shipping to this address/g) ?? []).length === 1 && !/ps\.shipping === 'no_rates' && \(/.test(src))
   check('wiring: a stopped press that applied an answer posts this form\'s address again, unforced, once the press has ended (B7)', /repost = gate\.apply === true/.test(src) && /if \(!leaving\) setPaying\(false\)\s*\/\/[^\n]*\n\s*if \(repost && !leaving\) void postAddress\(\)/.test(src))
@@ -2031,6 +2032,25 @@ void (async () => {
       await settle()
       m.render()
       check('retry (U-1): it ends priced, the page no longer reads working', m.posted === A && m.drawn.shipping === 'offers')
+    }
+    {
+      // M-3: a forced ask the gate still holds is made at a press on Pay, and Pay waits for it
+      const { m, asks } = page()
+      void asks.ask()
+      await settle()
+      m.answer(priced)
+      await settle()
+      m.edit(texas, true) // the customer is in a field, the address is the one priced
+      void asks.ask(true)
+      await settle()
+      check('owed (M-3): a forced ask that waits for the typing to stop is owed', asks.owed() === true && same(m.asked, [A]))
+      void asks.ask(false, true) // the press: the address is finished
+      await settle()
+      check('owed (M-3): the press makes it at once, forced, and nothing is owed any more', same(m.asked, [A, A]) && asks.owed() === false)
+      m.answer(priced)
+      await settle()
+      const none = page()
+      check('owed (M-3): nothing is owed with nothing kept, nor for half an address', none.asks.owed() === false && (() => { none.m.form = { ...texas, city: '' }; none.asks.owe(); return none.asks.owed() === false })())
     }
     check('asks: the wait is nothing once the fields are left, the rest of about a second in them, never negative', addressWait({ focused: false, sinceEditMs: 0 }) === 0 && addressWait({ focused: true, sinceEditMs: 0 }) === ADDRESS_PAUSE_MS && addressWait({ focused: true, sinceEditMs: 400 }) === ADDRESS_PAUSE_MS - 400 && addressWait({ focused: true, sinceEditMs: ADDRESS_PAUSE_MS + 5 }) === 0 && addressWait({ focused: true, sinceEditMs: -50 }) === ADDRESS_PAUSE_MS && ADDRESS_PAUSE_MS === 1000)
     check('asks: after an answer the form is asked when it is complete and not the address that was asked; a forced ask that waited is made; a post that asked nothing owes nothing', askAfterAnswer({ asked: A, formKey: B, forceOwed: false }) && !askAfterAnswer({ asked: A, formKey: A, forceOwed: false }) && !askAfterAnswer({ asked: A, formKey: null, forceOwed: false }) && !askAfterAnswer({ asked: null, formKey: B, forceOwed: false }) && askAfterAnswer({ asked: null, formKey: null, forceOwed: true }))
