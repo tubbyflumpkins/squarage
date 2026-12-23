@@ -858,7 +858,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
         // A failure is retried twice on its own, with a pause; the page keeps saying it is looking
         const wait = SHIPPING_RETRY_DELAYS[shippingRetries.current++]
         if (retryTimer.current) clearTimeout(retryTimer.current)
-        retryTimer.current = setTimeout(() => void postAddressRef.current(true), wait)
+        retryTimer.current = setTimeout(() => { retryTimer.current = null; void postAddressRef.current(true) }, wait)
         return asked
       }
       if (act.do !== 'retry') shippingRetries.current = 0
@@ -928,7 +928,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
   // state is chosen). A pause is not proof of a finished address: half of a change can still go out after one. What
   // holds is that it is never left there: when a post has returned the form is read again, and an address changed
   // while it was out is asked then, with no touch. Unforced, it posts only a form that changed.
-  const postAddress = useCallback(async (force = false) => {
+  const addressGate = useCallback(() => {
     if (!asks.current) {
       asks.current = createAddressAsks({
         run: (forced) => postAddressRunRef.current(forced),
@@ -945,10 +945,13 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
         later: askLater,
       })
     }
-    await asks.current.ask(force)
+    return asks.current
     // (the gate reads refs only: any render's copy does the same)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+  const postAddress = useCallback(async (force = false) => {
+    await addressGate().ask(force)
+  }, [addressGate])
   postAddressRef.current = postAddress
 
   // After the form object loads: put a stored or typed address on the session (reload, new secret)
@@ -1014,7 +1017,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
     restarts.current = 0
     if (addressTimer.current) clearTimeout(addressTimer.current)
     addressTimer.current = null
-    if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null }
+    // An edit replaces a waiting retry, and owes its ask: an edit back to the address already priced would post
+    // nothing by itself, and the page would read "Finding delivery options..." for ever
+    if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null; addressGate().owe() }
     // (also for the address already priced: a forced ask that waited for the typing to stop is made then; unforced, nothing is posted)
     if (addressComplete(next)) askLater(ADDRESS_PAUSE_MS, () => void postAddress())
   }

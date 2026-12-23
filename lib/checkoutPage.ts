@@ -692,7 +692,12 @@ export function askAfterAnswer(i: { asked: string | null; formKey: string | null
   return i.asked !== null && i.formKey !== null && i.formKey !== i.asked
 }
 
-export type AddressAsks = { ask: (force?: boolean) => Promise<void> }
+export type AddressAsks = {
+  /** Asks for the form's address. */
+  ask: (force?: boolean) => Promise<void>
+  /** A forced ask is owed: one the page dropped before it was made (a waiting retry that an edit replaced). */
+  owe: () => void
+}
 
 /**
  * Every ask for the address's delivery offers goes through here (an edit's timer, a field left, a retry,
@@ -735,7 +740,7 @@ export function createAddressAsks(o: {
     try { asked = await o.run(forced) } finally { running = false }
     if (askAfterAnswer({ asked, formKey: o.formKey(), forceOwed })) await ask()
   }
-  return { ask }
+  return { ask, owe: () => { forceOwed = true } }
 }
 
 /**
