@@ -5,6 +5,12 @@ description: Running log of significant changes to the Squarage site, newest fir
 
 # Changelog
 
+## 2026-12-22 — Privacy policy, admin mode: the shipping service and the email service
+
+On `storefront` (not shipped). Admin mode only; with the switch unset the policy is byte for byte the file.
+
+- The privacy policy's paragraph on who gets delivery details now also names "the shipping service we buy labels through" and says order updates go through an email service that receives the email address. The words are Dylan's. The file in `public/policies/` does not change: `policyText` (`lib/storeWording.ts`) swaps the sentence, for the page and for the policy's own address.
+
 ## 2026-12-22 — Checkout: a changed address is always asked
 
 On `storefront` (not shipped). Admin mode only. Seen on Production the morning the site went live on admin and Stripe.
