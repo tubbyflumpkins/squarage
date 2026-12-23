@@ -242,6 +242,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
   const asks = useRef<AddressAsks | null>(null) // the one gate every address ask goes through (createAddressAsks)
   const editedAt = useRef(0) // when the address was last edited, or the State list last left: it is not asked while it is being typed
   const addressBox = useRef<HTMLFieldSetElement | null>(null)
+  const stateChosen = useRef(false) // a state was chosen on the State list since it got the focus: its hold is over
   const droppedForNoRates = useRef(false) // the form was dropped on a "no rates" answer: known here before the page has drawn it
   const postAddressRef = useRef<(force?: boolean) => Promise<void>>(async () => {})
   const emailSent = useRef<{ key: string; n: number }>({ key: '', n: 0 }) // the page's own sends of one email to one card form
@@ -922,9 +923,11 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
   }
   // Every ask for the address goes through one gate (createAddressAsks, lib/checkoutPage.ts). One post at a time, its
   // tail included (a restart, the kept choice): a forced ask made meanwhile is kept and made when that one has RETURNED,
-  // never beside it (B8, N6). Never an address that is being typed: the customer has left its fields (name and phone
-  // are sent with it, so they count), or has paused about a second in one that is not the State list. And when a post has returned the form is read
-  // again: an address changed while it was out is asked then, with no touch. Unforced, it posts only a form that changed.
+  // never beside it (B8, N6). Not while the address is being typed: the customer has left its fields (name and phone
+  // are sent with it, so they count), or has paused about a second (on the State list the pause starts only when a
+  // state is chosen). A pause is not proof of a finished address: half of a change can still go out after one. What
+  // holds is that it is never left there: when a post has returned the form is read again, and an address changed
+  // while it was out is asked then, with no touch. Unforced, it posts only a form that changed.
   const postAddress = useCallback(async (force = false) => {
     if (!asks.current) {
       asks.current = createAddressAsks({
@@ -934,8 +937,10 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
           const at = document.activeElement
           return at !== null && (at === fieldRefs.current.name || at === fieldRefs.current.phone || addressBox.current?.contains(at) === true)
         },
-        // (the State list never starts the pause: choosing a state takes a person longer than that; its leaving asks)
+        // (an open State list starts no pause: choosing a state takes a person longer than that. Its own change does:
+        // a list keeps the focus after a choice, and a state changed last must be asked with nothing else touched)
         onState: () => document.activeElement === fieldRefs.current.state,
+        stateChanged: () => stateChosen.current,
         sinceEditMs: () => Date.now() - editedAt.current,
         later: askLater,
       })
@@ -994,7 +999,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
   }, [actionsReady, secret, sessionEmail, emailSynced, emailRefused, email, busy, paying, emailTick])
 
   // Typing an address: asked when the customer has left its fields, or has paused about a second in one
-  // (ADDRESS_PAUSE_MS). Never per keystroke, and never half of a change (a new city with the old ZIP).
+  // (ADDRESS_PAUSE_MS). Never per keystroke. Half of a change (a new city with the old ZIP) can still go out
+  // after a pause; the finished address is then asked by itself.
   const addressChanged = (next: AddressForm) => {
     formRef.current = next
     editedAt.current = Date.now()
@@ -1774,9 +1780,9 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
                     <TextField ref={setField('city')} label="City" autoComplete="shipping address-level2" name="city" value={form.city} maxLength={100}
                       onChange={(v) => edit({ city: v })} onBlur={() => flushAddress('city')} error={fieldError('city', addressProblemsNow)} locked={paying} />
                   </div>
-                  <div className="md:col-span-2">
+                  <div className="md:col-span-2" onFocus={() => { stateChosen.current = false }}>
                     <StateSelect ref={setField('state') as never} value={form.state}
-                      onChange={(v) => { edit({ state: v }); setTouched((t) => new Set(t).add('state')) }}
+                      onChange={(v) => { stateChosen.current = document.activeElement === fieldRefs.current.state; edit({ state: v }); setTouched((t) => new Set(t).add('state')) }}
                       onBlur={() => { editedAt.current = Date.now(); flushAddress('state') }} error={fieldError('state', addressProblemsNow)} locked={paying} />
                   </div>
                   <div className="md:col-span-1">

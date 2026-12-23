@@ -659,20 +659,23 @@ export function canPostAddress(i: { hasActions: boolean; hasCheckoutId: boolean;
   return i.shipping === 'no_rates' || i.droppedForNoRates === true || i.paymentFailed
 }
 
-// --- asking for an address's delivery offers: never half an edit, never an edit lost ------------------
+// --- asking for an address's delivery offers: not while it is typed, and never an edit lost -----------
 
 /** About how long the customer must have paused in a field of the address before it is asked. */
 export const ADDRESS_PAUSE_MS = 1000
 
 /**
  * How long the address in the form waits before it may be asked (0: now). It is asked when the customer
- * has left its fields, or has paused about a second in one. Never while it is being typed: half of a
+ * has left its fields, or has paused about a second in one. Not while it is being typed: half of a
  * change (a new city with the old ZIP) is an address admin cannot price, and its answer ends the session.
- * The State list never starts the pause ('held'): a person takes longer than a second to choose a state,
- * so with the focus on it nothing is asked, and the ask comes when the list is left.
+ * A pause is not proof that it is finished, so half a change can still go out; it is then recovered.
+ * The State list starts no pause while nothing is chosen on it ('held'): a person takes longer than a
+ * second to choose a state, so an open list with the old state sends nothing. Its own change ends the
+ * hold and starts the pause of any field: a list keeps the focus after a choice, and a customer who
+ * changes the state last and touches nothing else must still be asked.
  */
-export function addressWait(i: { focused: boolean; onState?: boolean; sinceEditMs: number }): number | 'held' {
-  if (i.onState) return 'held'
+export function addressWait(i: { focused: boolean; onState?: boolean; stateChanged?: boolean; sinceEditMs: number }): number | 'held' {
+  if (i.onState && !i.stateChanged) return 'held'
   if (!i.focused) return 0
   return Math.max(0, ADDRESS_PAUSE_MS - Math.max(0, i.sinceEditMs))
 }
@@ -694,8 +697,10 @@ export type AddressAsks = { ask: (force?: boolean) => Promise<void> }
 /**
  * Every ask for the address's delivery offers goes through here (an edit's timer, a field left, a retry,
  * a new form, a call that waited). One at a time, the post's tail included: a forced ask made meanwhile
- * is kept. Never mid-edit (`addressWait`): it waits on the page's one address timer, or for the State
- * list to be left, a forced ask kept.
+ * is kept. Not while the address is being typed (`addressWait`): it waits on the page's one address
+ * timer, or on the State list until a state is chosen or the list is left, a forced ask kept. A pause
+ * is not proof that the customer has finished: half of a change can still go out after one, and what
+ * this gate promises is that the finished address is then asked by itself.
  * And when a post has returned, the form is read again (`askAfterAnswer`): an address the customer
  * changed while it was out is asked then, through the same gate.
  */
@@ -706,8 +711,10 @@ export function createAddressAsks(o: {
   formKey: () => string | null
   /** A field of the address has the focus. */
   focused: () => boolean
-  /** The State list has the focus (open or not): nothing is asked until it is left. */
+  /** The State list has the focus (open or not). */
   onState: () => boolean
+  /** A state was chosen on the list since it got the focus: its hold is over. */
+  stateChanged: () => boolean
   /** Milliseconds since the address was last edited. */
   sinceEditMs: () => number
   /** The page's one address timer: calls back after `ms`; a newer call replaces a waiting one. */
@@ -717,8 +724,8 @@ export function createAddressAsks(o: {
   let forceOwed = false
   const ask = async (force = false): Promise<void> => {
     if (running) { forceOwed = forceOwed || force; return }
-    const wait = addressWait({ focused: o.focused(), onState: o.onState(), sinceEditMs: o.sinceEditMs() })
-    // (held on the State list: no timer, the field's own leaving asks)
+    const wait = addressWait({ focused: o.focused(), onState: o.onState(), stateChanged: o.stateChanged(), sinceEditMs: o.sinceEditMs() })
+    // (held on the State list: no timer; a choice on it or its leaving asks)
     if (wait === 'held') { forceOwed = forceOwed || force; return }
     if (wait > 0) { forceOwed = forceOwed || force; o.later(wait, () => void ask()); return }
     const forced = force || forceOwed

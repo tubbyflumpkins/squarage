@@ -785,7 +785,7 @@ const started = (extra?: Record<string, unknown>): PageState => pageReducer(init
   check('wiring: the post answers with the address it asked, and an address changed while it was out is asked by the gate, never from inside the post', /const postAddressRun = useCallback\(async \(force = false\): Promise<string \| null> => \{/.test(src) && /force = false\s*asked = key\s*shippingBusy\.current = true/.test(src) && !/nothing changed while we waited/.test(src) && /postedKeyRef\.current = key \/\/[^\n]*\n\s*return asked\s*\}/.test(src))
   check('wiring: a waiting retry is dropped only by a post that is really made (a field left with nothing changed does not lose it)', /if \(!force && key === postedKeyRef\.current\) return asked\s*if \(retryTimer\.current\) \{ clearTimeout\(retryTimer\.current\); retryTimer\.current = null \}/.test(src))
   check('wiring: an edit waits for the pause, a field left asks on the next tick, and nothing posts straight from a keystroke or a blur', /editedAt\.current = Date\.now\(\)/.test(src) && /if \(addressComplete\(next\)\) askLater\(ADDRESS_PAUSE_MS, \(\) => void postAddress\(\)\)/.test(src) && /persist\(\)\s*\/\/[^\n]*\n\s*askLater\(0, \(\) => void postAddress\(\)\)\s*\}/.test(src) && !/DEBOUNCE_MS/.test(src) && /sinceEditMs: \(\) => Date\.now\(\) - editedAt\.current,\s*later: askLater,/.test(src))
-  check('wiring: the State list is told to the gate by the focus alone (open or not); leaving it starts the pause and asks like any field', /onState: \(\) => document\.activeElement === fieldRefs\.current\.state,\s*sinceEditMs:/.test(src) && /<StateSelect ref=\{setField\('state'\) as never\}[\s\S]{0,200}?onBlur=\{\(\) => \{ editedAt\.current = Date\.now\(\); flushAddress\('state'\) \}\}/.test(src))
+  check('wiring: the State list is told to the gate by the focus (open or not) and by a choice made on it since it got the focus; leaving it starts the pause and asks like any field', /onState: \(\) => document\.activeElement === fieldRefs\.current\.state,\s*stateChanged: \(\) => stateChosen\.current,\s*sinceEditMs:/.test(src) && /<div className="md:col-span-2" onFocus=\{\(\) => \{ stateChosen\.current = false \}\}>\s*<StateSelect ref=\{setField\('state'\) as never\} value=\{form\.state\}\s*onChange=\{\(v\) => \{ stateChosen\.current = document\.activeElement === fieldRefs\.current\.state; edit\(\{ state: v \}\);/.test(src) && /onBlur=\{\(\) => \{ editedAt\.current = Date\.now\(\); flushAddress\('state'\) \}\}/.test(src) && (src.match(/stateChosen\.current = /g) ?? []).length === 2)
   check('wiring: the fields of the address are its own box, the name and the phone (they are sent with it)', /return at !== null && \(at === fieldRefs\.current\.name \|\| at === fieldRefs\.current\.phone \|\| addressBox\.current\?\.contains\(at\) === true\)/.test(src) && /<fieldset ref=\{addressBox\} className="min-w-0">/.test(src))
   check('wiring: the "no rates" sentence is drawn for the address in the form only; for one changed since, the page says it is looking', /const noRates = noRatesFace\(\{ shipping: ps\.shipping, formKey: addressComplete\(form\) \? addressKey\(form\) : null, postedKey \}\)/.test(src) && /\{delivery === 'ship' && noRates === 'said' && \(\s*<Step title="Delivery choice" id="step-choice">\s*<p role="alert"/.test(src) && /\{delivery === 'ship' && noRates === 'finding' && \(\s*<Step title="Delivery choice" id="step-choice">\s*<p aria-live="polite"[^>]*>Finding delivery options\.\.\.<\/p>/.test(src) && (src.match(/We couldn&apos;t price shipping to this address/g) ?? []).length === 1 && !/ps\.shipping === 'no_rates' && \(/.test(src))
   check('wiring: a stopped press that applied an answer posts this form\'s address again, unforced, once the press has ended (B7)', /repost = gate\.apply === true/.test(src) && /if \(!leaving\) setPaying\(false\)\s*\/\/[^\n]*\n\s*if \(repost && !leaving\) void postAddress\(\)/.test(src))
@@ -1787,20 +1787,22 @@ void (async () => {
       let state = pageReducer(initialState('ship'), { type: 'start', result: parseStartAnswer(200, startJson()), titleOf })
       const m = {
         form: texas, drawn: state, posted: null as string | null, asked: [] as string[], runs: 0,
-        actions: true, dropped: false, focused: false, onState: false, now: 500_000, editedAt: 0,
+        actions: true, dropped: false, focused: false, onState: false, stateChanged: false, now: 500_000, editedAt: 0,
         timer: null as { at: number; call: () => void } | null,
         retry: null as (() => void) | null,
         answer: (_: ShippingResult) => {},
         render: () => { m.drawn = state },
         formKey: () => (addressComplete(m.form) ? addressKey(m.form) : null),
         // the customer types: the page's addressChanged (the form, the time, the one timer)
+        // (a change made on the State list ends its hold)
         edit: (next: AddressForm, focused: boolean, onState = false) => {
-          m.form = next; m.focused = focused; m.onState = onState; m.editedAt = m.now; m.retry = null
+          m.retry = null
+          m.form = next; m.focused = focused; m.onState = onState; if (onState) m.stateChanged = true; m.editedAt = m.now
           m.timer = addressComplete(next) ? { at: m.now + ADDRESS_PAUSE_MS, call: () => void asks.ask() } : null
         },
         // the customer leaves a field: the page's flushAddress
-        // (leaving the State list starts the pause: the page's onBlur of the list)
-        leave: (focusStays: boolean, onState = false) => { if (m.onState) m.editedAt = m.now; m.focused = focusStays; m.onState = onState; m.timer = { at: m.now, call: () => void asks.ask() } },
+        // (leaving the State list starts the pause: the page's onBlur of the list; arriving on it, nothing is chosen yet)
+        leave: (focusStays: boolean, onState = false) => { if (m.onState) m.editedAt = m.now; m.focused = focusStays; m.onState = onState; if (onState) m.stateChanged = false; m.timer = { at: m.now, call: () => void asks.ask() } },
         wait: async (ms: number) => {
           m.now += ms
           while (m.timer && m.timer.at <= m.now) { const t = m.timer; m.timer = null; t.call(); await settle() }
@@ -1838,7 +1840,7 @@ void (async () => {
         }
         return key
       }
-      const asks = createAddressAsks({ run, formKey: () => m.formKey(), focused: () => m.focused, onState: () => m.onState, sinceEditMs: () => m.now - m.editedAt, later: (ms, call) => { m.timer = { at: m.now + ms, call } } })
+      const asks = createAddressAsks({ run, formKey: () => m.formKey(), focused: () => m.focused, onState: () => m.onState, stateChanged: () => m.stateChanged, sinceEditMs: () => m.now - m.editedAt, later: (ms, call) => { m.timer = { at: m.now + ms, call } } })
       return { m, asks }
     }
 
@@ -1963,10 +1965,10 @@ void (async () => {
       m.edit(half, true); await m.wait(300)
       m.leave(true, true); await m.wait(3000) // from City to the State list, held open 3 s
       check('asks, the State list: held open for 3 s with a new city and the old state, nothing is sent', same(m.asked, [A]) && m.timer === null, JSON.stringify(m.asked.length))
-      m.edit({ ...half, state: 'CA' }, true, true); await m.wait(3000) // a state chosen, the list still has the focus
-      check('asks, the State list: a state chosen and the list not left yet, nothing is sent', same(m.asked, [A]))
-      m.leave(true); await m.wait(ADDRESS_PAUSE_MS - 1) // from the State list to the ZIP: the pause starts when the list is left, not when the state was chosen
-      check('asks, the State list: left for the ZIP long after the state was chosen, the old ZIP is not sent at once', same(m.asked, [A]) && m.timer !== null)
+      m.edit({ ...half, state: 'CA' }, true, true); await m.wait(600) // a state chosen: the pause starts at the choice
+      check('asks, the State list: a state chosen, and nothing is sent before the pause is over', same(m.asked, [A]) && m.timer !== null)
+      m.leave(true); await m.wait(ADDRESS_PAUSE_MS - 1) // from the State list to the ZIP: the pause starts again when the list is left
+      check('asks, the State list: left for the ZIP, the old ZIP is not sent at once', same(m.asked, [A]) && m.timer !== null)
       m.edit(la, true); await m.wait(300)
       check('asks, the State list: left for the ZIP, the pause of the other fields is back, and nothing was sent meanwhile', same(m.asked, [A]) && m.timer !== null)
       m.leave(false); await m.wait(0)
@@ -1982,12 +1984,16 @@ void (async () => {
       m.answer(priced)
       await settle()
       const texasToCa: AddressForm = { ...texas, state: 'CA' }
-      m.edit(texasToCa, true, true); await m.wait(10 * ADDRESS_PAUSE_MS)
-      check('asks, the State list: the state changed last, and nothing is sent while the list has the focus', same(m.asked, [A]))
-      m.leave(false); await m.wait(0)
-      check('asks, the State list: asked at once when the list is left', same(m.asked, [A, addressKey(texasToCa)]))
+      m.leave(true, true); await m.wait(3000) // the list opened with the mouse, nothing chosen yet
+      check('asks, the State list (I-1): open with nothing chosen, nothing is sent', same(m.asked, [A]))
+      m.edit(texasToCa, true, true); await m.wait(ADDRESS_PAUSE_MS - 1) // a state chosen with the mouse: the list keeps the focus, and nothing else is touched
+      check('asks, the State list (I-1): the state chosen last, not asked before the pause is over', same(m.asked, [A]))
+      await m.wait(1)
+      check('asks, the State list (I-1): the state chosen last and nothing else touched: asked a second after the choice, although the list still has the focus', same(m.asked, [A, addressKey(texasToCa)]))
       m.answer(priced)
       await settle()
+      await m.wait(10 * ADDRESS_PAUSE_MS)
+      check('asks, the State list (I-1): asked once', same(m.asked, [A, addressKey(texasToCa)]) && m.posted === addressKey(texasToCa))
     }
     {
       // a forced ask that meets the State list is kept, and made when the list is left
@@ -2006,7 +2012,7 @@ void (async () => {
       m.answer(priced)
       await settle()
     }
-    check('asks: on the State list the address is held, whatever the time since the last edit', addressWait({ focused: true, onState: true, sinceEditMs: 0 }) === 'held' && addressWait({ focused: true, onState: true, sinceEditMs: 60_000 }) === 'held' && addressWait({ focused: true, onState: false, sinceEditMs: 60_000 }) === 0 && addressWait({ focused: false, onState: false, sinceEditMs: 0 }) === 0)
+    check('asks: on the State list the address is held until a state is chosen on it, whatever the time since the last edit; a choice starts the pause of any field', addressWait({ focused: true, onState: true, sinceEditMs: 0 }) === 'held' && addressWait({ focused: true, onState: true, stateChanged: false, sinceEditMs: 60_000 }) === 'held' && addressWait({ focused: true, onState: true, stateChanged: true, sinceEditMs: 300 }) === ADDRESS_PAUSE_MS - 300 && addressWait({ focused: true, onState: true, stateChanged: true, sinceEditMs: ADDRESS_PAUSE_MS }) === 0 && addressWait({ focused: true, onState: false, sinceEditMs: 60_000 }) === 0 && addressWait({ focused: false, onState: false, sinceEditMs: 0 }) === 0)
     check('asks: the wait is nothing once the fields are left, the rest of about a second in them, never negative', addressWait({ focused: false, sinceEditMs: 0 }) === 0 && addressWait({ focused: true, sinceEditMs: 0 }) === ADDRESS_PAUSE_MS && addressWait({ focused: true, sinceEditMs: 400 }) === ADDRESS_PAUSE_MS - 400 && addressWait({ focused: true, sinceEditMs: ADDRESS_PAUSE_MS + 5 }) === 0 && addressWait({ focused: true, sinceEditMs: -50 }) === ADDRESS_PAUSE_MS && ADDRESS_PAUSE_MS === 1000)
     check('asks: after an answer the form is asked when it is complete and not the address that was asked; a forced ask that waited is made; a post that asked nothing owes nothing', askAfterAnswer({ asked: A, formKey: B, forceOwed: false }) && !askAfterAnswer({ asked: A, formKey: A, forceOwed: false }) && !askAfterAnswer({ asked: A, formKey: null, forceOwed: false }) && !askAfterAnswer({ asked: null, formKey: B, forceOwed: false }) && askAfterAnswer({ asked: null, formKey: null, forceOwed: true }))
     const base = { hasActions: false, hasCheckoutId: true, delivery: 'ship' as 'ship' | 'pickup', shipping: 'working' as ShippingStatus, paymentFailed: false, phase: 'ready' as 'ready' | 'loading' }
