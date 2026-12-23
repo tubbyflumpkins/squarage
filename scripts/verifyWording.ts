@@ -6,7 +6,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { FINANCING_ANSWER_ADMIN, POLICY_PAYMENT_SENTENCES, financingAnswer, policyText } from '../lib/storeWording'
+import { FINANCING_ANSWER_ADMIN, POLICY_DELIVERY_SENTENCES, POLICY_PAYMENT_SENTENCES, POLICY_SENTENCES, financingAnswer, policyText } from '../lib/storeWording'
 import { policyDocuments } from '../lib/policies'
 
 let checks = 0
@@ -55,7 +55,7 @@ for (const f of ['privacy-policy.md', 'terms-conditions.md', 'return-policy.md',
   check(`${f} names no Shopify in admin mode`, !/shopify|shop pay/i.test(out))
   // Nothing but the named words differ: undo them and the file is back
   let back = out
-  for (const [before, after] of POLICY_PAYMENT_SENTENCES) back = back.split(after).join(before)
+  for (const [before, after] of POLICY_SENTENCES) back = back.split(after).join(before)
   check(`${f} differs only by the named sentences`, back === text)
   if (out !== text) changedTotal++
 }
@@ -66,7 +66,23 @@ for (const [before, after] of POLICY_PAYMENT_SENTENCES) {
 }
 // every named sentence is found in the files (none is dead)
 const all = ['privacy-policy.md', 'terms-conditions.md'].map((f) => readFileSync(join(root, 'public/policies', f), 'utf8')).join('\n')
-for (const [before] of POLICY_PAYMENT_SENTENCES) check(`found in the policies: ${before.slice(0, 40)}`, all.includes(before))
+for (const [before] of POLICY_SENTENCES) check(`found in the policies: ${before.slice(0, 40)}`, all.includes(before))
+check('the helper swaps the payment sentences and the delivery sentence, and nothing else', POLICY_SENTENCES.length === POLICY_PAYMENT_SENTENCES.length + POLICY_DELIVERY_SENTENCES.length && POLICY_DELIVERY_SENTENCES.length === 1 && POLICY_DELIVERY_SENTENCES.every(([before, after]) => !after.includes(before) && !/—|–/.test(after)))
+
+// Admin mode: who receives a customer's details for a delivery. A label is bought through a shipping service (the
+// recipient's name and street address, never the email), and order emails go through an email service (the email address).
+{
+  const privacy = readFileSync(join(root, 'public/policies/privacy-policy.md'), 'utf8')
+  const today = 'We share your delivery information only with service providers directly involved in fulfilling your order, such as UPS or our local delivery team. These partners are given only the details they need to perform their services, and nothing more.'
+  const admin = 'We share your delivery information only with service providers directly involved in fulfilling your order, such as UPS, the shipping service we buy labels through, or our local delivery team. Order updates are sent through an email service that receives your email address. These partners are given only the details they need to perform their services, and nothing more.'
+  const paragraphs = (text: string) => text.split('\n')
+  check('privacy: the file says today\'s paragraph, once, on one line', paragraphs(privacy).filter((l) => l === today).length === 1)
+  check('privacy (Shopify mode): the paragraph is today\'s, byte for byte', paragraphs(policyText(privacy, false)).filter((l) => l === today).length === 1 && policyText(privacy, false) === privacy)
+  check('privacy (admin mode): the paragraph names the shipping service and the email service, in Dylan\'s words', paragraphs(policyText(privacy, true)).filter((l) => l === admin).length === 1 && !policyText(privacy, true).includes('such as UPS or our local delivery team'))
+  check('privacy (admin mode): the new words have no em dash and name no company but UPS', !/—|–/.test(admin) && !/shippo|resend|stripe|shopify|easypost|usps|fedex|sendgrid|mailgun|postmark/i.test(admin) && (admin.match(/UPS/g) ?? []).length === 1)
+  check('privacy (admin mode): the rest of the section is as in the file', policyText(privacy, true).split(admin).join(today) === policyText(privacy, true).split('\n').map((l) => (l === admin ? today : l)).join('\n') && policyText(policyText(privacy, true), true) === policyText(privacy, true))
+  check('the other policies say nothing of who delivers in these words (only the privacy policy changes for it)', ['terms-conditions.md', 'return-policy.md', 'shipping-policy.md', 'warranty-policy.md'].every((f) => !readFileSync(join(root, 'public/policies', f), 'utf8').includes('such as UPS or our local delivery team')))
+}
 
 // The FAQ and the policy page use the helpers (one place per file)
 check('the FAQ takes its financing answer from the helper', !/Shop Pay/.test(readFileSync(join(root, 'components/ProductFAQ.tsx'), 'utf8')) && /financingAnswer\(\)/.test(readFileSync(join(root, 'components/ProductFAQ.tsx'), 'utf8')))
@@ -85,7 +101,9 @@ const count = (text: string, word: RegExp) => (text.match(word) ?? []).length
     const out = policyText(disk[f], true)
     check(`${f} (admin): Stripe is named exactly as often as the file names Shopify`, count(out, /Stripe/g) === count(disk[f], /Shopify/g))
     check(`${f} (admin): no Shopify, Shop Pay, Shop app or "e-commerce platform" is left`, !/shopify|shop\s?pay|shop app|e-commerce platform/i.test(out))
-    check(`${f} (admin): the same number of lines and of words (the swap changes a name, not a sentence)`, out.split('\n').length === disk[f].split('\n').length && Math.abs(out.split(/\s+/).length - disk[f].split(/\s+/).length) <= 1)
+    // (the delivery sentence is the one place where admin mode says more: it is taken out before the words are counted)
+    const paymentOnly = POLICY_DELIVERY_SENTENCES.reduce((t, [before, after]) => t.split(after).join(before), out)
+    check(`${f} (admin): the same number of lines, and of words but for the delivery sentence (the payment swap changes a name, not a sentence)`, out.split('\n').length === disk[f].split('\n').length && Math.abs(paymentOnly.split(/\s+/).length - disk[f].split(/\s+/).length) <= 1)
     check(`${f} (admin): swapping twice changes nothing more`, policyText(out, true) === out)
   }
   check('admin mode: every line that names who takes a payment names Stripe', POLICIES.every((f) => policyText(disk[f], true).split('\n').filter((l) => /processed (securely )?through|handled by|payment processor/i.test(l)).every((l) => /Stripe/.test(l))) && POLICIES.reduce((n, f) => n + policyText(disk[f], true).split('\n').filter((l) => /processed (securely )?through|handled by/i.test(l)).length, 0) === 4)

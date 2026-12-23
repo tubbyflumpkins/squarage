@@ -1,6 +1,7 @@
-// Customer-facing words that name the checkout's company. With the catalog switch unset (Shopify)
-// every function returns today's text byte for byte; in admin mode the checkout is Stripe's, and
-// installments are Klarna's. Checked by scripts/verifyWording.ts against the strings at 5da5871.
+// Customer-facing words that name the checkout's company, or who receives a customer's details. With the
+// catalog switch unset (Shopify) every function returns today's text byte for byte; in admin mode the
+// checkout is Stripe's, installments are Klarna's, and a delivery's label and emails go through services
+// of their own. Checked by scripts/verifyWording.ts against the strings at 5da5871.
 import { catalogSource } from '@/lib/catalog'
 
 const isAdmin = () => catalogSource() === 'admin'
@@ -34,10 +35,26 @@ export const POLICY_PAYMENT_SENTENCES: ReadonlyArray<readonly [before: string, a
   ],
 ]
 
+/**
+ * Who receives a customer's details for a delivery, in the privacy policy. In admin mode a label is bought
+ * through a shipping service (it receives the recipient's name and street address, never the email) and order
+ * emails go through an email service (it receives the email address). The words are Dylan's (2026-12-22); no
+ * company is named but UPS.
+ */
+export const POLICY_DELIVERY_SENTENCES: ReadonlyArray<readonly [before: string, after: string]> = [
+  [
+    'such as UPS or our local delivery team.',
+    'such as UPS, the shipping service we buy labels through, or our local delivery team. Order updates are sent through an email service that receives your email address.',
+  ],
+]
+
+/** Every sentence of a policy that admin mode says differently. */
+export const POLICY_SENTENCES: ReadonlyArray<readonly [before: string, after: string]> = [...POLICY_PAYMENT_SENTENCES, ...POLICY_DELIVERY_SENTENCES]
+
 /** A policy's markdown as the page shows it. */
 export function policyText(markdown: string, admin: boolean = isAdmin()): string {
   if (!admin) return markdown
   let out = markdown
-  for (const [before, after] of POLICY_PAYMENT_SENTENCES) out = out.split(before).join(after)
+  for (const [before, after] of POLICY_SENTENCES) out = out.split(before).join(after)
   return out
 }
