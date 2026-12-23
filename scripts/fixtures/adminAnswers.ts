@@ -1,5 +1,5 @@
 // Admin's own answers, as literals, for scripts/verifyCheckoutContract.ts. They are copied from admin's
-// code and tests (~/code/admin_rebuild, read only), NOT written by this site, so a key admin never sends
+// code and tests (~/code/admin_squarage, read only), NOT written by this site, so a key admin never sends
 // (or a null it does send) that the site's parsers mishandle fails a check here instead of a customer's page.
 // No email, name, street, token or secret is in any of them.
 
