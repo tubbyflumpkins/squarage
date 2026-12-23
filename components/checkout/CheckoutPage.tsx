@@ -240,7 +240,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
   const addressOwed = useRef(false) // a forced address post that waited for another update of the session
   const addressWaiting = useRef(false) // an address post waited for a call that is not the cart sync (an email, a delivery choice, a start)
   const asks = useRef<AddressAsks | null>(null) // the one gate every address ask goes through (createAddressAsks)
-  const editedAt = useRef(0) // when the address was last edited: it is not asked while it is being typed
+  const editedAt = useRef(0) // when the address was last edited, or the State list last left: it is not asked while it is being typed
   const addressBox = useRef<HTMLFieldSetElement | null>(null)
   const droppedForNoRates = useRef(false) // the form was dropped on a "no rates" answer: known here before the page has drawn it
   const postAddressRef = useRef<(force?: boolean) => Promise<void>>(async () => {})
@@ -923,7 +923,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
   // Every ask for the address goes through one gate (createAddressAsks, lib/checkoutPage.ts). One post at a time, its
   // tail included (a restart, the kept choice): a forced ask made meanwhile is kept and made when that one has RETURNED,
   // never beside it (B8, N6). Never an address that is being typed: the customer has left its fields (name and phone
-  // are sent with it, so they count), or has paused about a second. And when a post has returned the form is read
+  // are sent with it, so they count), or has paused about a second in one that is not the State list. And when a post has returned the form is read
   // again: an address changed while it was out is asked then, with no touch. Unforced, it posts only a form that changed.
   const postAddress = useCallback(async (force = false) => {
     if (!asks.current) {
@@ -934,6 +934,8 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
           const at = document.activeElement
           return at !== null && (at === fieldRefs.current.name || at === fieldRefs.current.phone || addressBox.current?.contains(at) === true)
         },
+        // (the State list never starts the pause: choosing a state takes a person longer than that; its leaving asks)
+        onState: () => document.activeElement === fieldRefs.current.state,
         sinceEditMs: () => Date.now() - editedAt.current,
         later: askLater,
       })
@@ -1775,7 +1777,7 @@ export default function CheckoutPage({ linkCustomer = null, linkPage = false, pa
                   <div className="md:col-span-2">
                     <StateSelect ref={setField('state') as never} value={form.state}
                       onChange={(v) => { edit({ state: v }); setTouched((t) => new Set(t).add('state')) }}
-                      onBlur={() => flushAddress('state')} error={fieldError('state', addressProblemsNow)} locked={paying} />
+                      onBlur={() => { editedAt.current = Date.now(); flushAddress('state') }} error={fieldError('state', addressProblemsNow)} locked={paying} />
                   </div>
                   <div className="md:col-span-1">
                     <TextField ref={setField('postal_code')} label="ZIP" inputMode="numeric" autoComplete="shipping postal-code" name="postal-code" value={form.postal_code} maxLength={10}

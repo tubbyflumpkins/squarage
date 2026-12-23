@@ -668,8 +668,11 @@ export const ADDRESS_PAUSE_MS = 1000
  * How long the address in the form waits before it may be asked (0: now). It is asked when the customer
  * has left its fields, or has paused about a second in one. Never while it is being typed: half of a
  * change (a new city with the old ZIP) is an address admin cannot price, and its answer ends the session.
+ * The State list never starts the pause ('held'): a person takes longer than a second to choose a state,
+ * so with the focus on it nothing is asked, and the ask comes when the list is left.
  */
-export function addressWait(i: { focused: boolean; sinceEditMs: number }): number {
+export function addressWait(i: { focused: boolean; onState?: boolean; sinceEditMs: number }): number | 'held' {
+  if (i.onState) return 'held'
   if (!i.focused) return 0
   return Math.max(0, ADDRESS_PAUSE_MS - Math.max(0, i.sinceEditMs))
 }
@@ -691,7 +694,8 @@ export type AddressAsks = { ask: (force?: boolean) => Promise<void> }
 /**
  * Every ask for the address's delivery offers goes through here (an edit's timer, a field left, a retry,
  * a new form, a call that waited). One at a time, the post's tail included: a forced ask made meanwhile
- * is kept. Never mid-edit (`addressWait`): it waits on the page's one address timer, a forced ask kept.
+ * is kept. Never mid-edit (`addressWait`): it waits on the page's one address timer, or for the State
+ * list to be left, a forced ask kept.
  * And when a post has returned, the form is read again (`askAfterAnswer`): an address the customer
  * changed while it was out is asked then, through the same gate.
  */
@@ -702,6 +706,8 @@ export function createAddressAsks(o: {
   formKey: () => string | null
   /** A field of the address has the focus. */
   focused: () => boolean
+  /** The State list has the focus (open or not): nothing is asked until it is left. */
+  onState: () => boolean
   /** Milliseconds since the address was last edited. */
   sinceEditMs: () => number
   /** The page's one address timer: calls back after `ms`; a newer call replaces a waiting one. */
@@ -711,7 +717,9 @@ export function createAddressAsks(o: {
   let forceOwed = false
   const ask = async (force = false): Promise<void> => {
     if (running) { forceOwed = forceOwed || force; return }
-    const wait = addressWait({ focused: o.focused(), sinceEditMs: o.sinceEditMs() })
+    const wait = addressWait({ focused: o.focused(), onState: o.onState(), sinceEditMs: o.sinceEditMs() })
+    // (held on the State list: no timer, the field's own leaving asks)
+    if (wait === 'held') { forceOwed = forceOwed || force; return }
     if (wait > 0) { forceOwed = forceOwed || force; o.later(wait, () => void ask()); return }
     const forced = force || forceOwed
     forceOwed = false
